@@ -1,0 +1,1300 @@
+// appUtils.js — 공통 상수, Firebase 보조 인스턴스, 유틸리티·순위·대진 알고리즘, 다국어 사전, 전역 Context, UI 스타일시트
+
+import { createContext } from 'react';
+import { StyleSheet, Alert, Platform } from 'react-native';
+import { auth } from './firebaseConfig';
+import { initializeApp, getApps } from 'firebase/app';
+import { getAuth } from 'firebase/auth';
+
+// ⭐️ 최고 관리자 이메일 설정 (해당 이메일로 로그인 시 대회 생성/삭제 및 운영자 권한 관리 가능)
+export const SUPER_ADMIN_EMAIL = 'jhsbfly@naver.com';
+
+// 웹(window.alert) 및 모바일(Alert.alert) 모두에서 확실히 표시되는 공용 알림 헬퍼
+export function showNotice(title, message) {
+  const fullText = message ? `${title}\n\n${message}` : String(title || '');
+  if (Platform.OS === 'web') {
+    if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+      window.alert(fullText);
+    }
+  } else {
+    Alert.alert(title, message);
+  }
+}
+
+// 최고 관리자가 로그인 상태를 유지한 채 새 운영자 계정을 발급할 수 있도록 보조 Auth 인스턴스 구성
+export const secondaryApp =
+  getApps().find((a) => a.name === 'SecondaryAdminCreator') ||
+  initializeApp(auth.app.options, 'SecondaryAdminCreator');
+export const secondaryAuth = getAuth(secondaryApp);
+
+// Part 1. 임포트 및 Firebase 초기 설정 끝부분
+
+// Part 2. 공통 유틸리티 및 순위·대진 알고리즘
+// 주요 내용: 선수 정렬 및 이름 정규화(sortPlayers, normalizeName, extractNumber)  선수별 고유 색상 해시(PLAYER_COLORS, getColorForPlayer)  리그전 승패·득점·득실차·승자승·수동 동률 순위 계산 엔진(calculateStandingsData) 표준 토너먼트 시드 배치 순서 생성기(getStandardBracketOrder) Firestore 중첩 배열 안전 직렬화(serializeRoundsForFirestore, deserializeRoundsFromFirestore)
+
+export const DEFAULT_CLUB_KEY = '__DEFAULT_CLUB__';
+
+export function getDisplayClubName(clubKey, t) {
+  if (!clubKey || clubKey === DEFAULT_CLUB_KEY) return t('defaultClub');
+  return clubKey;
+}
+
+export function normalizeName(item) {
+  const raw = typeof item === 'string' ? item : item?.name || '';
+  return raw.replace(/\s+/g, '').toLowerCase();
+}
+
+export function extractNumber(str) {
+  if (!str) return 9999;
+  const match = String(str).match(/\d+/);
+  return match ? parseInt(match[0], 10) : 9999;
+}
+
+export function sortPlayers(list) {
+  if (!Array.isArray(list)) return [];
+  return [...list].sort((a, b) => {
+    const nameA = typeof a === 'string' ? a : a?.name || '';
+    const nameB = typeof b === 'string' ? b : b?.name || '';
+    const numA = extractNumber(nameA);
+    const numB = extractNumber(nameB);
+    if (numA !== numB) return numA - numB;
+    return nameA.localeCompare(nameB, 'ko');
+  });
+}
+
+export function shuffleArray(array) {
+  const arr = [...array];
+  for (let i = arr.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+export function getMatchKey(p1, p2) {
+  return [p1, p2].sort().join('__VS__');
+}
+
+// Firestore는 배열 내부 중첩 배열(Array<Array>)을 지원하지 않으므로 맵 객체({ "0": [...], "1": [...] })로 안전하게 변환
+export function serializeRoundsForFirestore(rounds) {
+  if (!Array.isArray(rounds) || rounds.length === 0) return {};
+  const map = {};
+  rounds.forEach((roundArr, idx) => {
+    map[String(idx)] = Array.isArray(roundArr) ? roundArr : [];
+  });
+  return map;
+}
+
+export function deserializeRoundsFromFirestore(roundsField, roundsMapField) {
+  if (Array.isArray(roundsField) && roundsField.length > 0) {
+    return roundsField;
+  }
+  if (roundsMapField && typeof roundsMapField === 'object' && !Array.isArray(roundsMapField)) {
+    const keys = Object.keys(roundsMapField)
+      .filter((k) => /^\d+$/.test(k))
+      .sort((a, b) => Number(a) - Number(b));
+    if (keys.length > 0) {
+      return keys.map((k) => (Array.isArray(roundsMapField[k]) ? roundsMapField[k] : []));
+    }
+  }
+  if (typeof roundsField === 'string' && roundsField.trim().startsWith('[')) {
+    try {
+      const parsed = JSON.parse(roundsField);
+      if (Array.isArray(parsed)) return parsed;
+    } catch (e) {}
+  }
+  return [];
+}
+
+export function serializeTourneySessionsForFirestore(sessions) {
+  if (!Array.isArray(sessions)) return [];
+  return sessions.map((s) => {
+    const roundsArr = deserializeRoundsFromFirestore(s.rounds, s.roundsMap);
+    const hasRounds = roundsArr.length > 0;
+    const { rounds, ...rest } = s;
+    return {
+      ...rest,
+      roundsMap: serializeRoundsForFirestore(roundsArr),
+      isCreated: hasRounds,
+      isActive: hasRounds ? true : Boolean(s.isActive),
+      isLocked: hasRounds ? true : Boolean(s.isLocked)
+    };
+  });
+}
+
+export function deserializeTourneySessionsFromFirestore(rawSessions) {
+  if (!Array.isArray(rawSessions)) return [];
+  return rawSessions.map((s) => {
+    const roundsArr = deserializeRoundsFromFirestore(s.rounds, s.roundsMap);
+    const hasRounds = roundsArr.length > 0;
+    return {
+      ...s,
+      rounds: roundsArr,
+      isActive: hasRounds ? true : Boolean(s.isActive),
+      isLocked: hasRounds ? true : Boolean(s.isLocked)
+    };
+  });
+}
+
+export const PLAYER_COLORS = [
+  '#1A73E8', '#D93025', '#188038', '#E37400', '#8E24AA',
+  '#00838F', '#C2185B', '#3949AB', '#558B2F', '#6D4C41',
+  '#0277BD', '#AD1457', '#2E7D32', '#EF6C00', '#5E35B1'
+];
+
+export function getColorForPlayer(name, isColorMode) {
+  if (!isColorMode || !name) return '#333';
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) {
+    hash = name.charCodeAt(i) + ((hash << 5) - hash);
+  }
+  return PLAYER_COLORS[Math.abs(hash) % PLAYER_COLORS.length];
+}
+
+export function calculateStandingsData(players, matches, rankingSystem, matchMap, tieBreakers = {}) {
+  if (!Array.isArray(players) || players.length === 0) return [];
+
+  const stats = {};
+  players.forEach((p) => {
+    stats[p] = { name: p, win: 0, lose: 0, scoreSum: 0, scoreAgainst: 0, diff: 0 };
+  });
+
+  (matches || []).forEach((m) => {
+    if (!m.completed && m.s1 === '' && m.s2 === '') return;
+    if (!stats[m.p1] || !stats[m.p2]) return;
+    const s1 = parseInt(m.s1 || '0', 10);
+    const s2 = parseInt(m.s2 || '0', 10);
+    stats[m.p1].scoreSum += s1;
+    stats[m.p1].scoreAgainst += s2;
+    stats[m.p2].scoreSum += s2;
+    stats[m.p2].scoreAgainst += s1;
+
+    if (s1 > s2) {
+      stats[m.p1].win += 1;
+      stats[m.p2].lose += 1;
+    } else if (s2 > s1) {
+      stats[m.p2].win += 1;
+      stats[m.p1].lose += 1;
+    }
+  });
+
+  Object.values(stats).forEach((s) => {
+    s.diff = s.scoreSum - s.scoreAgainst;
+  });
+
+  const sorted = Object.values(stats).sort((a, b) => {
+    if (rankingSystem === 'wins') {
+      if (b.win !== a.win) return b.win - a.win;
+      if (b.scoreSum !== a.scoreSum) return b.scoreSum - a.scoreSum;
+    } else {
+      if (b.scoreSum !== a.scoreSum) return b.scoreSum - a.scoreSum;
+      if (b.win !== a.win) return b.win - a.win;
+    }
+    if (b.diff !== a.diff) return b.diff - a.diff;
+
+    const tbA = tieBreakers[a.name] > 0 ? tieBreakers[a.name] : 9999;
+    const tbB = tieBreakers[b.name] > 0 ? tieBreakers[b.name] : 9999;
+    if (tbA !== tbB) return tbA - tbB;
+
+    const h2h = matchMap?.[getMatchKey(a.name, b.name)];
+    if (h2h && (h2h.completed || h2h.s1 !== '' || h2h.s2 !== '')) {
+      const hs1 = parseInt(h2h.s1 || '0', 10);
+      const hs2 = parseInt(h2h.s2 || '0', 10);
+      if (hs1 !== hs2) {
+        const winner = hs1 > hs2 ? h2h.p1 : h2h.p2;
+        if (winner === a.name) return -1;
+        if (winner === b.name) return 1;
+      }
+    }
+
+    return a.name.localeCompare(b.name, 'ko');
+  });
+
+  return sorted.map((item, idx) => {
+    let rank = idx + 1;
+    if (idx > 0) {
+      const prev = sorted[idx - 1];
+      const sameMain =
+        prev.win === item.win &&
+        prev.lose === item.lose &&
+        prev.scoreSum === item.scoreSum &&
+        prev.diff === item.diff;
+      const tbPrev = tieBreakers[prev.name] > 0 ? tieBreakers[prev.name] : 9999;
+      const tbCurr = tieBreakers[item.name] > 0 ? tieBreakers[item.name] : 9999;
+      let hasH2HWinner = false;
+      const h2h = matchMap?.[getMatchKey(prev.name, item.name)];
+      if (h2h && (h2h.completed || h2h.s1 !== '' || h2h.s2 !== '')) {
+        const hs1 = parseInt(h2h.s1 || '0', 10);
+        const hs2 = parseInt(h2h.s2 || '0', 10);
+        if (hs1 !== hs2) hasH2HWinner = true;
+      }
+      if (sameMain && tbPrev === tbCurr && !hasH2HWinner) {
+        rank = prev._assignedRank;
+      }
+    }
+    item._assignedRank = rank;
+    return {
+      ...item,
+      rank,
+      internalRank: idx + 1
+    };
+  });
+}
+
+export function getStandardBracketOrder(size) {
+  let order = [1, 2];
+  let currentSize = 2;
+  while (currentSize < size) {
+    let nextSize = currentSize * 2;
+    let nextOrder = [];
+    for (let i = 0; i < order.length; i++) {
+      nextOrder.push(order[i]);
+      nextOrder.push(nextSize + 1 - order[i]);
+    }
+    order = nextOrder;
+    currentSize = nextSize;
+  }
+  return order;
+}
+
+// Part 2. 공통 유틸리티 및 순위·대진 알고리즘 끝까지
+
+export function createDefaultLeagueSessions() {
+  return [{ id: 'g1', name: '1조', players: [], matches: [], tieBreakers: {} }];
+}
+
+export function createDefaultTourneySessions(t) {
+  return [
+    {
+      id: 't1',
+      name: t('integrated'),
+      isActive: false,
+      importMode: false,
+      rankStart: '1',
+      rankEnd: '2',
+      importedPlayers: null,
+      numPlayers: '4',
+      numGroups: '1',
+      seeds: {},
+      size: 4,
+      entryList: [],
+      rounds: []
+    },
+    {
+      id: 't2',
+      name: t('upperBracket'),
+      isActive: false,
+      importMode: false,
+      rankStart: '1',
+      rankEnd: '2',
+      importedPlayers: null,
+      numPlayers: '4',
+      numGroups: '1',
+      seeds: {},
+      size: 4,
+      entryList: [],
+      rounds: []
+    },
+    {
+      id: 't3',
+      name: t('lowerBracket'),
+      isActive: false,
+      importMode: false,
+      rankStart: '3',
+      rankEnd: '4',
+      importedPlayers: null,
+      numPlayers: '4',
+      numGroups: '1',
+      seeds: {},
+      size: 4,
+      entryList: [],
+      rounds: []
+    }
+  ];
+}
+
+
+// Part 3. 다국어(한/영) 사전 및 전역 Context
+// 주요 내용: 한국어(ko) 및 영어(en) UI 텍스트 사전과 앱 전역 상태 공유용 Context 객체(TranslationContext, AuthContext, TournamentContext).
+
+
+export const translations = {
+  ko: {
+    appName: '탁구 대회 실시간 운영 관리',
+    langSwitch: 'English',
+    superAdminBanner: '👑 최고 관리자 모드 (전체 대회 개설 · 권한 관리 · 운영 가능)',
+    adminBanner: '🛡️ 대회 운영자 모드 (선수 DB · 조 편성 · 점수/대진 관리 가능)',
+    scorerBanner: '✍️ 경기 진행자 모드 (리그 점수 및 토너먼트 승자 입력 전용)',
+    spectatorBanner: '👀 일반 관전자 모드 (실시간 현황판 및 대진표 조회 전용)',
+    playerDbBtn: '👥 선수 관리 DB (전체 공용)',
+    leagueBtn: '🔄 리그전 (조별 예선)',
+    leagueScoreBtn: '🔄 리그전 (점수 입력·수정)',
+    leagueSpectateBtn: '🔄 리그전 현황판 (실시간 관전)',
+    tournamentBtn: '🏆 토너먼트 (본선 대진)',
+    tournamentScoreBtn: '🏆 토너먼트 (승자 입력·수정)',
+    tournamentSpectateBtn: '🏆 토너먼트 대진표 (실시간 관전)',
+    manualBtn: '📖 앱 사용 설명서',
+    backToMain: '← 메인',
+    backToTournaments: '◀ 대회 목록',
+    manualTitle: '앱 사용 설명서',
+    playerManagerTitle: '선수 관리 DB (전체 공용)',
+    addClubBtn: '+ 클럽',
+    export: '내보내기',
+    all: '전체',
+    defaultClub: '기본클럽',
+    addingToClubHint: '현재 [{club}] 탭에 선수를 추가합니다. (모든 대회에 공통 적용)',
+    nameInputPlaceholder: '선수 이름 (예: 1홍길동)',
+    add: '추가',
+    edit: '수정',
+    import: '일괄 추가',
+    importConfirm: '총 {count}명의 선수를 추가하시겠습니까? (중복 선수 자동 제외)',
+    searchPlayerPlaceholder: '선수 이름, 부수, 클럽 검색...',
+    clearSearch: '지우기',
+    noSearchResults: "'{query}'에 대한 검색 결과가 없습니다.",
+    previewDisplayName: '미리보기: [{club}] {name}',
+    playerNameLabel: '선수 이름 (부수 포함)',
+    playerNamePlaceholder: '예: 1홍길동',
+    playerClubLabel: '소속 클럽',
+    playerClubPlaceholder: '미입력 시 기본클럽으로 저장',
+    saveChanges: '수정 완료',
+    exportSelectTitle: '내보낼 대상 선택',
+    exportAllPlayers: '전체 선수 명단',
+    pasteListTitle: '선수 명단 일괄 추가',
+    newClubTitle: '새 클럽 추가',
+    clubNamePlaceholder: '클럽 이름 입력 (예: 청마산성)',
+    pasteListBtn: '📋 명단 텍스트로 일괄 추가',
+    notice: '알림',
+    enterName: '이름을 입력해주세요.',
+    alreadyRegistered: '이미 등록된 선수입니다.',
+    clubCreateHint: '새 클럽 탭이 선택되었습니다. 선수를 추가하면 클럽이 생성됩니다.',
+    noPlayerImport: '가져올 선수 명단이 없습니다.',
+    importConfirmTitle: '선수 명단 일괄 추가',
+    importConfirmMsg: '총 {count}명의 선수를 [{club}] 탭에 추가하시겠습니까? (중복 선수 자동 제외)',
+    cancel: '취소',
+    addBtn: '추가하기',
+    noPlayersToExport: '내보낼 선수가 없습니다.',
+    exportListTitle: '선수 명단 내보내기',
+    exportSuccess: '내보내기 완료',
+    exportSuccessMsg: '선택된 선수 명단이 클립보드에 복사되었습니다.',
+    pasteModalTitle: '선수 명단 일괄 추가',
+    pasteModalDesc: '카톡이나 메모장에서 복사한 선수 명단을 아래에 붙여넣으세요.\n(쉼표, 띄어쓰기, 줄바꿈으로 자동 구분되며 기존 선수와 중복된 이름은 제외됩니다.)',
+    pastePlaceholder: '예시: 1홍길동, 2이순신 3강감찬...',
+    registeredCount: '등록된 선수: {count}명',
+    deleteClubBtn: '클럽 삭제',
+    delClubTitle: '클럽 삭제',
+    delClubMsg: '[{club}] 클럽과 소속된 선수 {count}명을 모두 삭제하시겠습니까?',
+    delete: '삭제',
+    noPlayersInClub: '등록된 선수가 없습니다.',
+    selectGroupAlert: '조를 먼저 선택하거나 생성해주세요.',
+    minPlayersReq: '최소 3명 이상 선택해주세요.',
+    leagueMaxError: '리그전은 한 조당 최대 20명까지 권장합니다.',
+    matchWarningTitle: '경기 초기화 경고',
+    matchWarningDesc: '이미 입력된 경기 결과가 있습니다.\n대진표를 새로 생성하면 현재 점수가 모두 초기화됩니다.',
+    apply: '진행',
+    resetAlertTitle: '조 초기화',
+    resetAlertDesc: '현재 조의 선수 명단과 점수가 모두 삭제됩니다. 진행하시겠습니까?',
+    reset: '초기화',
+    needPermission: '권한 필요',
+    permissionDesc: '갤러리 접근 권한이 필요합니다.',
+    saveSuccess: '저장 완료',
+    saveImageSuccess: '이미지가 갤러리에 저장되었습니다.',
+    error: '오류',
+    warning: '경고',
+    saveFailed: '이미지 저장에 실패했습니다.',
+    noMatchToSave: '저장할 경기 기록지가 없습니다.',
+    individualSaveDone: '총 {count}장의 개별 기록지가 저장되었습니다.',
+    saveBracket: '명단 저장',
+    saveBracketTitle: '현재 조 명단 저장',
+    bracketNamePlaceholder: '저장할 이름 (예: A조 예선명단)',
+    enterBracketName: '저장할 명단 이름을 입력해주세요.',
+    save: '저장',
+    bracketSaved: '명단이 안전하게 저장되었습니다.',
+    loadBracketTitle: '저장된 명단 불러오기',
+    noSavedBrackets: '저장된 명단이 없습니다.',
+    deleteBracketTitle: '명단 삭제',
+    deleteBracketMsg: '저장된 명단을 삭제하시겠습니까?',
+    leagueTitle: '리그전 (조별 예선)',
+    prelimSetup: '리그전 (조별 예선) 편성',
+    addGroup: '+ 조 추가',
+    loadSavedBtn: '📂 불러오기',
+    saveGroupBtn: '💾 명단 저장',
+    groupSetupTitle: '{groupName} 편성 ({count}/20명)',
+    delGroup: '조 삭제',
+    selectFromDb: '선수 DB에서 터치하여 추가:',
+    loadFromDb: '공용 선수 DB에서 선택:',
+    swipeInstruction: '※ 아래 선수 이름을 터치하면 현재 조에 추가됩니다. (좌우 스크롤)',
+    noMorePlayers: '추가할 수 있는 남은 선수가 없습니다.',
+    noAvailablePlayers: '추가할 수 있는 남은 선수가 없습니다.',
+    confirmedPlayers: '✅ {groupName} 확정 명단 ({count}/20명) — 터치 시 제외',
+    noSelectedPlayers: '선택된 선수가 없습니다.',
+    enterBoardBtn: '{groupName} 현황판 입장 →',
+    resetBoardBtn: '초기화',
+    genMatchesBtn: '대진표 생성 및 경기 시작',
+    rankingCriteria: '순위 산정 기준 설정',
+    rankingMethodTitle: '순위 산정 기준 설정',
+    byPoints: '승점(득점) 우선제',
+    rankPoints: '승점(득점) 우선제',
+    byWins: '다승(승수) 우선제',
+    rankWins: '다승(승수) 우선제',
+    savedGroupsInfo: '📂 저장된 명단 템플릿 (최대 10개)',
+    saveCurrentList: '💾 현재 명단 저장',
+    noSavedGroups: '저장된 명단 템플릿이 없습니다.',
+    template: '명단 #{index}',
+    load: '불러오기',
+    saveListEmpty: '저장할 선수가 없습니다. 먼저 조에 선수를 추가해주세요.',
+    saveListMax: '명단 템플릿은 최대 10개까지 저장할 수 있습니다.',
+    saveListSuccess: '현재 조 선수 명단이 저장되었습니다.',
+    loadGroupSuccess: '저장된 선수 명단을 불러왔습니다.',
+    genLeagueBtn: '대진표 생성 및 경기 시작',
+    backToSetup: '← 조 편성',
+    boardTitle: '{groupName} 현황판',
+    prelimBoard: '{groupName} 현황판',
+    leagueBoardTitle: '{groupName} 대진 현황판',
+    saveProgress: '💾 저장확인',
+    saveProgressMsg: '현재까지 입력된 모든 경기 점수와 순위가 실시간으로 저장되었습니다.',
+    waitingLeagueStart: '⏳ 아직 [{groupName}]의 리그전 대진표가 생성되지 않았습니다.\n운영자가 대진표를 생성하면 실시간으로 표시됩니다.',
+    summaryBtn: '🏆 전체 조 순위',
+    summaryTitle: '🏆 전체 조 상위권 요약',
+    noDataGroup: '아직 편성된 경기가 없습니다.',
+    saveImage: '📸 이미지 저장',
+    colorOn: '🎨 색상 ON',
+    colorOff: '🎨 색상 OFF',
+    colorMode: '🎨 색상 구분',
+    matchOrder: '진행 순서:',
+    matchScoreInput: '경기별 점수 입력 (심판 자동 배정)',
+    scoreBoard: '📝 경기별 점수 입력 (심판 자동 배정)',
+    spectatorScoreBoard: '📋 경기별 진행 현황 (실시간)',
+    sortOrder: '순서순',
+    sortDefault: '순서순',
+    sortName: '이름순',
+    sortClass: '부수순',
+    standingsTitle: '{groupName} 순위표 (실시간)',
+    detailedStandings: '📊 상세 순위표 (실시간)',
+    tieBreakerBtn: '⚖️ 동률 순위 수동 결정',
+    tieBreakerTitle: '동률 순위 수동 결정',
+    tieBreakerDesc: '승패, 득점, 득실차, 승자승이 모두 같은 동률 선수가 있습니다.\n추첨(가위바위보 등) 결과에 따라 우선 순위를 지정하세요.',
+    tiePriorityNone: '미지정',
+    tiePriority1: '1순위 (상위)',
+    tiePriority2: '2순위',
+    tiePriority3: '3순위',
+    tiePriority4: '4순위',
+    tieNotice: '※ 동률 발생! 추첨 후 상단 [동률 순위 수동 결정]을 눌러주세요.',
+    rank: '순위',
+    player: '선수',
+    name: '선수명',
+    winLose: '승/패',
+    winLoss: '승/패',
+    winLossFormat: '{win}승 {lose}패',
+    points: '득점',
+    totalPoints: '총점',
+    diff: '득실',
+    leagueRankLine: '{rank}위: {name} ({win}승 {lose}패 / {pts}점)',
+    leagueResultText: '🔄 [{groupName} 리그전 최종 순위]\n\n{text}',
+    saveResultImage: '📸 결과 이미지 저장 / 출력',
+    printBtn: '🖨️ 결과 인쇄하기',
+    selectSaveOption: '저장 및 출력 옵션 선택',
+    saveBoardImage: '현황판(교차표) 이미지 저장',
+    saveGrid: '현황판(교차표) 이미지 저장',
+    saveStandingsImage: '상세 순위표 이미지 저장',
+    saveStandings: '상세 순위표 이미지 저장',
+    saveAllScorecards: '심판 기록지 전체(모아찍기) 저장',
+    savePrintableScorecards: '심판 기록지 전체(모아찍기) 저장',
+    saveEachScorecard: '개별 경기 심판 기록지 (1장씩 저장)',
+    saveIndividualScorecards: '개별 경기 심판 기록지 (1장씩 저장)',
+    allGroupsSummary: '전체 조 상위권 요약',
+    noGroupsCreated: '생성된 조가 없습니다.',
+    noPlayersRegistered: '등록된 선수 없음',
+    saveSummaryImage: '📸 요약표 이미지 저장',
+    close: '닫기',
+    groupNameInputTitle: '새 그룹(조) 이름 입력',
+    groupNamePlaceholder: '예: 2조, B조, 4부리그 등',
+    matchNumber: '제 {num}경기 | 심판: {ref}',
+    scorecardTitle: '{groupName} 심판 기록지 (제{num}경기)',
+    referee: '심판: {ref}',
+    gameNum: '{num}세트',
+    sign: '서명',
+    waiting: '대기',
+    bye: '부전승',
+    integrated: '통합부',
+    upperBracket: '상위부',
+    lowerBracket: '하위부',
+    noImportData: '가져올 리그전 데이터가 없거나 해당 순위 선수가 없습니다.',
+    importSuccess: '리그전 순위를 반영하여 총 {count}명의 시드를 자동 배정했습니다.',
+    groupRank: '{group}조 {rank}위',
+    maxPlayersReq: '최대 256명까지 가능합니다.',
+    notFinished: '아직 결승전이 완료되지 않았습니다.',
+    tourneyResultText: '🏆 [{groupName} 토너먼트 최종 결과]\n\n🥇 우승: {winner}\n🥈 준우승: {runnerUp}\n🥉 공동 3위: {thirds}',
+    none: '없음',
+    bracketBoard: '{groupName} 대진표',
+    tournamentBracket: '{groupName} ({size}강 대진표)',
+    finals: '결승',
+    roundOf: '{size}강',
+    saveFullImage: '전체 대진표 이미지 저장',
+    selectWinner: '승자 선택',
+    wait: '대기중',
+    matchScorecardTitle: '{groupName} 경기 기록지',
+    matchRefAndTable: '심판: {ref} | 코트: ____',
+    finalScore: '최종 세트 스코어:',
+    finalWinner: '최종 승자: ______________________ (서명)',
+    tournamentSetupTitle: '{groupName} 설정',
+    goToActiveGame: '대진표 →',
+    basicInfo: '기본 정보 설정',
+    importLeague: '리그전 결과 불러오기',
+    manualSelect: '직접 인원/시드 설정',
+    rankRange: '순위 범위:',
+    toRank: '위까지',
+    importBtn: '리그전 순위 자동 불러오기',
+    importedCount: '불러온 선수 명단 ({count}명):',
+    totalPlayers: '총 참가 인원 (2~256명)',
+    prelimGroups: '예선 조 개수 (시드 분산용)',
+    autoByeInfo: '* 자동 {size}강 편성 (부전승 {byes}명 자동 배치)',
+    seedAssignment: '시드 배정 (강자 분산)',
+    seedSlot: '{num}번 시드',
+    unselected: '미지정(랜덤)',
+    genBracketBtn: '대진표 생성하기',
+    editPlayerTitle: '선수 정보 수정',
+    editPlayerDesc: '이름이나 부수 오타를 수정하면 현재 열려 있는 모든 대회 대진표와 명단에도 자동 반영됩니다.',
+    editPlayerNameLabel: '선수 이름 (부수 포함)',
+    editPlayerClubLabel: '소속 클럽',
+    saveEditBtn: '수정 완료',
+    syncSaving: '저장 중...',
+    syncSaved: '✓ 자동 저장됨',
+    syncError: '⚠️ 저장 재시도',
+    waitingTourneyStart: '⏳ 아직 [{groupName}]의 토너먼트 대진표가 생성되지 않았습니다.\n운영자가 대진표를 생성하면 실시간으로 표시됩니다.',
+    bracketLockedBanner: '🔒 대진표 생성 완료 (잠금 보호 중) — 선수 관리 DB의 이름·부수 오타 수정만 자동 반영되며, 대진표 변경은 [초기화] 후 가능합니다.',
+    bracketLockedAlertTitle: '대진표 잠금 보호 안내',
+    bracketLockedAlertDesc: '이미 대진표가 생성되어 명단이나 설정을 임의로 변경할 수 없습니다.\n이름·부수 오타는 [선수 관리 DB]에서 수정하면 자동 반영되며, 대진표를 새로 짜려면 먼저 [초기화]를 눌러주세요.',
+    manualSec1Title: '👥 1. 공용 선수 관리 DB',
+    manualS1B1Title: '전체 대회 공용 DB:',
+    manualS1B1Desc: '한 번 등록한 클럽과 선수 명단은 개설되는 모든 대회에서 공통으로 불러와 사용할 수 있습니다.',
+    manualS1B2Title: '이름 앞 숫자(부수) 자동 정렬:',
+    manualS1B2Desc: "이름 앞에 부수를 적으면(예: '1홍길동', '2김철수') 부수순 및 가나다순으로 자동 정렬됩니다.",
+    manualS1B3Title: '오타 수정 일괄 반영:',
+    manualS1B3Desc: '선수 DB에서 이름이나 부수 오타를 수정하면 대진표와 기록지에도 즉시 반영됩니다.',
+    manualS1B4Title: '부수 자동 정렬 및 오타 일괄 반영:',
+    manualS1B4Desc: "이름 앞에 부수를 적으면(예: '1홍길동', '2김철수') 부수순 및 가나다순으로 자동 정렬되며, 수정 시 대진표와 기록지에도 즉시 반영됩니다.",
+    manualSec2Title: '🔄 2. 리그전 (조별 예선)',
+    manualS2B0Title: '공용 DB 연동 및 대진 잠금:',
+    manualS2B0Desc: '공용 선수 DB에서 선수를 선택해 조를 편성하며, 예선 종료 후 대진표 잠금 버튼으로 점수 수정 및 초기화를 보호할 수 있습니다.',
+    manualS2B1Title: '다중 조 운영 및 공정 배정:',
+    manualS2B1Desc: '조를 자유롭게 추가하고, 연속 경기를 피하며 심판을 공평하게 자동 배정합니다.',
+    manualS2B2Title: '실시간 순위 및 동률 결정:',
+    manualS2B2Desc: '점수 입력 즉시 승패·득점·득실·승자승 순위가 계산되며, 완전 동률 시 수동으로 순위를 지정할 수 있습니다.',
+    manualS2B3Title: '다중 기기 동시 점수 입력:',
+    manualS2B3Desc: '여러 명의 진행자가 각자 폰에서 동시에 점수를 입력해도 경기별로 안전하게 병합 저장됩니다.',
+    manualSec3Title: '🏆 3. 토너먼트 (본선 대진)',
+    manualS3B1Title: '자동 부전승 및 스네이크 시드:',
+    manualS3B1Desc: '8강~256강 대진표를 자동 생성하고, 1·2번 시드를 양 끝으로 분산 배치합니다.',
+    manualS3B2Title: '리그전 순위 자동 연동:',
+    manualS3B2Desc: '예선 성적(예: 각 조 1~2위 상위부, 3~4위 하위부)을 버튼 하나로 불러와 본선 시드를 자동 배정합니다.',
+    manualS3B3Title: '기록지 및 대진표 출력:',
+    manualS3B3Desc: '대진표의 경기를 터치하면 1:1 경기 기록지를 이미지로 저장하거나 전체 대진표를 인쇄할 수 있습니다.',
+    manualS3B4Title: '승자 선택 및 번복 기능:',
+    manualS3B4Desc: '승리한 선수를 터치하면 다음 라운드로 자동 진출하며, 잘못 입력 시 언제든 수정할 수 있습니다.',
+    manualSec4Title: '👑 4. 등급별 권한 안내',
+    manualS4B1Title: '최고 관리자:',
+    manualS4B1Desc: '대회 생성/삭제 및 운영자·진행자 계정을 발급하거나 권한을 부여·해제할 수 있습니다.',
+    manualS4B2Title: '운영자:',
+    manualS4B2Desc: '공용 선수 DB 관리, 조 편성, 대진표 생성/초기화, 점수 및 승자 입력 등 모든 경기 운영 기능을 수행합니다.',
+    manualS4ScorerTitle: '진행자:',
+    manualS4ScorerDesc: '선수 DB 및 조 편성 설정 화면은 볼 수 없으며, 리그전 점수 입력·수정과 토너먼트 승자 입력·수정만 수행할 수 있습니다.',
+    manualS4B3Title: '일반 관전자:',
+    manualS4B3Desc: '별도 로그인 없이 진행 중인 대회를 선택해 실시간 현황판, 순위표, 토너먼트 대진표를 관전할 수 있습니다.'
+  },
+  en: {
+    appName: 'Table Tennis Live Manager',
+    langSwitch: '한국어',
+    superAdminBanner: '👑 Super Admin Mode (Create Tournaments · Manage Roles · Full Control)',
+    adminBanner: '🛡️ Operator Mode (Player DB · Group Setup · Score/Bracket Control)',
+    scorerBanner: '✍️ Scorer Mode (League Score & Tournament Winner Entry Only)',
+    spectatorBanner: '👀 Spectator Mode (Read-Only Live Boards & Brackets)',
+    playerDbBtn: '👥 Global Player DB',
+    leagueBtn: '🔄 League (Group Stage)',
+    leagueScoreBtn: '🔄 League (Score Entry)',
+    leagueSpectateBtn: '🔄 League Board (Live View)',
+    tournamentBtn: '🏆 Tournament (Knockout)',
+    tournamentScoreBtn: '🏆 Tournament (Winner Entry)',
+    tournamentSpectateBtn: '🏆 Tournament Bracket (Live)',
+    manualBtn: '📖 User Manual',
+    backToMain: '← Main',
+    backToTournaments: '◀ Tournaments',
+    manualTitle: 'User Manual',
+    playerManagerTitle: 'Global Player DB',
+    addClubBtn: '+ Club',
+    export: 'Export',
+    all: 'All',
+    defaultClub: 'Default Club',
+    addingToClubHint: 'Adding players to [{club}] (Shared across all tournaments).',
+    nameInputPlaceholder: 'Player Name (e.g., 1John)',
+    add: 'Add',
+    edit: 'Edit',
+    import: 'Import',
+    importConfirm: 'Add {count} players? (Duplicates excluded)',
+    searchPlayerPlaceholder: 'Search player name, division, club...',
+    clearSearch: 'Clear',
+    noSearchResults: "No results found for '{query}'.",
+    previewDisplayName: 'Preview: [{club}] {name}',
+    playerNameLabel: 'Player Name (with division)',
+    playerNamePlaceholder: 'e.g., 1John',
+    playerClubLabel: 'Club',
+    playerClubPlaceholder: 'Leave blank for Default Club',
+    saveChanges: 'Save Changes',
+    exportSelectTitle: 'Select Export Target',
+    exportAllPlayers: 'All Players',
+    pasteListTitle: 'Bulk Add Players',
+    newClubTitle: 'Add New Club',
+    clubNamePlaceholder: 'Enter club name',
+    pasteListBtn: '📋 Bulk Add via Text',
+    notice: 'Notice',
+    enterName: 'Please enter a name.',
+    alreadyRegistered: 'Player already registered.',
+    clubCreateHint: 'New club tab selected. Add a player to create it.',
+    noPlayerImport: 'No players found to import.',
+    importConfirmTitle: 'Bulk Add Players',
+    importConfirmMsg: 'Add {count} players to [{club}]? (Duplicates excluded)',
+    cancel: 'Cancel',
+    addBtn: 'Add',
+    noPlayersToExport: 'No players to export.',
+    exportListTitle: 'Export Player List',
+    exportSuccess: 'Export Complete',
+    exportSuccessMsg: 'Selected player list copied to clipboard.',
+    pasteModalTitle: 'Bulk Add Players',
+    pasteModalDesc: 'Paste player list below.\n(Separated by commas, spaces, or newlines. Duplicates are excluded.)',
+    pastePlaceholder: 'e.g., 1John, 2Jane 3Mike...',
+    registeredCount: 'Registered: {count}',
+    deleteClubBtn: 'Delete Club',
+    delClubTitle: 'Delete Club',
+    delClubMsg: 'Delete [{club}] and all {count} players in it?',
+    delete: 'Delete',
+    noPlayersInClub: 'No players registered.',
+    selectGroupAlert: 'Please select or create a group first.',
+    minPlayersReq: 'Please select at least 3 players.',
+    leagueMaxError: 'Maximum 20 players per group recommended.',
+    matchWarningTitle: 'Reset Warning',
+    matchWarningDesc: 'Existing match scores will be reset if you regenerate the schedule.',
+    apply: 'Proceed',
+    resetAlertTitle: 'Reset Group',
+    resetAlertDesc: 'Delete all players and scores in this group?',
+    reset: 'Reset',
+    needPermission: 'Permission Required',
+    permissionDesc: 'Gallery access permission is needed.',
+    saveSuccess: 'Saved',
+    saveImageSuccess: 'Image saved to gallery.',
+    error: 'Error',
+    warning: 'Warning',
+    saveFailed: 'Failed to save image.',
+    noMatchToSave: 'No scorecards to save.',
+    individualSaveDone: 'Saved {count} individual scorecards.',
+    saveBracket: 'Save List',
+    saveBracketTitle: 'Save Current Roster',
+    bracketNamePlaceholder: 'Name (e.g., Group A Roster)',
+    enterBracketName: 'Please enter a name.',
+    save: 'Save',
+    bracketSaved: 'Roster saved.',
+    loadBracketTitle: 'Load Saved Roster',
+    noSavedBrackets: 'No saved rosters.',
+    deleteBracketTitle: 'Delete Roster',
+    deleteBracketMsg: 'Delete this saved roster?',
+    leagueTitle: 'League (Group Stage)',
+    prelimSetup: 'League (Group Stage) Setup',
+    addGroup: '+ Add Group',
+    loadSavedBtn: '📂 Load',
+    saveGroupBtn: '💾 Save List',
+    groupSetupTitle: '{groupName} Setup ({count}/20)',
+    delGroup: 'Delete Group',
+    selectFromDb: 'Tap from Player DB to add:',
+    loadFromDb: 'Select from Global Player DB:',
+    swipeInstruction: '※ Tap a player below to add to this group. (Scroll horizontally)',
+    noMorePlayers: 'No more players available.',
+    noAvailablePlayers: 'No more players available.',
+    confirmedPlayers: '✅ {groupName} Roster ({count}/20) — Tap to remove',
+    noSelectedPlayers: 'No players selected.',
+    enterBoardBtn: 'Enter {groupName} Board →',
+    resetBoardBtn: 'Reset',
+    genMatchesBtn: 'Generate Schedule & Start',
+    rankingCriteria: 'Ranking Criteria',
+    rankingMethodTitle: 'Ranking Criteria',
+    byPoints: 'Points First',
+    rankPoints: 'Points First',
+    byWins: 'Wins First',
+    rankWins: 'Wins First',
+    savedGroupsInfo: '📂 Saved Roster Templates (Max 10)',
+    saveCurrentList: '💾 Save Current List',
+    noSavedGroups: 'No saved roster templates.',
+    template: 'List #{index}',
+    load: 'Load',
+    saveListEmpty: 'No players to save. Add players to the group first.',
+    saveListMax: 'You can save up to 10 roster templates.',
+    saveListSuccess: 'Current group roster saved.',
+    loadGroupSuccess: 'Saved roster loaded.',
+    genLeagueBtn: 'Generate Schedule & Start',
+    backToSetup: '← Setup',
+    boardTitle: '{groupName} Board',
+    prelimBoard: '{groupName} Board',
+    leagueBoardTitle: '{groupName} Match Matrix',
+    saveProgress: '💾 Save',
+    saveProgressMsg: 'All scores and standings have been saved in real time.',
+    waitingLeagueStart: '⏳ League schedule for [{groupName}] has not been generated yet.\nIt will appear automatically once an operator creates it.',
+    summaryBtn: '🏆 Summary',
+    summaryTitle: '🏆 All Groups Summary',
+    noDataGroup: 'No matches scheduled yet.',
+    saveImage: '📸 Save Image',
+    colorOn: '🎨 Color ON',
+    colorOff: '🎨 Color OFF',
+    colorMode: '🎨 Color Mode',
+    matchOrder: 'Order:',
+    matchScoreInput: 'Match Scores (Auto Referee)',
+    scoreBoard: '📝 Match Scores (Auto Referee)',
+    spectatorScoreBoard: '📋 Match Results (Live)',
+    sortOrder: 'By Order',
+    sortDefault: 'Order',
+    sortName: 'By Name',
+    sortClass: 'By Class',
+    standingsTitle: '{groupName} Standings (Live)',
+    detailedStandings: '📊 Detailed Standings (Live)',
+    tieBreakerBtn: '⚖️ Manual Tie-Breaker',
+    tieBreakerTitle: 'Manual Tie-Breaker',
+    tieBreakerDesc: 'Players are completely tied. Assign priority based on draw/RPS.',
+    tiePriorityNone: 'None',
+    tiePriority1: '1st (Higher)',
+    tiePriority2: '2nd',
+    tiePriority3: '3rd',
+    tiePriority4: '4th',
+    tieNotice: '※ Tie detected! Use [Manual Tie-Breaker] above after drawing lots.',
+    rank: 'Rank',
+    player: 'Player',
+    name: 'Player',
+    winLose: 'W/L',
+    winLoss: 'W/L',
+    winLossFormat: '{win}W {lose}L',
+    points: 'Pts',
+    totalPoints: 'Pts',
+    diff: 'Diff',
+    leagueRankLine: '#{rank}: {name} ({win}W {lose}L / {pts} pts)',
+    leagueResultText: '🔄 [{groupName} League Standings]\n\n{text}',
+    saveResultImage: '📸 Save / Export Image',
+    printBtn: '🖨️ Print Results',
+    selectSaveOption: 'Select Export Option',
+    saveBoardImage: 'Save Matrix Board Image',
+    saveGrid: 'Save Matrix Board Image',
+    saveStandingsImage: 'Save Standings Image',
+    saveStandings: 'Save Standings Image',
+    saveAllScorecards: 'Save All Scorecards (Combined)',
+    savePrintableScorecards: 'Save All Scorecards (Combined)',
+    saveEachScorecard: 'Save Individual Scorecards',
+    saveIndividualScorecards: 'Save Individual Scorecards',
+    allGroupsSummary: 'All Groups Summary',
+    noGroupsCreated: 'No groups created.',
+    noPlayersRegistered: 'No players registered',
+    saveSummaryImage: '📸 Save Summary Image',
+    close: 'Close',
+    groupNameInputTitle: 'New Group Name',
+    groupNamePlaceholder: 'e.g., Group 2, Group B',
+    matchNumber: 'Match {num} | Ref: {ref}',
+    scorecardTitle: '{groupName} Scorecard (Match {num})',
+    referee: 'Ref: {ref}',
+    gameNum: 'Set {num}',
+    sign: 'Sign',
+    waiting: 'TBD',
+    bye: 'BYE',
+    integrated: 'Open',
+    upperBracket: 'Upper',
+    lowerBracket: 'Lower',
+    noImportData: 'No league data or matching players found.',
+    importSuccess: 'Auto-seeded {count} players from league standings.',
+    groupRank: 'Grp {group} #{rank}',
+    maxPlayersReq: 'Maximum 256 players allowed.',
+    notFinished: 'Finals not yet completed.',
+    tourneyResultText: '🏆 [{groupName} Tournament Results]\n\n🥇 1st: {winner}\n🥈 2nd: {runnerUp}\n🥉 3rd: {thirds}',
+    none: 'None',
+    bracketBoard: '{groupName} Bracket',
+    tournamentBracket: '{groupName} (Round of {size})',
+    finals: 'Finals',
+    roundOf: 'Round of {size}',
+    saveFullImage: 'Save Full Bracket Image',
+    selectWinner: 'Select Winner',
+    wait: 'Waiting',
+    matchScorecardTitle: '{groupName} Match Card',
+    matchRefAndTable: 'Ref: {ref} | Table: ____',
+    finalScore: 'Final Set Score:',
+    finalWinner: 'Winner: ______________________ (Sign)',
+    tournamentSetupTitle: '{groupName} Setup',
+    goToActiveGame: 'Bracket →',
+    basicInfo: 'Basic Settings',
+    importLeague: 'Import League Results',
+    manualSelect: 'Manual Setup',
+    rankRange: 'Rank Range:',
+    toRank: 'to',
+    importBtn: 'Auto-Import League Standings',
+    importedCount: 'Imported Players ({count}):',
+    totalPlayers: 'Total Players (2~256)',
+    prelimGroups: 'Prelim Groups (for seeding)',
+    autoByeInfo: '* Auto {size}-slot bracket ({byes} BYEs)',
+    seedAssignment: 'Seed Assignment',
+    seedSlot: 'Seed #{num}',
+    unselected: 'Random',
+    genBracketBtn: 'Generate Bracket',
+    editPlayerTitle: 'Edit Player Info',
+    editPlayerDesc: 'Changes to player name or division will automatically update across active brackets and lists.',
+    editPlayerNameLabel: 'Player Name (with division)',
+    editPlayerClubLabel: 'Club',
+    saveEditBtn: 'Save Changes',
+    syncSaving: 'Saving...',
+    syncSaved: '✓ Saved',
+    syncError: '⚠️ Retry Save',
+    waitingTourneyStart: '⏳ Tournament bracket for [{groupName}] has not been generated yet.\nIt will appear automatically once an operator creates it.',
+    bracketLockedBanner: '🔒 Bracket Generated (Locked) — Only Player DB name/division typo edits are synced automatically. Click [Reset] to rebuild.',
+    bracketLockedAlertTitle: 'Bracket Locked',
+    bracketLockedAlertDesc: 'This bracket is already generated and locked. Edit player typos in [Player DB] to sync automatically, or click [Reset] first to rebuild.',
+    manualSec1Title: '👥 1. Global Player DB',
+    manualS1B1Title: 'Shared Across Tournaments:',
+    manualS1B1Desc: 'Clubs and players registered here are shared across all tournaments.',
+    manualS1B2Title: 'Auto Division Sorting:',
+    manualS1B2Desc: "Prefix names with division numbers (e.g., '1John') for automatic sorting.",
+    manualS1B3Title: 'Live Typo Sync:',
+    manualS1B3Desc: 'Editing a player name or division in the DB automatically updates active brackets.',
+    manualS1B4Title: 'Auto Division Sorting & Live Typo Sync:',
+    manualS1B4Desc: "Prefix names with division numbers (e.g., '1John') for automatic sorting, and any edits sync automatically across active brackets.",
+    manualSec2Title: '🔄 2. League (Group Stage)',
+    manualS2B0Title: 'Global DB Integration & Bracket Lock:',
+    manualS2B0Desc: 'Select players from the Global DB to form groups, and lock completed league brackets to protect scores and rosters.',
+    manualS2B1Title: 'Fair Scheduling:',
+    manualS2B1Desc: 'Minimizes consecutive matches and assigns referees fairly.',
+    manualS2B2Title: 'Live Standings & Tie-Breakers:',
+    manualS2B2Desc: 'Calculates wins, points, diff, head-to-head, plus manual tie-breakers.',
+    manualS2B3Title: 'Multi-Device Concurrent Scoring:',
+    manualS2B3Desc: 'Multiple scorers can enter match results simultaneously without overwriting each other.',
+    manualSec3Title: '🏆 3. Tournament',
+    manualS3B1Title: 'Auto BYEs & Snake Seed:',
+    manualS3B1Desc: 'Creates 8~256 bracket and separates strong players.',
+    manualS3B2Title: 'League Integration:',
+    manualS3B2Desc: 'Automatically import players based on league rankings to create Upper/Lower brackets.',
+    manualS3B3Title: 'Scorecards & Bracket Export:',
+    manualS3B3Desc: 'Tap a match to export a 1:1 scorecard or save the entire bracket.',
+    manualS3B4Title: 'Winner Selection:',
+    manualS3B4Desc: 'Tap winner to advance or modify results anytime.',
+    manualSec4Title: '👑 4. Role & Permission System',
+    manualS4B1Title: 'Super Admin:',
+    manualS4B1Desc: 'Can create/delete tournaments and create or manage operator/scorer permissions.',
+    manualS4B2Title: 'Operator (Admin):',
+    manualS4B2Desc: 'Full editing access to players, groups, scores, and brackets in real time.',
+    manualS4ScorerTitle: 'Scorer:',
+    manualS4ScorerDesc: 'Cannot view Player DB or bracket setup screens; can only enter and modify match scores and winners.',
+    manualS4B3Title: 'Spectator (Guest):',
+    manualS4B3Desc: 'Read-only live access to boards and brackets without editing risk.'
+  }
+};
+
+export const TranslationContext = createContext();
+export const AuthContext = createContext();
+export const TournamentContext = createContext();
+
+// Part 3. 다국어(한/영) 사전 및 전역 Context 끝까지
+
+// Part 10. 전체 UI 스타일시트
+// 주요 내용: 앱 전반의 레이아웃, 모바일 반응형 상단 헤더(topAuthHeader), 버튼, 입력창, 모달, 대진표 트리, 리그전 그리드 표 스타일 정의.
+
+export const styles = StyleSheet.create({
+  safeArea: { flex: 1, backgroundColor: '#fcfcfc' },
+  container: { flex: 1 },
+  screenContainer: { flex: 1, width: '100%', maxWidth: '100%', overflow: 'hidden' },
+  header: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: 15,
+    borderBottomWidth: 1,
+    borderColor: '#ddd',
+    backgroundColor: '#fff'
+  },
+  topAuthHeader: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    width: '100%',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 6,
+    backgroundColor: '#fff',
+    borderBottomWidth: 1,
+    borderColor: '#eee'
+  },
+  headerActionGroup: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 6,
+    maxWidth: '100%'
+  },
+  headerActionBtn: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 16,
+    backgroundColor: '#f0f0f0',
+    borderWidth: 1,
+    borderColor: '#ddd'
+  },
+  adminInfoBadge: {
+    paddingVertical: 6,
+    paddingHorizontal: 10,
+    borderRadius: 16,
+    borderWidth: 1,
+    maxWidth: '100%',
+    flexShrink: 1
+  },
+  dashboardLockSummaryPill: {
+    paddingVertical: 6,
+    paddingHorizontal: 14,
+    borderRadius: 16,
+    backgroundColor: '#FFF8E1',
+    borderWidth: 1,
+    borderColor: '#FFE082',
+    marginBottom: 20
+  },
+  dashboardLockSummaryText: {
+    fontSize: 12,
+    fontWeight: 'bold',
+    color: '#8D6E63',
+    textAlign: 'center'
+  },
+  backBtn: { fontSize: 14, color: '#1A73E8', fontWeight: 'bold' },
+  headerTitle: { fontSize: 17, fontWeight: 'bold', color: '#333' },
+  homeContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
+  smallBadge: {
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 20,
+    backgroundColor: '#f0f0f0',
+    borderWidth: 1,
+    borderColor: '#ddd'
+  },
+  langSwitchBtn: {
+    position: 'absolute',
+    top: 20,
+    right: 20,
+    backgroundColor: '#f0f0f0',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 20,
+    borderWidth: 1,
+    borderColor: '#ddd'
+  },
+  langSwitchBtnInline: {
+    backgroundColor: '#f0f0f0',
+    paddingVertical: 6,
+    paddingHorizontal: 11,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#ddd'
+  },
+  langSwitchText: { fontSize: 12, fontWeight: 'bold', color: '#333' },
+  mainLogo: { fontSize: 56, marginBottom: 8 },
+  mainTitle: { fontSize: 24, fontWeight: 'bold', marginBottom: 30, color: '#333' },
+  menuBtn: { width: '100%', backgroundColor: '#34A853', padding: 18, borderRadius: 15, marginBottom: 14, elevation: 3 },
+  menuBtnText: { color: '#fff', fontSize: 17, fontWeight: 'bold', textAlign: 'center' },
+  manualMenuBtn: {
+    width: '100%',
+    backgroundColor: '#f8f9fa',
+    padding: 15,
+    borderRadius: 15,
+    borderWidth: 1,
+    borderColor: '#ddd',
+    elevation: 1
+  },
+  manualMenuBtnText: { color: '#555', fontSize: 15, fontWeight: 'bold', textAlign: 'center' },
+  manualContent: { padding: 20, paddingBottom: 50 },
+  manualSection: { marginBottom: 28 },
+  manualSectionTitle: {
+    fontSize: 17,
+    fontWeight: 'bold',
+    color: '#1A73E8',
+    marginBottom: 12,
+    borderBottomWidth: 2,
+    borderColor: '#1A73E8',
+    paddingBottom: 5
+  },
+  manualBox: { backgroundColor: '#fff', padding: 15, borderRadius: 10, borderWidth: 1, borderColor: '#eee', elevation: 1 },
+  manualText: { fontSize: 14, color: '#444', lineHeight: 22, marginBottom: 8 },
+  boldText: { fontWeight: 'bold', color: '#222' },
+  cardBox: {
+    backgroundColor: '#fff',
+    padding: 16,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#e0e0e0',
+    marginBottom: 16
+  },
+  fieldLabel: { fontSize: 13, fontWeight: 'bold', color: '#333', marginBottom: 6, marginLeft: 2 },
+  inputRow: { flexDirection: 'row', marginBottom: 10 },
+  inputRowBox: { flexDirection: 'row', marginBottom: 10, backgroundColor: '#f5f5f5', padding: 10, borderRadius: 8 },
+  input: {
+    flex: 1,
+    borderBottomWidth: 2,
+    borderColor: '#1A73E8',
+    marginRight: 8,
+    padding: 8,
+    fontSize: 15,
+    color: '#333',
+    minHeight: 42
+  },
+  addBtn: { backgroundColor: '#1A73E8', paddingHorizontal: 15, justifyContent: 'center', alignItems: 'center', borderRadius: 8, minHeight: 42 },
+  addBtnText: { color: '#fff', fontWeight: 'bold', fontSize: 13 },
+  importBtn: { backgroundColor: '#f0f0f0', padding: 10, borderRadius: 8, marginBottom: 15, alignItems: 'center' },
+  importBtnText: { color: '#555', fontSize: 13, fontWeight: 'bold' },
+  tagWrap: { flexDirection: 'row', flexWrap: 'wrap' },
+  tag: {
+    backgroundColor: '#eef2f6',
+    padding: 10,
+    borderRadius: 20,
+    marginRight: 8,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: '#d1e3f8'
+  },
+  inactiveTag: {
+    backgroundColor: '#fff',
+    padding: 10,
+    borderRadius: 20,
+    marginRight: 8,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: '#ccc',
+    borderStyle: 'dashed'
+  },
+  sectionTitle: { fontSize: 16, fontWeight: 'bold', marginBottom: 10, color: '#1A73E8' },
+  infoText: { fontSize: 13, color: '#666', marginBottom: 10 },
+  radioGroup: { flexDirection: 'row', marginBottom: 15 },
+  radioBtn: {
+    flex: 1,
+    paddingVertical: 12,
+    borderWidth: 1,
+    borderColor: '#ccc',
+    alignItems: 'center',
+    marginHorizontal: 5,
+    borderRadius: 8,
+    backgroundColor: '#f9f9f9'
+  },
+  radioBtnActive: { borderColor: '#1A73E8', backgroundColor: '#eef2f6' },
+  radioText: { fontSize: 13, color: '#555', fontWeight: 'bold' },
+  radioTextActive: { color: '#1A73E8' },
+  seedRow: { marginBottom: 14, paddingBottom: 10, borderBottomWidth: 1, borderColor: '#eee' },
+  seedLabel: { fontSize: 14, marginBottom: 8, color: '#333', fontWeight: '600' },
+  smallTag: {
+    backgroundColor: '#f0f0f0',
+    paddingVertical: 8,
+    paddingHorizontal: 12,
+    borderRadius: 20,
+    marginRight: 8,
+    borderWidth: 1,
+    borderColor: '#ddd'
+  },
+  genBtn: { backgroundColor: '#1A73E8', padding: 15, borderRadius: 8, alignItems: 'center', justifyContent: 'center', elevation: 2 },
+  genBtnText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
+  modalBg: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', alignItems: 'center' },
+  modalBox: { width: '90%', maxWidth: 460, backgroundColor: '#fff', padding: 24, borderRadius: 15, alignItems: 'stretch' },
+  winnerBtn: { backgroundColor: '#1A73E8', padding: 15, borderRadius: 10, width: '45%', alignItems: 'center' },
+  winnerBtnText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
+  bracketBoard: { backgroundColor: '#ffffff', minHeight: 650, padding: 15, alignSelf: 'flex-start' },
+  roundColumn: { width: 140, marginRight: 35, alignItems: 'center' },
+  roundTitle: {
+    fontSize: 14,
+    fontWeight: 'bold',
+    color: '#1A73E8',
+    marginBottom: 18,
+    backgroundColor: '#eef2f6',
+    paddingHorizontal: 14,
+    paddingVertical: 5,
+    borderRadius: 15
+  },
+  matchesColumn: { flex: 1, justifyContent: 'space-around', width: '100%' },
+  matchWrapper: { flexDirection: 'row', alignItems: 'center', marginVertical: 10 },
+  treeMatchCard: {
+    backgroundColor: '#fff',
+    width: 130,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#ccc',
+    overflow: 'hidden',
+    elevation: 2
+  },
+  playerSlot: { paddingVertical: 8, paddingHorizontal: 5, alignItems: 'center', backgroundColor: '#fdfdfd' },
+  winnerSlot: { backgroundColor: '#34A853' },
+  treeDivider: { height: 1, backgroundColor: '#eee', width: '100%' },
+  treePlayerText: { fontSize: 13, color: '#333' },
+  connectorLine: { height: 2, width: 35, backgroundColor: '#ccc', position: 'absolute', right: -35 },
+  leagueSection: { padding: 15, backgroundColor: '#fff', borderBottomWidth: 1, borderColor: '#eee' },
+  captureTitle: { fontSize: 18, fontWeight: 'bold', textAlign: 'center', marginBottom: 20, color: '#333' },
+  gridContainer: { paddingHorizontal: 15, width: '100%' },
+  row: { flexDirection: 'row' },
+  cell: {
+    width: 65,
+    height: 40,
+    borderWidth: 0.5,
+    borderColor: '#ddd',
+    justifyContent: 'center',
+    alignItems: 'center',
+    flexShrink: 0
+  },
+  headerCell: { backgroundColor: '#f8f9fa' },
+  headerText: { fontSize: 10, fontWeight: 'bold', textAlign: 'center' },
+  labelCell: { backgroundColor: '#f8f9fa', paddingHorizontal: 2 },
+  labelText: { fontSize: 11, fontWeight: 'bold', textAlign: 'center' },
+  gridScore: { fontSize: 13, fontWeight: 'bold', color: '#1A73E8' },
+  rankSection: { padding: 15, marginTop: 10 },
+  rankRow: { flexDirection: 'row', paddingVertical: 10, borderBottomWidth: 0.5, borderColor: '#eee', alignItems: 'center' },
+  leagueMatchCard: {
+    backgroundColor: '#fff',
+    marginHorizontal: 15,
+    marginBottom: 8,
+    padding: 15,
+    borderRadius: 10,
+    elevation: 1,
+    borderWidth: 1,
+    borderColor: '#eee'
+  },
+  matchInfo: { fontSize: 12, color: '#1A73E8', marginBottom: 10 },
+  leagueMatchPlayer: { flex: 1, textAlign: 'center', fontWeight: '600', fontSize: 15 },
+  scoreControl: { flexDirection: 'row', alignItems: 'center' },
+  scoreBtn: {
+    width: 28,
+    height: 28,
+    backgroundColor: '#f0f0f0',
+    borderRadius: 14,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: '#ddd'
+  },
+  scoreBtnText: { fontSize: 16, fontWeight: 'bold', color: '#555' },
+  scoreInput: {
+    width: 34,
+    textAlign: 'center',
+    fontSize: 18,
+    color: '#333',
+    fontWeight: 'bold',
+    padding: 0,
+    marginHorizontal: 3,
+    borderBottomWidth: 1,
+    borderColor: '#1A73E8'
+  },
+  actionBtn: { justifyContent: 'center', alignItems: 'center' },
+  clubTabChip: {
+    paddingHorizontal: 14,
+    paddingVertical: 7,
+    borderRadius: 20,
+    backgroundColor: '#f0f0f0',
+    borderWidth: 1,
+    borderColor: '#ddd'
+  },
+  clubTabChipActive: { backgroundColor: '#1A73E8', borderColor: '#1A73E8' },
+  clubTab: {
+    paddingHorizontal: 16,
+    paddingVertical: 8,
+    marginRight: 8,
+    borderRadius: 20,
+    backgroundColor: '#f0f0f0',
+    borderWidth: 1,
+    borderColor: '#ddd',
+    alignSelf: 'center'
+  },
+  clubTabActive: { backgroundColor: '#1A73E8', borderColor: '#1A73E8' },
+  clubTabText: { fontSize: 13, fontWeight: 'bold', color: '#555' },
+  clubTabTextActive: { color: '#fff' },
+  addingToClubHint: {
+    fontSize: 13,
+    color: '#34A853',
+    fontWeight: 'bold',
+    marginBottom: 12,
+    backgroundColor: '#EAF3DE',
+    padding: 10,
+    borderRadius: 8,
+    textAlign: 'center'
+  },
+  playerDbCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#fff',
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    borderRadius: 10,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: '#e6e6e6'
+  },
+  exportOptionBtn: {
+    paddingVertical: 14,
+    paddingHorizontal: 10,
+    borderBottomWidth: 1,
+    borderColor: '#eee'
+  },
+  exportListItem: { paddingVertical: 15, borderBottomWidth: 1, borderColor: '#eee' },
+  exportListText: { fontSize: 16, color: '#333', fontWeight: '500' },
+  sortBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 15, borderWidth: 1, borderColor: '#ddd', marginLeft: 5 },
+  sortBtnText: { fontSize: 11, color: '#555', fontWeight: 'bold' },
+  sessionTabContainer: { backgroundColor: '#fff', paddingVertical: 10, borderBottomWidth: 1, borderColor: '#ddd' },
+  sessionTab: {
+    paddingVertical: 8,
+    paddingHorizontal: 18,
+    borderRadius: 20,
+    backgroundColor: '#f0f0f0',
+    marginRight: 10,
+    borderWidth: 1,
+    borderColor: '#ccc'
+  },
+  sessionTabActive: { backgroundColor: '#1A73E8', borderColor: '#1A73E8' },
+  sessionTabText: { fontSize: 14, fontWeight: 'bold', color: '#555' },
+  sessionTabTextActive: { color: '#fff' },
+  sessionTabAdd: {
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+    backgroundColor: '#eef2f6',
+    borderWidth: 1,
+    borderColor: '#1A73E8',
+    borderStyle: 'dashed',
+    justifyContent: 'center'
+  },
+  sessionTabAddText: { color: '#1A73E8', fontWeight: 'bold', fontSize: 13 },
+  summaryBtn: {
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderRadius: 20,
+    backgroundColor: '#FBE9E7',
+    borderWidth: 1,
+    borderColor: '#FF7043',
+    marginLeft: 12,
+    justifyContent: 'center'
+  },
+  summaryBtnText: { color: '#D84315', fontWeight: 'bold', fontSize: 13 },
+  saveGroupBtn: { backgroundColor: '#1A73E8', paddingVertical: 8, paddingHorizontal: 12, borderRadius: 20, elevation: 1 },
+  saveGroupBtnText: { color: '#fff', fontSize: 12, fontWeight: 'bold' },
+  groupRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#f9f9f9',
+    padding: 12,
+    borderRadius: 8,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: '#eee'
+  },
+  groupName: { width: 70, fontWeight: 'bold', color: '#1A73E8', fontSize: 13 },
+  groupPlayers: { flex: 1, fontSize: 12, color: '#555', paddingRight: 10 },
+  groupActionBtnWrap: { flexDirection: 'row' },
+  groupLoadBtn: { backgroundColor: '#34A853', paddingVertical: 6, paddingHorizontal: 10, borderRadius: 5, marginRight: 5 },
+  groupDelBtn: { backgroundColor: '#EA4335', paddingVertical: 6, paddingHorizontal: 10, borderRadius: 5 },
+  groupActionText: { color: '#fff', fontSize: 11, fontWeight: 'bold' },
+  actionBtn3: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 10,
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 2
+  },
+  actionBtn3Text: { color: '#fff', fontWeight: 'bold', fontSize: 13 }
+});
+
+// Part 10. 전체 UI 스타일시트 끝까지
