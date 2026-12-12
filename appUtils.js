@@ -30,9 +30,22 @@ export const secondaryAuth = getAuth(secondaryApp);
 // Part 1. 임포트 및 Firebase 초기 설정 끝부분
 
 // Part 2. 공통 유틸리티 및 순위·대진 알고리즘
-// 주요 내용: 선수 정렬 및 이름 정규화(sortPlayers, normalizeName, extractNumber)  선수별 고유 색상 해시(PLAYER_COLORS, getColorForPlayer)  리그전 승패·득점·득실차·승자승·수동 동률 순위 계산 엔진(calculateStandingsData) 표준 토너먼트 시드 배치 순서 생성기(getStandardBracketOrder) Firestore 중첩 배열 안전 직렬화(serializeRoundsForFirestore, deserializeRoundsFromFirestore)
+// 주요 내용: 안전한 JSON 파싱(safeJsonParse), 선수 정렬 및 이름 정규화(sortPlayers, normalizeName, extractNumber), 선수별 고유 색상 해시(PLAYER_COLORS, getColorForPlayer), 리그전 승패·득점·득실차·승자승·수동 동률 순위 계산 엔진(calculateStandingsData), 표준 토너먼트 시드 배치 순서 생성기(getStandardBracketOrder), Firestore 중첩 배열 안전 직렬화(serializeRoundsForFirestore, deserializeRoundsFromFirestore)
 
 export const DEFAULT_CLUB_KEY = '__DEFAULT_CLUB__';
+
+export function safeJsonParse(raw, fallback = []) {
+  if (Array.isArray(raw)) return raw;
+  if (typeof raw === 'string' && raw.trim().length > 0) {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed ?? fallback;
+    } catch (e) {
+      return fallback;
+    }
+  }
+  return fallback;
+}
 
 export function getDisplayClubName(clubKey, t) {
   if (!clubKey || clubKey === DEFAULT_CLUB_KEY) return t('defaultClub');
@@ -269,6 +282,7 @@ export function createDefaultTourneySessions(t) {
       id: 't1',
       name: t('integrated'),
       isActive: false,
+      isLocked: false,
       importMode: false,
       rankStart: '1',
       rankEnd: '2',
@@ -284,6 +298,7 @@ export function createDefaultTourneySessions(t) {
       id: 't2',
       name: t('upperBracket'),
       isActive: false,
+      isLocked: false,
       importMode: false,
       rankStart: '1',
       rankEnd: '2',
@@ -299,6 +314,7 @@ export function createDefaultTourneySessions(t) {
       id: 't3',
       name: t('lowerBracket'),
       isActive: false,
+      isLocked: false,
       importMode: false,
       rankStart: '3',
       rankEnd: '4',

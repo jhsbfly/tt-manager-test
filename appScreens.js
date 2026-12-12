@@ -55,14 +55,14 @@ import {
 } from './appUtils';
 
 // Part 5. 로비 화면 — 다중 대회 선택 및 최고 관리자 권한 관리
-// 주요 내용: 진행 중인 대회 목록 실시간 조회 및 최초·재접속 시 서버 강제 최신화, 새 대회 개설/삭제(최고 관리자 전용), 공용 선수 DB 바로가기 버튼(운영자/최고관리자 전용), 최고 관리자 전용 운영자·진행자 ID 즉시 발급 및 기존 가입자 권한 지정/해제/삭제 전용 화면(showAdminManage).
+// 주요 내용: 진행 중인 대회 목록 실시간 조회, 새 대회 개설/삭제(최고 관리자 전용), 공용 선수 DB 바로가기 버튼(운영자/최고관리자 전용), 최고 관리자 전용 운영자·진행자 ID 즉시 발급 및 기존 가입자 권한 지정/해제/삭제 전용 화면(showAdminManage).
 
 // ==========================================
 // 🚀 화면 1: 다중 대회 선택 로비 및 최고 관리자 권한 관리
 // ==========================================
 export function TournamentSelectScreen({ openManual, openGlobalPlayerDb }) {
   const { t, toggleLocale } = useContext(TranslationContext);
-  const { user, userName, role, isAdmin, isSuperAdmin, isScorer, setActiveTourneyId, openLoginModal, logout } =
+  const { user, userName, isAdmin, isSuperAdmin, isScorer, setActiveTourneyId, openLoginModal, logout } =
     useContext(AuthContext);
   const { globalPlayers } = useContext(TournamentContext);
 
@@ -79,7 +79,7 @@ export function TournamentSelectScreen({ openManual, openGlobalPlayerDb }) {
   const [newOpRole, setNewOpRole] = useState('admin'); // 'admin' | 'scorer'
   const [opCreating, setOpCreating] = useState(false);
 
-  // 실시간 진행 중 대회 목록 단일 구독 (중복 getDocsFromServer/enableNetwork 충돌 방지)
+  // 실시간 진행 중 대회 목록 단일 구독
   useEffect(() => {
     const unsub = onSnapshot(
       collection(db, 'tournaments'),
@@ -795,15 +795,8 @@ export function TournamentSelectScreen({ openManual, openGlobalPlayerDb }) {
 // Part 5. 로비 화면 — 다중 대회 선택 및 최고 관리자 권한 관리 끝까지
 
 
-
-
-
-
-
 // Part 6. 대회 내부 라우터, 홈 대시보드 및 사용 설명서
-// 주요 내용: 대회 입장 후 화면 전환 라우터(MainAppRouter) 대회 메인 대시보드 및 권한·잠금 상태 배너 표시(HomeScreen) 4개 섹션으로 구성된 앱 사용 설명서(ManualScreen)
-
-
+// 주요 내용: 대회 입장 후 화면 전환 라우터(MainAppRouter), 대회 메인 대시보드 및 권한·잠금 상태 배너 표시(HomeScreen), 4개 섹션으로 구성된 앱 사용 설명서(ManualScreen)
 
 // ==========================================
 // 🚀 화면 2: 선택된 대회 내부 라우터 및 대시보드
@@ -1110,10 +1103,6 @@ export function ManualScreen({ setScreen }) {
 // Part 6. 대회 내부 라우터, 홈 대시보드 및 사용 설명서 끝까지
 
 
-
-
-
-
 // Part 7. 공용 선수 관리 DB 화면 (PlayerManagerScreen)
 // 주요 내용: 전체 대회 공용 선수 및 클럽 관리, 클럽별 탭 필터링 및 검색, 다중 구분자(쉼표·세미콜론·탭·공백·줄바꿈) 지원 명단 일괄 추가, 웹 클립보드 복사 및 모바일 공유 내보내기, 선수 이름·부수 오타 수정 시 현재 열려 있는 대회의 리그·토너먼트 대진표 및 명단 실시간 자동 반영(Firestore 중첩 배열 안전 직렬화 포함).
 
@@ -1132,7 +1121,7 @@ export function PlayerManagerScreen({ setScreen, backLabel }) {
     updateTourneySessions
   } = useContext(TournamentContext);
 
-   const [selectedClub, setSelectedClub] = useState('ALL');
+  const [selectedClub, setSelectedClub] = useState('ALL');
   const [customClubTabs, setCustomClubTabs] = useState([]);
   const [newPlayerName, setNewPlayerName] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -1212,13 +1201,14 @@ export function PlayerManagerScreen({ setScreen, backLabel }) {
           });
 
           const nextMatches = (session.matches || []).map((m) => {
-            if (m.p1 === oldName || m.p2 === oldName || m.ref === oldName) {
+            if (m.p1 === oldName || m.p2 === oldName || m.ref === oldName || m.referee === oldName) {
               sessionChanged = true;
               return {
                 ...m,
                 p1: m.p1 === oldName ? newName : m.p1,
                 p2: m.p2 === oldName ? newName : m.p2,
-                ref: m.ref === oldName ? newName : m.ref
+                ...(m.ref !== undefined ? { ref: m.ref === oldName ? newName : m.ref } : {}),
+                ...(m.referee !== undefined ? { referee: m.referee === oldName ? newName : m.referee } : {})
               };
             }
             return m;
@@ -1301,7 +1291,7 @@ export function PlayerManagerScreen({ setScreen, backLabel }) {
                   p1: match.p1 === oldName ? newName : match.p1,
                   p2: match.p2 === oldName ? newName : match.p2,
                   winner: match.winner === oldName ? newName : match.winner,
-                  ref: match.ref === oldName ? newName : match.ref
+                  ...(match.ref !== undefined ? { ref: match.ref === oldName ? newName : match.ref } : {})
                 };
               }
               return match;
@@ -1315,7 +1305,8 @@ export function PlayerManagerScreen({ setScreen, backLabel }) {
               importedPlayers: nextImported,
               entryList: nextEntryList,
               seeds: nextSeeds,
-              rounds: nextRounds
+              rounds: nextRounds,
+              roundsMap: serializeRoundsForFirestore(nextRounds)
             };
           }
           return session;
@@ -1955,12 +1946,8 @@ export function PlayerManagerScreen({ setScreen, backLabel }) {
 // Part 7. 공용 선수 관리 DB 화면 (PlayerManagerScreen) 끝까지
 
 
-
-
-
-
 // Part 8. 토너먼트(본선 대진) 화면 (TournamentScreen)
-// 주요 내용: 다중 부서(통합부·상위부·하위부 및 사용자 추가 부서) 관리, 부서 삭제 시 Firestore 서브컬렉션(tournaments/{id}/brackets/{sessionId}) 정리, 리그전 예선 순위 자동 불러오기(스네이크 시드 분산), 수동 인원 및 시드 배정, 자동 부전승 처리 및 토너먼트 대진 트리 생성, 승자 선택·번복 및 다음 라운드 자동 진출, 1:1 경기 기록지 모달 및 전체 대진표 이미지 저장·인쇄, 대진표 잠금 보호(isLocked) 및 Firestore 중첩 배열 안전 직렬화(serializeRoundsForFirestore).
+// 주요 내용: 다중 부서(통합부·상위부·하위부 및 사용자 추가 부서) 관리, 부서 삭제 시 Firestore 서브컬렉션(tournaments/{id}/brackets/{division}) 정리, 리그전 예선 순위 자동 불러오기(스네이크 시드 분산), 수동 인원 및 시드 배정, 자동 부전승 처리 및 토너먼트 대진 트리 생성, 승자 선택·번복 및 다음 라운드 자동 진출, 1:1 경기 기록지 모달 및 전체 대진표 이미지 저장·인쇄, 대진표 잠금 보호(isLocked) 및 Firestore 중첩 배열 안전 직렬화(serializeRoundsForFirestore).
 
 const TournamentMatchCard = React.memo(({ m, rIdx, mIdx, isFinal, canScore, onSelect }) => {
   const { t } = useContext(TranslationContext);
@@ -2006,7 +1993,7 @@ const TournamentMatchCard = React.memo(({ m, rIdx, mIdx, isFinal, canScore, onSe
 // 🏆 화면 4: 토너먼트 (본선 대진)
 // ==========================================
 export function TournamentScreen({ setScreen }) {
-  const { t, locale } = useContext(TranslationContext);
+  const { t } = useContext(TranslationContext);
   const { isAdmin, isScorer, canScore, activeTourneyId } = useContext(AuthContext);
   const {
     globalPlayers,
@@ -2071,7 +2058,11 @@ export function TournamentScreen({ setScreen }) {
   const activeSession = useMemo(() => {
     if (!baseActiveSession) return null;
     const baseRounds = deserializeRoundsFromFirestore(baseActiveSession.rounds, baseActiveSession.roundsMap);
-    if (liveBracketDoc && liveBracketDoc.division === baseActiveSession.name) {
+    if (
+      liveBracketDoc &&
+      liveBracketDoc.division === baseActiveSession.name &&
+      liveBracketDoc.isCreated !== false
+    ) {
       const subRounds = deserializeRoundsFromFirestore(liveBracketDoc.rounds, liveBracketDoc.roundsMap);
       if (subRounds.length > 0 && baseRounds.length === 0) {
         return {
@@ -2126,21 +2117,17 @@ export function TournamentScreen({ setScreen }) {
             },
             { merge: true }
           ),
-          setDoc(
-            doc(db, 'tournaments', activeTourneyId, 'brackets', division),
-            {
-              division,
-              sessionId: targetSession.id,
-              size: targetSession.size || 4,
-              entryList: targetSession.entryList || [],
-              roundsMap: serializeRoundsForFirestore(roundsArr),
-              isCreated: hasRounds,
-              isActive: hasRounds,
-              isLocked: hasRounds,
-              updatedAt: serverTimestamp()
-            },
-            { merge: true }
-          )
+          setDoc(doc(db, 'tournaments', activeTourneyId, 'brackets', division), {
+            division,
+            sessionId: targetSession.id,
+            size: targetSession.size || 4,
+            entryList: targetSession.entryList || [],
+            roundsMap: hasRounds ? serializeRoundsForFirestore(roundsArr) : {},
+            isCreated: hasRounds,
+            isActive: hasRounds,
+            isLocked: hasRounds,
+            updatedAt: serverTimestamp()
+          })
         ]);
         setSyncStatus('saved');
       } catch (e) {
@@ -2199,7 +2186,8 @@ export function TournamentScreen({ setScreen }) {
       seeds: {},
       size: 4,
       entryList: [],
-      rounds: []
+      rounds: [],
+      roundsMap: {}
     };
     const nextSessions = [...sessions, newSession];
     updateTourneySessions(nextSessions);
@@ -2212,7 +2200,10 @@ export function TournamentScreen({ setScreen }) {
   // 부서 삭제 (서브컬렉션 brackets/{division} 포함 정리)
   const handleDeleteDivision = (targetSession) => {
     if (!isAdmin || !targetSession || sessions.length <= 1) return;
-    if (targetSession.isLocked || deserializeRoundsFromFirestore(targetSession.rounds, targetSession.roundsMap).length > 0) {
+    if (
+      targetSession.isLocked ||
+      deserializeRoundsFromFirestore(targetSession.rounds, targetSession.roundsMap).length > 0
+    ) {
       showNotice(t('bracketLockedAlertTitle'), t('bracketLockedAlertDesc'));
       return;
     }
@@ -2433,6 +2424,7 @@ export function TournamentScreen({ setScreen }) {
         size: targetSize,
         entryList,
         rounds: initialRounds,
+        roundsMap: serializeRoundsForFirestore(initialRounds),
         isActive: true,
         isLocked: true
       },
@@ -2501,7 +2493,16 @@ export function TournamentScreen({ setScreen }) {
       };
 
       processWin(winnerName, rIdx, mIdx);
-      updateSingleTourneySession(activeSession.id, { rounds: newRounds, isActive: true, isLocked: true }, true);
+      updateSingleTourneySession(
+        activeSession.id,
+        {
+          rounds: newRounds,
+          roundsMap: serializeRoundsForFirestore(newRounds),
+          isActive: true,
+          isLocked: true
+        },
+        true
+      );
       setSelectedMatchInfo(null);
     };
 
@@ -2529,6 +2530,7 @@ export function TournamentScreen({ setScreen }) {
         activeSession.id,
         {
           rounds: [],
+          roundsMap: {},
           entryList: [],
           isActive: false,
           isLocked: false
@@ -3165,9 +3167,6 @@ export function TournamentScreen({ setScreen }) {
 // Part 8. 토너먼트(본선 대진) 화면 (TournamentScreen) 끝까지
 
 
-
-
-
 // Part 9. 리그전(조별 예선) 편성 및 실시간 현황판 (LeagueScreen)
 // 주요 내용: 경기별 점수 입력 카드(LeagueMatchCard), 생성 완료 대진표 잠금 보호(초기화 전까지 명단·대진 수정 차단, 선수 DB 오타 수정만 자동 반영), 대진표 완료 후에도 순위 산정 기준(승점제/승패제) 실시간 선택 기능, 동률 순위 수동 결정, 전체 조 상위권 요약, 현황판·순위표·심판 기록지 이미지 저장 및 인쇄.
 
@@ -3426,7 +3425,7 @@ export function LeagueScreen({ setScreen }) {
   const addNewSession = () => {
     if (!isAdmin) return;
     const sName = sessionNameInput.trim() || `${sessions.length + 1}조`;
-    const newS = { id: Date.now().toString(), name: sName, players: [], matches: [], tieBreakers: {} };
+    const newS = { id: Date.now().toString(), name: sName, players: [], matches: [], tieBreakers: {}, isLocked: false };
     const updated = [...sessions, newS];
     setSessions(updated);
     setActiveSessionId(newS.id);
@@ -3835,6 +3834,67 @@ export function LeagueScreen({ setScreen }) {
     );
   }, [leaguePlayers, matchMap, standings, t, isColorMode, matchSequenceText, activeSession?.name]);
 
+  // 전체 조 상위권 요약 모달 (현황판 및 편성 화면 공용)
+  const renderSummaryModal = () =>
+    isSummaryModal && (
+      <Modal visible={true} transparent animationType="none" onRequestClose={() => setIsSummaryModal(false)}>
+        <View style={styles.modalBg}>
+          <View style={[styles.modalBox, { height: '80%', padding: 0 }]}>
+            <View style={{ backgroundColor: '#1A73E8', padding: 18, borderTopLeftRadius: 15, borderTopRightRadius: 15 }}>
+              <Text style={{ color: '#fff', fontSize: 17, fontWeight: 'bold', textAlign: 'center' }}>
+                {t('summaryTitle')}
+              </Text>
+            </View>
+            <ScrollView style={{ flex: 1 }}>
+              <View ref={summaryCaptureRef} collapsable={false} style={{ padding: 18, backgroundColor: '#fff' }}>
+                {sessions.map((s) => {
+                  const sMap = {};
+                  (s.matches || []).forEach((m) => {
+                    sMap[getMatchKey(m.p1, m.p2)] = m;
+                  });
+                  const st = calculateStandingsData(
+                    s.players || [],
+                    s.matches || [],
+                    rankingSystem,
+                    sMap,
+                    s.tieBreakers || {}
+                  );
+                  return (
+                    <View key={`sum-${s.id}`} style={{ marginBottom: 18, backgroundColor: '#f9f9f9', borderRadius: 10, padding: 14, borderWidth: 1, borderColor: '#eee' }}>
+                      <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#1A73E8', marginBottom: 8 }}>📌 {s.name}</Text>
+                      {(s.matches || []).length === 0 ? (
+                        <Text style={{ color: '#999', fontSize: 13 }}>{t('noDataGroup')}</Text>
+                      ) : (
+                        st.slice(0, 3).map((playerStat, i) => (
+                          <View key={`sum-p-${playerStat.name}`} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
+                            <Text style={{ width: 35, fontWeight: 'bold', color: i === 0 ? '#FBC02D' : i === 1 ? '#9E9E9E' : '#795548' }}>
+                              {playerStat.rank}위
+                            </Text>
+                            <Text style={{ flex: 1, fontWeight: '600', color: '#333' }}>{playerStat.name}</Text>
+                            <Text style={{ fontSize: 12, color: '#666' }}>
+                              {playerStat.win}승 {playerStat.lose}패 ({playerStat.scoreSum}점)
+                            </Text>
+                          </View>
+                        ))
+                      )}
+                    </View>
+                  );
+                })}
+              </View>
+            </ScrollView>
+            <View style={{ flexDirection: 'row', borderTopWidth: 1, borderColor: '#eee' }}>
+              <TouchableOpacity style={{ flex: 1, padding: 14, backgroundColor: '#f0f0f0', alignItems: 'center' }} onPress={() => setIsSummaryModal(false)}>
+                <Text style={{ fontWeight: 'bold', color: '#555' }}>{t('close')}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={{ flex: 1, padding: 14, backgroundColor: '#1A73E8', alignItems: 'center' }} onPress={() => captureAndSaveImage(summaryCaptureRef)}>
+                <Text style={{ fontWeight: 'bold', color: '#fff' }}>{t('saveImage')}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    );
+
   // ==========================================
   // 1) 실시간 리그전 현황판 (관전자·진행자·대진표 생성 완료된 운영자)
   // ==========================================
@@ -4168,65 +4228,7 @@ export function LeagueScreen({ setScreen }) {
           </Modal>
         )}
 
-        {/* 전체 조 상위권 요약 모달 */}
-        {isSummaryModal && (
-          <Modal visible={true} transparent animationType="none" onRequestClose={() => setIsSummaryModal(false)}>
-            <View style={styles.modalBg}>
-              <View style={[styles.modalBox, { height: '80%', padding: 0 }]}>
-                <View style={{ backgroundColor: '#1A73E8', padding: 18, borderTopLeftRadius: 15, borderTopRightRadius: 15 }}>
-                  <Text style={{ color: '#fff', fontSize: 17, fontWeight: 'bold', textAlign: 'center' }}>
-                    {t('summaryTitle')}
-                  </Text>
-                </View>
-                <ScrollView style={{ flex: 1 }}>
-                  <View ref={summaryCaptureRef} collapsable={false} style={{ padding: 18, backgroundColor: '#fff' }}>
-                    {sessions.map((s) => {
-                      const sMap = {};
-                      (s.matches || []).forEach((m) => {
-                        sMap[getMatchKey(m.p1, m.p2)] = m;
-                      });
-                      const st = calculateStandingsData(
-                        s.players || [],
-                        s.matches || [],
-                        rankingSystem,
-                        sMap,
-                        s.tieBreakers || {}
-                      );
-                      return (
-                        <View key={`sum-${s.id}`} style={{ marginBottom: 18, backgroundColor: '#f9f9f9', borderRadius: 10, padding: 14, borderWidth: 1, borderColor: '#eee' }}>
-                          <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#1A73E8', marginBottom: 8 }}>📌 {s.name}</Text>
-                          {(s.matches || []).length === 0 ? (
-                            <Text style={{ color: '#999', fontSize: 13 }}>{t('noDataGroup')}</Text>
-                          ) : (
-                            st.slice(0, 3).map((playerStat, i) => (
-                              <View key={`sum-p-${playerStat.name}`} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
-                                <Text style={{ width: 35, fontWeight: 'bold', color: i === 0 ? '#FBC02D' : i === 1 ? '#9E9E9E' : '#795548' }}>
-                                  {playerStat.rank}위
-                                </Text>
-                                <Text style={{ flex: 1, fontWeight: '600', color: '#333' }}>{playerStat.name}</Text>
-                                <Text style={{ fontSize: 12, color: '#666' }}>
-                                  {playerStat.win}승 {playerStat.lose}패 ({playerStat.scoreSum}점)
-                                </Text>
-                              </View>
-                            ))
-                          )}
-                        </View>
-                      );
-                    })}
-                  </View>
-                </ScrollView>
-                <View style={{ flexDirection: 'row', borderTopWidth: 1, borderColor: '#eee' }}>
-                  <TouchableOpacity style={{ flex: 1, padding: 14, backgroundColor: '#f0f0f0', alignItems: 'center' }} onPress={() => setIsSummaryModal(false)}>
-                    <Text style={{ fontWeight: 'bold', color: '#555' }}>{t('close')}</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity style={{ flex: 1, padding: 14, backgroundColor: '#1A73E8', alignItems: 'center' }} onPress={() => captureAndSaveImage(summaryCaptureRef)}>
-                    <Text style={{ fontWeight: 'bold', color: '#fff' }}>{t('saveImage')}</Text>
-                  </TouchableOpacity>
-                </View>
-              </View>
-            </View>
-          </Modal>
-        )}
+        {renderSummaryModal()}
 
         {/* 숨겨진 심판 기록지 출력용 영역 */}
         <View pointerEvents="none" style={{ position: 'absolute', top: -10000, left: 0, opacity: 0 }}>
@@ -4466,6 +4468,8 @@ export function LeagueScreen({ setScreen }) {
           </View>
         </View>
       </ScrollView>
+
+      {renderSummaryModal()}
 
       {/* 조 추가 모달 */}
       {isAddSessionModal && (
