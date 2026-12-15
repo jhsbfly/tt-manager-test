@@ -1,30 +1,29 @@
 {
-  "name": "tt-manager",
+  "name": "tt-manager-test",
   "version": "1.0.0",
-  "main": "node_modules/expo/AppEntry.js",
+  "main": "index.js",
   "scripts": {
     "start": "expo start",
-    "build": "npx expo export -p web",
+    "android": "expo start --android",
+    "ios": "expo start --ios",
     "web": "expo start --web"
   },
   "dependencies": {
-    "expo": "~50.0.0",
-    "@expo/metro-runtime": "~3.1.3",
-    "react": "18.2.0",
-    "react-dom": "18.2.0",
-    "react-native": "0.73.4",
-    "react-native-web": "~0.19.6",
-    "react-native-safe-area-context": "4.8.2",
-    "react-native-screens": "~3.29.0",
-    "react-native-view-shot": "3.8.0",
-    "html2canvas-pro": "*",
-    "expo-media-library": "~15.9.1",
-    "expo-constants": "~15.4.5",
-    "expo-linking": "~6.2.2",
-    "firebase": "^10.14.1"
+    "@expo/metro-runtime": "~6.1.0",
+    "expo": "~54.0.0",
+    "expo-clipboard": "~8.0.8",
+    "expo-image-picker": "~17.0.8",
+    "expo-media-library": "~18.2.0",
+    "expo-status-bar": "~3.0.9",
+    "firebase": "^11.0.0",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "react-native": "0.81.5",
+    "react-native-view-shot": "~4.0.3",
+    "react-native-web": "^0.21.0"
   },
   "devDependencies": {
-    "@babel/core": "^7.20.0"
+    "@babel/core": "^7.26.0"
   },
   "private": true
 }
