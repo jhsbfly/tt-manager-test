@@ -157,9 +157,7 @@ export function ManualScreen({ setScreen, onBack, goBack }) {
 
         <View style={{ marginTop: 20, alignItems: 'center', paddingBottom: 20 }}>
           <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#1A73E8', textAlign: 'center' }}>
-            {currentLocale === 'en'
-              ? 'Created by: Gyuam TT Club Cheongmasanseong, Buyeo-gun, South Korea'
-              : '만든이: 대한민국 충청남도 부여군 규암탁구동호회 청마산성'}
+            {t('manualCreator')}
           </Text>
         </View>
       </ScrollView>
@@ -242,7 +240,7 @@ export function PlayerManagerScreen(props) {
     });
   }, [normalizedPlayers, selectedClub, searchQuery, canManage, t]);
 
-  // 현재 이름에서 숫자(부수) 추출 (예: '정하승7' -> '7')
+  // 현재 이름에서 숫자(부수) 추출 (예: '홍길동6' -> '6')
   const detectedBaseDivision = useMemo(() => {
     const m = inputName.match(/\d+/);
     return m ? m[0].slice(0, 2) : '';
@@ -345,7 +343,7 @@ export function PlayerManagerScreen(props) {
     if (!canManage) return;
     confirmAction(
       t('delete'),
-      `[${getDisplayClubName(player.club, t)}] ${player.name} 선수를 DB에서 삭제하시겠습니까?`,
+      t('deletePlayerConfirm', { club: getDisplayClubName(player.club, t), name: player.name }),
       () => {
         if (setGlobalPlayers) {
           setGlobalPlayers(
@@ -460,7 +458,7 @@ export function PlayerManagerScreen(props) {
       setExportModalVisible(false);
       showNotice(t('exportSuccess'), t('exportSuccessMsg'));
     } catch (e) {
-      showNotice(t('error'), '클립보드 복사에 실패했습니다: ' + (e?.message || ''));
+      showNotice(t('error'), t('clipboardCopyErr', { msg: e?.message || '' }));
     }
   };
 
@@ -671,7 +669,7 @@ export function PlayerManagerScreen(props) {
                   {canManage && Boolean(player.detailRating) && (
                     <View style={styles.ratingSecretBadge}>
                       <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#E65100' }}>
-                        세부 {player.detailRating}
+                        {t('detailBadge', { val: player.detailRating })}
                       </Text>
                     </View>
                   )}
@@ -771,9 +769,9 @@ export function PlayerManagerScreen(props) {
                 <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#1A73E8' }}>
                   {t('previewDisplayName')
                     .replace('{club}', inputClub.trim() || t('defaultClub'))
-                    .replace('{name}', inputName.trim() || '홍길동7')}
+                    .replace('{name}', inputName.trim() || (t('langSwitch') === '한국어' ? 'Hong6' : '홍길동6'))}
                   {inputTeamName.trim() ? ` · [${inputTeamName.trim()}]` : ''}
-                  {canManage && inputDetailRating.trim() ? ` (세부 ${inputDetailRating.trim()})` : ''}
+                  {canManage && inputDetailRating.trim() ? t('detailPreviewSuffix', { val: inputDetailRating.trim() }) : ''}
                 </Text>
               </View>
 
@@ -894,11 +892,11 @@ export function PlayerManagerScreen(props) {
                     }}
                   >
                     <Text style={{ fontSize: 10, fontWeight: 'bold', color: '#D84315' }}>
-                      ◀ 높음 (.0 최상위)
+                      {t('ratingHighHint')}
                     </Text>
-                    <Text style={{ fontSize: 10, color: '#8D6E63' }}>.5 보통</Text>
+                    <Text style={{ fontSize: 10, color: '#8D6E63' }}>{t('ratingMidHint')}</Text>
                     <Text style={{ fontSize: 10, fontWeight: 'bold', color: '#795548' }}>
-                      낮음 (.9 하위) ▶
+                      {t('ratingLowHint')}
                     </Text>
                   </View>
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
@@ -942,7 +940,7 @@ export function PlayerManagerScreen(props) {
                         }}
                         onPress={() => setInputDetailRating('')}
                       >
-                        <Text style={{ fontSize: 12, color: '#555' }}>지움</Text>
+                        <Text style={{ fontSize: 12, color: '#555' }}>{t('clearRatingBtn')}</Text>
                       </TouchableOpacity>
                     )}
                   </View>
@@ -1084,7 +1082,7 @@ export function PlayerManagerScreen(props) {
                 onPress={() => handleExportList('ALL')}
               >
                 <Text style={styles.exportListText}>
-                  📋 {t('exportAllPlayers')} ({normalizedPlayers.length}명)
+                  📋 {t('exportAllPlayers')} ({t('personUnit', { count: normalizedPlayers.length })})
                 </Text>
               </TouchableOpacity>
               {allClubs.map((cKey) => {
@@ -1096,7 +1094,7 @@ export function PlayerManagerScreen(props) {
                     onPress={() => handleExportList(cKey)}
                   >
                     <Text style={styles.exportListText}>
-                      🏢 {getDisplayClubName(cKey, t)} ({cnt}명)
+                      🏢 {getDisplayClubName(cKey, t)} ({t('personUnit', { count: cnt })})
                     </Text>
                   </TouchableOpacity>
                 );
@@ -1396,11 +1394,11 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     };
 
     if (Platform.OS === 'web') {
-      if (window.confirm(`[${targetSession.name}] 부서를 삭제하시겠습니까?`)) {
+      if (window.confirm(t('deleteDivConfirm', { name: targetSession.name }))) {
         doDeleteDiv();
       }
     } else {
-      Alert.alert(t('delGroup'), `[${targetSession.name}] 부서를 삭제하시겠습니까?`, [
+      Alert.alert(t('delGroup'), t('deleteDivConfirm', { name: targetSession.name }), [
         { text: t('cancel'), style: 'cancel' },
         { text: t('delete'), style: 'destructive', onPress: doDeleteDiv }
       ]);
@@ -1540,7 +1538,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
         if (poolIdx < remainingPool.length) {
           participants.push(remainingPool[poolIdx++]);
         } else {
-          participants.push(`선수${participants.length + 1}`);
+          participants.push(t('playerFallbackName', { num: participants.length + 1 }));
         }
       }
     }
@@ -1685,11 +1683,11 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
 
     if (isDownstreamPlayed) {
       if (Platform.OS === 'web') {
-        if (window.confirm('이미 상위 라운드가 진행 중입니다.\n승자를 번복하면 연관된 상위 라운드 결과가 초기화됩니다. 계속하시겠습니까?')) {
+        if (window.confirm(t('overrideWinnerWarnMsg'))) {
           applyWin();
         }
       } else {
-        Alert.alert('승자 번복 경고', '이미 상위 라운드가 진행 중입니다. 연관된 상위 라운드 결과가 초기화됩니다.', [
+        Alert.alert(t('overrideWinnerWarnTitle'), t('overrideWinnerWarnMsg'), [
           { text: t('cancel'), style: 'cancel' },
           { text: t('apply'), style: 'destructive', onPress: applyWin }
         ]);
@@ -1733,7 +1731,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
   const captureAndSaveImage = async (targetRef, isLarge = false, customPrefix = '토너먼트') => {
     try {
       if (!targetRef?.current) {
-        showNotice(t('error'), '저장할 화면이 아직 준비되지 않았습니다.');
+        showNotice(t('error'), t('captureNotReady'));
         return;
       }
       Keyboard.dismiss();
@@ -1757,7 +1755,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
       }
     } catch (e) {
       console.error('Tournament image capture error:', e);
-      showNotice(t('error'), `${t('saveFailed')}\n(${e?.message || '알 수 없는 오류'})`);
+      showNotice(t('error'), `${t('saveFailed')}\n(${e?.message || t('unknownError')})`);
     }
   };
 
@@ -1791,10 +1789,10 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     try {
       const res = await shareTextSafe(msg, `${activeSession?.name || ''} 토너먼트 결과`);
       if (res?.method === 'clipboard') {
-        showNotice(t('notice'), '최종 결과가 클립보드에 복사되었습니다.');
+        showNotice(t('notice'), t('tourneyResultCopied'));
       }
     } catch (e) {
-      showNotice(t('error'), '결과 공유 중 오류가 발생했습니다.');
+      showNotice(t('error'), t('shareErrMsg'));
     }
   };
 
@@ -1817,7 +1815,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
 
           <Text style={[styles.headerTitle, { flexShrink: 1 }]} numberOfLines={1}>
             {t('bracketBoard', { groupName: activeSession?.name || '' })}{' '}
-            {isScorer ? '(진행자)' : !isAdmin ? '(관전)' : ''}
+            {isScorer ? t('scorerTag') : !isAdmin ? t('spectatorTag') : ''}
           </Text>
 
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -1953,13 +1951,13 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
               }}
             >
               <TouchableOpacity style={[styles.actionBtn3, { backgroundColor: '#FBBC04' }]} onPress={handleShareTourneyResults}>
-                <Text style={styles.actionBtn3Text}>📤 결과 공유</Text>
+                <Text style={styles.actionBtn3Text}>{t('shareResultBtn')}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.actionBtn3, { backgroundColor: '#34A853', marginHorizontal: 8 }]}
                 onPress={() => setIsTourneySaveModal(true)}
               >
-                <Text style={styles.actionBtn3Text}>⬇️ 이미지 저장</Text>
+                <Text style={styles.actionBtn3Text}>{t('saveImageBtn')}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.actionBtn3, { backgroundColor: '#5F6368' }]}
@@ -1972,11 +1970,11 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
                     );
                   } catch (e) {
                     console.error('Tournament print error:', e);
-                    showNotice(t('error'), '인쇄 화면 준비에 실패했습니다: ' + (e?.message || ''));
+                    showNotice(t('error'), t('printPrepErr', { msg: e?.message || '' }));
                   }
                 }}
               >
-                <Text style={styles.actionBtn3Text}>🖨️ 결과 인쇄</Text>
+                <Text style={styles.actionBtn3Text}>{t('printResultBtn')}</Text>
               </TouchableOpacity>
             </View>
           </>
@@ -2032,7 +2030,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
                     <Text style={{ color: '#888', fontSize: 15, fontWeight: 'bold' }}>{t('cancel')}</Text>
                   </TouchableOpacity>
                   <TouchableOpacity onPress={() => captureAndSaveImage(scorecardCaptureRef, false, '토너먼트_기록지')}>
-                    <Text style={{ color: '#1A73E8', fontSize: 15, fontWeight: 'bold' }}>기록지 저장(출력)</Text>
+                    <Text style={{ color: '#1A73E8', fontSize: 15, fontWeight: 'bold' }}>{t('saveScorecardBtn')}</Text>
                   </TouchableOpacity>
                 </View>
               </View>
@@ -2053,7 +2051,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
                     {selectedMatchInfo.rIdx === activeRounds.length - 1
                       ? t('finals')
                       : t('roundOf', { size: Math.pow(2, activeRounds.length - selectedMatchInfo.rIdx) })}{' '}
-                    - {selectedMatchInfo.mIdx + 1}경기
+                    {t('matchOrderSuffix', { num: selectedMatchInfo.mIdx + 1 })}
                   </Text>
                   <Text style={{ fontSize: 13 }}>{t('matchRefAndTable', { ref: '________' })}</Text>
                 </View>
@@ -2571,7 +2569,7 @@ function AutoGroupWizardModal({
   sessions,
   onApplyGroups
 }) {
-  const { t } = useContext(TranslationContext);
+  const { t, lang } = useContext(TranslationContext);
   const [step, setStep] = useState(1); // 1: 선수 선택, 2: 편성 방식·옵션, 3: 미리보기·미세조정
 
   // 1단계 상태
@@ -2763,8 +2761,8 @@ function AutoGroupWizardModal({
   // 2단계: 실시간 분할 계획 계산
   const splitPlan = useMemo(() => {
     const rawVal = splitMode === 'byGroupCount' ? groupCountInput : groupSizeInput;
-    return calculateGroupSplitPlan(selectedNames.length, splitMode, rawVal, remainderMode);
-  }, [selectedNames.length, splitMode, groupCountInput, groupSizeInput, remainderMode]);
+    return calculateGroupSplitPlan(selectedNames.length, splitMode, rawVal, remainderMode, t);
+  }, [selectedNames.length, splitMode, groupCountInput, groupSizeInput, remainderMode, t]);
 
   const hasSizeRemainder = useMemo(() => {
     if (splitMode !== 'byGroupSize') return false;
@@ -2775,7 +2773,7 @@ function AutoGroupWizardModal({
   // 3단계 실행(생성 / 다시 추첨)
   const runAutoGeneration = () => {
     if (!splitPlan.valid) {
-      showNotice('편성 설정 확인', splitPlan.error);
+      showNotice(t('wizConfigCheckTitle'), splitPlan.error);
       return;
     }
     const selectedRecords = selectedNames.map(
@@ -2793,7 +2791,8 @@ function AutoGroupWizardModal({
       balanceSkill,
       namingStyle,
       startNumber,
-      existingNames
+      existingNames,
+      lang
     });
 
     setPreviewGroups(generated);
@@ -2863,9 +2862,8 @@ function AutoGroupWizardModal({
     onApplyGroups(finalSessions, newSessions[0]?.id);
     onClose();
     showNotice(
-      '자동 조 편성 완료',
-      `총 ${newSessions.length}개 조(${selectedNames.length}명) 편성이 반영되었습니다.
-각 조에서 [대진표 생성 및 경기 시작]을 눌러 경기를 진행해 주세요.`
+      t('wizDoneTitle'),
+      t('wizDoneMsg', { groups: newSessions.length, players: selectedNames.length })
     );
   };
 
@@ -2889,10 +2887,10 @@ function AutoGroupWizardModal({
           >
             <View>
               <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#4A148C' }}>
-                🪄 자동 조 편성 마법사
+                {t('wizTitle')}
               </Text>
               <Text style={{ fontSize: 11, color: '#666', marginTop: 2 }}>
-                세부 부수 우선 반영 · 스네이크 균등 배정 · 같은 클럽 분산
+                {t('wizSubtitle')}
               </Text>
             </View>
             <TouchableOpacity onPress={onClose} style={{ padding: 6 }}>
@@ -2903,9 +2901,9 @@ function AutoGroupWizardModal({
           {/* 3단계 스텝 인디케이터 */}
           <View style={{ flexDirection: 'row', gap: 6, marginBottom: 12 }}>
             {[
-              { num: 1, label: `1. 선수 선택 (${selectedNames.length}명)` },
-              { num: 2, label: '2. 조 분할 · 옵션' },
-              { num: 3, label: '3. 미리보기 · 확정' }
+              { num: 1, label: t('wizStep1', { count: selectedNames.length }) },
+              { num: 2, label: t('wizStep2') },
+              { num: 3, label: t('wizStep3') }
             ].map((st) => {
               const active = step === st.num;
               const done = step > st.num;
@@ -2962,7 +2960,7 @@ function AutoGroupWizardModal({
                     onPress={() => setSelectedNames(approvedSelectableNames)}
                   >
                     <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#2E7D32' }}>
-                      ✅ 대회 승인자 ({approvedSelectableNames.length}명)
+                      {t('wizApprovedBtn', { count: approvedSelectableNames.length })}
                     </Text>
                   </TouchableOpacity>
                 )}
@@ -2979,7 +2977,7 @@ function AutoGroupWizardModal({
                   onPress={() => setSelectedNames(unassignedSelectableNames)}
                 >
                   <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#1A73E8' }}>
-                    📋 미배정 전체 ({unassignedSelectableNames.length}명)
+                    {t('wizUnassignedBtn', { count: unassignedSelectableNames.length })}
                   </Text>
                 </TouchableOpacity>
 
@@ -2995,7 +2993,7 @@ function AutoGroupWizardModal({
                   onPress={() => setSelectedNames(allSelectableNames)}
                 >
                   <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#6A1B9A' }}>
-                    👥 DB 전체 ({allSelectableNames.length}명)
+                    {t('wizAllDbBtn', { count: allSelectableNames.length })}
                   </Text>
                 </TouchableOpacity>
 
@@ -3010,7 +3008,7 @@ function AutoGroupWizardModal({
                   }}
                   onPress={() => setSelectedNames([])}
                 >
-                  <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#666' }}>✕ 전체 해제</Text>
+                  <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#666' }}>{t('wizClearAllBtn')}</Text>
                 </TouchableOpacity>
               </View>
 
@@ -3027,7 +3025,7 @@ function AutoGroupWizardModal({
                     fontSize: 13,
                     backgroundColor: '#fff'
                   }}
-                  placeholder="이름, 부수, 클럽 검색..."
+                  placeholder={t('wizSearchPlaceholder')}
                   placeholderTextColor="#999"
                   value={searchQuery}
                   onChangeText={setSearchQuery}
@@ -3044,7 +3042,7 @@ function AutoGroupWizardModal({
                   onPress={toggleFilteredClubSelect}
                 >
                   <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#1A73E8' }}>
-                    현재 목록 토글
+                    {t('wizToggleViewBtn')}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -3061,7 +3059,7 @@ function AutoGroupWizardModal({
                   onPress={() => setClubFilter('ALL')}
                 >
                   <Text style={[styles.clubTabText, { fontSize: 12 }, clubFilter === 'ALL' && styles.clubTabTextActive]}>
-                    전체 ({allCandidatePlayers.length})
+                    {t('all')} ({allCandidatePlayers.length})
                   </Text>
                 </TouchableOpacity>
                 {availableClubs.map((cKey) => {
@@ -3083,7 +3081,7 @@ function AutoGroupWizardModal({
 
               {lockedPlayerNorms.size > 0 && (
                 <Text style={{ fontSize: 11, color: '#8D6E63', marginBottom: 6 }}>
-                  🔒 이미 경기가 시작(잠금)된 조의 선수 {lockedPlayerNorms.size}명은 중복 방지를 위해 선택에서 제외됩니다.
+                  {t('wizLockedHint', { count: lockedPlayerNorms.size })}
                 </Text>
               )}
 
@@ -3091,7 +3089,7 @@ function AutoGroupWizardModal({
               <ScrollView style={{ flex: 1, maxHeight: 320 }} contentContainerStyle={{ paddingBottom: 12 }}>
                 {filteredCandidates.length === 0 ? (
                   <Text style={{ textAlign: 'center', color: '#888', paddingVertical: 24, fontSize: 13 }}>
-                    표시할 선수가 없습니다.
+                    {t('wizNoCandidates')}
                   </Text>
                 ) : (
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
@@ -3170,7 +3168,7 @@ function AutoGroupWizardModal({
                   style={[styles.genBtn, { flex: 1, backgroundColor: '#e0e0e0', paddingVertical: 12 }]}
                   onPress={onClose}
                 >
-                  <Text style={[styles.genBtnText, { color: '#333', fontSize: 14 }]}>취소</Text>
+                  <Text style={[styles.genBtnText, { color: '#333', fontSize: 14 }]}>{t('cancel')}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={[
@@ -3183,7 +3181,7 @@ function AutoGroupWizardModal({
                   ]}
                   onPress={() => {
                     if (selectedNames.length < 3) {
-                      showNotice('인원 확인', '자동 조 편성은 최소 3명 이상 선택해야 합니다.');
+                      showNotice(t('wizCountCheckTitle'), t('wizErrMinPlayers'));
                       return;
                     }
                     const suggested = Math.max(1, Math.round(selectedNames.length / 4));
@@ -3194,7 +3192,7 @@ function AutoGroupWizardModal({
                   }}
                 >
                   <Text style={[styles.genBtnText, { fontSize: 14 }]}>
-                    다음: 조 분할 설정 ({selectedNames.length}명) →
+                    {t('wizNextStep2Btn', { count: selectedNames.length })}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -3219,24 +3217,24 @@ function AutoGroupWizardModal({
                 }}
               >
                 <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#4A148C' }}>
-                  선택된 참가 선수: 총 {selectedNames.length}명
+                  {t('wizSelectedSummary', { count: selectedNames.length })}
                 </Text>
                 <TouchableOpacity onPress={() => setStep(1)}>
                   <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#1A73E8' }}>
-                    선수 다시 선택
+                    {t('wizReselectBtn')}
                   </Text>
                 </TouchableOpacity>
               </View>
 
               {/* 1. 분할 기준 선택 */}
-              <Text style={styles.fieldLabel}>1. 조 분할 기준</Text>
+              <Text style={styles.fieldLabel}>{t('wizSplitSecTitle')}</Text>
               <View style={styles.radioGroup}>
                 <TouchableOpacity
                   style={[styles.radioBtn, splitMode === 'byGroupSize' && styles.radioBtnActive]}
                   onPress={() => setSplitMode('byGroupSize')}
                 >
                   <Text style={[styles.radioText, splitMode === 'byGroupSize' && styles.radioTextActive]}>
-                    조당 인원 기준 (예: 4명씩)
+                    {t('wizBySizeLabel')}
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -3244,7 +3242,7 @@ function AutoGroupWizardModal({
                   onPress={() => setSplitMode('byGroupCount')}
                 >
                   <Text style={[styles.radioText, splitMode === 'byGroupCount' && styles.radioTextActive]}>
-                    조 개수 기준 (예: 8개 조)
+                    {t('wizByCountLabel')}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -3254,7 +3252,7 @@ function AutoGroupWizardModal({
                 <View style={{ marginBottom: 12 }}>
                   <View style={styles.inputRowBox}>
                     <Text style={{ flex: 1, alignSelf: 'center', fontSize: 14, fontWeight: '600' }}>
-                      한 조당 인원 수 (3~20명)
+                      {t('wizPerGroupInputLabel')}
                     </Text>
                     <TextInput
                       style={[styles.input, { flex: 0.4, textAlign: 'center', backgroundColor: '#fff' }]}
@@ -3281,7 +3279,7 @@ function AutoGroupWizardModal({
                             color: groupSizeInput === sz ? '#fff' : '#333'
                           }}
                         >
-                          {sz}명씩
+                          {t('wizPerGroupPreset', { size: sz })}
                         </Text>
                       </TouchableOpacity>
                     ))}
@@ -3290,7 +3288,7 @@ function AutoGroupWizardModal({
                   {hasSizeRemainder && (
                     <View style={{ backgroundColor: '#f8f9fa', padding: 10, borderRadius: 8, borderWidth: 1, borderColor: '#e0e0e0' }}>
                       <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#444', marginBottom: 6 }}>
-                        나머지 인원 배분 방식 ({selectedNames.length}명 ÷ {groupSizeInput}명)
+                        {t('wizRemainderTitle', { total: selectedNames.length, size: groupSizeInput })}
                       </Text>
                       <View style={{ flexDirection: 'row', gap: 8 }}>
                         <TouchableOpacity
@@ -3308,7 +3306,7 @@ function AutoGroupWizardModal({
                               remainderMode === 'expand' && styles.radioTextActive
                             ]}
                           >
-                            인원 추가형 (일부 조 +1명)
+                            {t('wizRemainderExpand')}
                           </Text>
                         </TouchableOpacity>
                         <TouchableOpacity
@@ -3326,7 +3324,7 @@ function AutoGroupWizardModal({
                               remainderMode === 'newGroup' && styles.radioTextActive
                             ]}
                           >
-                            조 추가형 (조 1개 늘림)
+                            {t('wizRemainderNewGroup')}
                           </Text>
                         </TouchableOpacity>
                       </View>
@@ -3337,7 +3335,7 @@ function AutoGroupWizardModal({
                 <View style={{ marginBottom: 12 }}>
                   <View style={styles.inputRowBox}>
                     <Text style={{ flex: 1, alignSelf: 'center', fontSize: 14, fontWeight: '600' }}>
-                      생성할 조 개수 (최대 {Math.max(1, Math.floor(selectedNames.length / 3))}개)
+                      {t('wizGroupCountInputLabel', { max: Math.max(1, Math.floor(selectedNames.length / 3)) })}
                     </Text>
                     <TextInput
                       style={[styles.input, { flex: 0.4, textAlign: 'center', backgroundColor: '#fff' }]}
@@ -3364,7 +3362,7 @@ function AutoGroupWizardModal({
                             color: groupCountInput === cnt ? '#fff' : '#333'
                           }}
                         >
-                          {cnt}개 조
+                          {t('wizGroupCountPreset', { count: cnt })}
                         </Text>
                       </TouchableOpacity>
                     ))}
@@ -3396,7 +3394,7 @@ function AutoGroupWizardModal({
               </View>
 
               {/* 3. 편성 알고리즘 옵션 */}
-              <Text style={styles.fieldLabel}>2. 실력 균등 · 클럽 분산 옵션</Text>
+              <Text style={styles.fieldLabel}>{t('wizOptionsSecTitle')}</Text>
               <View style={{ gap: 8, marginBottom: 14 }}>
                 <TouchableOpacity
                   style={{
@@ -3413,10 +3411,10 @@ function AutoGroupWizardModal({
                 >
                   <View style={{ flex: 1, paddingRight: 8 }}>
                     <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#222' }}>
-                      ⚖️ 부수 균등 배정 (스네이크 + 동급 랜덤)
+                      {t('wizBalanceTitle')}
                     </Text>
                     <Text style={{ fontSize: 11, color: '#666', marginTop: 2 }}>
-                      켜면 부수별 스네이크로 실력을 균등 배분, 끄면 완전 랜덤 배정
+                      {t('wizBalanceDesc')}
                     </Text>
                   </View>
                   <Text style={{ fontSize: 13, fontWeight: 'bold', color: balanceSkill ? '#1A73E8' : '#999' }}>
@@ -3440,10 +3438,10 @@ function AutoGroupWizardModal({
                   >
                     <View style={{ flex: 1, paddingRight: 8 }}>
                       <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#E65100' }}>
-                        🔒 세부 부수 우선 반영 (낮을수록 상위 실력)
+                        {t('wizDetailTitle')}
                       </Text>
                       <Text style={{ fontSize: 11, color: '#795548', marginTop: 2 }}>
-                        세부 부수(예: 7.2 &gt; 7.7) 우선, 미입력 시 이름 부수(&apos;+&apos;는 .2 상위 / 일반 .5) 적용
+                        {t('wizDetailDesc')}
                       </Text>
                     </View>
                     <Text style={{ fontSize: 13, fontWeight: 'bold', color: useDetailRating ? '#E65100' : '#999' }}>
@@ -3467,10 +3465,10 @@ function AutoGroupWizardModal({
                 >
                   <View style={{ flex: 1, paddingRight: 8 }}>
                     <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#2E7D32' }}>
-                      🏢 같은 클럽 분산 배치 (기본클럽 제외)
+                      {t('wizClubTitle')}
                     </Text>
                     <Text style={{ fontSize: 11, color: '#555', marginTop: 2 }}>
-                      같은 소속 클럽 선수가 가급적 서로 다른 조에 배치되도록 자동 조정
+                      {t('wizClubDesc')}
                     </Text>
                   </View>
                   <Text style={{ fontSize: 13, fontWeight: 'bold', color: avoidSameClub ? '#2E7D32' : '#999' }}>
@@ -3480,14 +3478,14 @@ function AutoGroupWizardModal({
               </View>
 
               {/* 4. 조 이름 형식 및 반영 방식 */}
-              <Text style={styles.fieldLabel}>3. 조 이름 형식 및 반영 방식</Text>
+              <Text style={styles.fieldLabel}>{t('wizNamingSecTitle')}</Text>
               <View style={[styles.radioGroup, { marginBottom: 10 }]}>
                 <TouchableOpacity
                   style={[styles.radioBtn, { paddingVertical: 9 }, namingStyle === 'number' && styles.radioBtnActive]}
                   onPress={() => setNamingStyle('number')}
                 >
                   <Text style={[styles.radioText, { fontSize: 12 }, namingStyle === 'number' && styles.radioTextActive]}>
-                    숫자형 (1조, 2조...)
+                    {t('wizNamingNum')}
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -3495,7 +3493,7 @@ function AutoGroupWizardModal({
                   onPress={() => setNamingStyle('alpha')}
                 >
                   <Text style={[styles.radioText, { fontSize: 12 }, namingStyle === 'alpha' && styles.radioTextActive]}>
-                    알파벳형 (A조, B조...)
+                    {t('wizNamingAlpha')}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -3506,7 +3504,7 @@ function AutoGroupWizardModal({
                   onPress={() => setApplyMode('replaceUnlocked')}
                 >
                   <Text style={[styles.radioText, { fontSize: 12 }, applyMode === 'replaceUnlocked' && styles.radioTextActive]}>
-                    미진행 조 교체 (잠금 조 유지)
+                    {t('wizApplyReplace')}
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -3514,7 +3512,7 @@ function AutoGroupWizardModal({
                   onPress={() => setApplyMode('append')}
                 >
                   <Text style={[styles.radioText, { fontSize: 12 }, applyMode === 'append' && styles.radioTextActive]}>
-                    기존 조 뒤에 새로 추가
+                    {t('wizApplyAppend')}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -3525,7 +3523,7 @@ function AutoGroupWizardModal({
                   style={[styles.genBtn, { flex: 1, backgroundColor: '#e0e0e0', paddingVertical: 12 }]}
                   onPress={() => setStep(1)}
                 >
-                  <Text style={[styles.genBtnText, { color: '#333', fontSize: 14 }]}>← 이전</Text>
+                  <Text style={[styles.genBtnText, { color: '#333', fontSize: 14 }]}>{t('wizPrevBtn')}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={[
@@ -3534,7 +3532,7 @@ function AutoGroupWizardModal({
                   ]}
                   onPress={runAutoGeneration}
                 >
-                  <Text style={[styles.genBtnText, { fontSize: 14 }]}>🎲 자동 편성 미리보기 →</Text>
+                  <Text style={[styles.genBtnText, { fontSize: 14 }]}>{t('wizPreviewBtn')}</Text>
                 </TouchableOpacity>
               </View>
             </ScrollView>
@@ -3561,7 +3559,7 @@ function AutoGroupWizardModal({
               >
                 <View style={{ flex: 1, paddingRight: 8 }}>
                   <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#222' }}>
-                    총 {previewGroups.length}개 조 · {selectedNames.length}명 편성됨
+                    {t('wizPreviewSummary', { groups: previewGroups.length, players: selectedNames.length })}
                   </Text>
                   <Text
                     style={{
@@ -3572,8 +3570,8 @@ function AutoGroupWizardModal({
                     }}
                   >
                     {totalPreviewConflicts === 0
-                      ? '✓ 모든 조 클럽 중복 없음 (분산 완료)'
-                      : `⚠️ 불가피한 동클럽 중복 ${totalPreviewConflicts}쌍 (터치로 맞교환 가능)`}
+                      ? t('wizNoConflicts')
+                      : t('wizHasConflicts', { count: totalPreviewConflicts })}
                   </Text>
                 </View>
                 <TouchableOpacity
@@ -3585,14 +3583,17 @@ function AutoGroupWizardModal({
                   }}
                   onPress={runAutoGeneration}
                 >
-                  <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>🎲 다시 추첨</Text>
+                  <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>{t('wizRedrawBtn')}</Text>
                 </TouchableOpacity>
               </View>
 
               <Text style={{ fontSize: 11, color: '#666', marginBottom: 8 }}>
                 {swapOrigin
-                  ? `🔄 [${previewGroups[swapOrigin.groupIdx]?.name}] ${swapOrigin.playerName} 선택됨 — 맞바꿀 다른 조 선수를 터치하세요. (다시 터치 시 취소)`
-                  : '※ 선수를 터치한 뒤 다른 조의 선수를 터치하면 자리를 즉시 맞교환할 수 있습니다.'}
+                  ? t('wizSwapSelectedHint', {
+                      group: previewGroups[swapOrigin.groupIdx]?.name || '',
+                      player: swapOrigin.playerName
+                    })
+                  : t('wizSwapDefaultHint')}
               </Text>
 
               {/* 조별 미리보기 카드 목록 */}
@@ -3620,7 +3621,7 @@ function AutoGroupWizardModal({
                       }}
                     >
                       <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#1A73E8' }}>
-                        📌 {g.name} ({g.players.length}명)
+                        📌 {g.name} ({t('personUnit', { count: g.players.length })})
                       </Text>
 
                       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -3636,7 +3637,7 @@ function AutoGroupWizardModal({
                             }}
                           >
                             <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#E65100' }}>
-                              평균 {g.stats.avgRating}
+                              {t('wizAvgRating', { avg: g.stats.avgRating })}
                             </Text>
                           </View>
                         )}
@@ -3652,7 +3653,7 @@ function AutoGroupWizardModal({
                             }}
                           >
                             <Text style={{ fontSize: 10, fontWeight: 'bold', color: '#D84315' }}>
-                              ⚠️ 동클럽: {g.stats.clubConflicts.map((c) => `${c.club}(${c.count})`).join(', ')}
+                              {t('wizConflictBadge', { list: g.stats.clubConflicts.map((c) => `${c.club}(${c.count})`).join(', ') })}
                             </Text>
                           </View>
                         ) : (
@@ -3665,7 +3666,7 @@ function AutoGroupWizardModal({
                             }}
                           >
                             <Text style={{ fontSize: 10, fontWeight: 'bold', color: '#2E7D32' }}>
-                              ✓ 클럽 분산
+                              {t('wizClubOkBadge')}
                             </Text>
                           </View>
                         )}
@@ -3730,13 +3731,13 @@ function AutoGroupWizardModal({
                   style={[styles.genBtn, { flex: 1, backgroundColor: '#e0e0e0', paddingVertical: 12 }]}
                   onPress={() => setStep(2)}
                 >
-                  <Text style={[styles.genBtnText, { color: '#333', fontSize: 14 }]}>← 설정 수정</Text>
+                  <Text style={[styles.genBtnText, { color: '#333', fontSize: 14 }]}>{t('wizBackToConfigBtn')}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={[styles.genBtn, { flex: 2, backgroundColor: '#34A853', paddingVertical: 12 }]}
                   onPress={handleConfirmApply}
                 >
-                  <Text style={[styles.genBtnText, { fontSize: 14 }]}>✅ 이대로 조 편성 확정</Text>
+                  <Text style={[styles.genBtnText, { fontSize: 14 }]}>{t('wizConfirmApplyBtn')}</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -3852,7 +3853,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
 
   const addNewSession = () => {
     if (!isAdmin) return;
-    const sName = sessionNameInput.trim() || `${sessions.length + 1}조`;
+    const sName = sessionNameInput.trim() || t('bracketOvGroupFallback', { num: sessions.length + 1 });
     const newS = { id: Date.now().toString(), name: sName, players: [], matches: [], tieBreakers: {}, isLocked: false };
     const updated = [...sessions, newS];
     setSessions(updated);
@@ -3869,17 +3870,17 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
       return;
     }
     if (sessions.length <= 1) {
-      showNotice(t('error'), '최소 1개의 조는 있어야 합니다.');
+      showNotice(t('error'), t('minOneGroupErr'));
       return;
     }
     if (Platform.OS === 'web') {
-      if (window.confirm(`'${activeSession.name}'를 삭제하시겠습니까?`)) {
+      if (window.confirm(t('deleteGroupConfirm', { name: activeSession.name }))) {
         const updated = sessions.filter((s) => s.id !== activeSession.id);
         setSessions(updated);
         setActiveSessionId(updated[0].id);
       }
     } else {
-      Alert.alert(t('delGroup'), `'${activeSession.name}'를 삭제하시겠습니까?`, [
+      Alert.alert(t('delGroup'), t('deleteGroupConfirm', { name: activeSession.name }), [
         { text: t('cancel'), style: 'cancel' },
         {
           text: t('delete'),
@@ -4056,7 +4057,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
   const captureAndSaveImage = async (targetRef, customPrefix = '리그전') => {
     try {
       if (!targetRef?.current) {
-        showNotice(t('error'), '저장할 화면이 아직 준비되지 않았습니다.');
+        showNotice(t('error'), t('captureNotReady'));
         return;
       }
       Keyboard.dismiss();
@@ -4078,7 +4079,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
       }
     } catch (error) {
       console.error('League image capture error:', error);
-      showNotice(t('error'), `${t('saveFailed')}\n(${error?.message || '알 수 없는 오류'})`);
+      showNotice(t('error'), `${t('saveFailed')}\n(${error?.message || t('unknownError')})`);
     }
   };
 
@@ -4118,7 +4119,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
       showNotice(t('saveSuccess'), t('individualSaveDone', { count: successCount }));
     } catch (error) {
       console.error('Individual scorecard capture error:', error);
-      showNotice(t('error'), `${t('saveFailed')}\n(${error?.message || '알 수 없는 오류'})`);
+      showNotice(t('error'), `${t('saveFailed')}\n(${error?.message || t('unknownError')})`);
     }
   };
 
@@ -4140,10 +4141,10 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
     try {
       const res = await shareTextSafe(msg, `${activeSession?.name || ''} 리그전 결과`);
       if (res?.method === 'clipboard') {
-        showNotice('알림', '결과가 클립보드에 복사되었습니다.');
+        showNotice(t('notice'), t('leagueResultCopied'));
       }
     } catch (e) {
-      showNotice(t('error'), '결과 공유 중 오류가 발생했습니다.');
+      showNotice(t('error'), t('shareErrMsg'));
     }
   };
 
@@ -4221,7 +4222,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                   <Text style={[styles.headerText, { color: '#1A73E8' }]}>{t('totalPoints')}</Text>
                 </View>
                 <View style={[styles.cell, styles.headerCell, { width: 70, backgroundColor: '#eef2f6' }]}>
-                  <Text style={[styles.headerText, { color: '#555' }]}>비고</Text>
+                  <Text style={[styles.headerText, { color: '#555' }]}>{t('remarksCol')}</Text>
                 </View>
               </View>
 
@@ -4302,11 +4303,11 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                         st.slice(0, 3).map((playerStat, i) => (
                           <View key={`sum-p-${playerStat.name}`} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 4 }}>
                             <Text style={{ width: 35, fontWeight: 'bold', color: i === 0 ? '#FBC02D' : i === 1 ? '#9E9E9E' : '#795548' }}>
-                              {playerStat.rank}위
+                              {t('rankUnit', { rank: playerStat.rank })}
                             </Text>
                             <Text style={{ flex: 1, fontWeight: '600', color: '#333' }}>{playerStat.name}</Text>
                             <Text style={{ fontSize: 12, color: '#666' }}>
-                              {playerStat.win}승 {playerStat.lose}패 ({playerStat.scoreSum}점)
+                              {t('summaryStatLine', { win: playerStat.win, lose: playerStat.lose, pts: playerStat.scoreSum })}
                             </Text>
                           </View>
                         ))
@@ -4347,7 +4348,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
           )}
           <Text style={styles.headerTitle}>
             {t('prelimBoard', { groupName: activeSession?.name || '' })}{' '}
-            {isScorer ? '(진행자)' : !isAdmin ? '(관전)' : ''}
+            {isScorer ? t('scorerTag') : !isAdmin ? t('spectatorTag') : ''}
           </Text>
           {canScore ? (
             <TouchableOpacity onPress={handleSaveProgress}>
@@ -4547,13 +4548,13 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
 
             <View style={{ flexDirection: 'row', paddingHorizontal: 15, marginTop: 20, marginBottom: 15 }}>
               <TouchableOpacity style={[styles.actionBtn3, { backgroundColor: '#FBBC04' }]} onPress={shareStandings}>
-                <Text style={styles.actionBtn3Text}>📤 결과 공유</Text>
+                <Text style={styles.actionBtn3Text}>{t('shareResultBtn')}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.actionBtn3, { backgroundColor: '#34A853', marginHorizontal: 8 }]}
                 onPress={() => setIsLeagueSaveModal(true)}
               >
-                <Text style={styles.actionBtn3Text}>⬇️ 이미지 저장</Text>
+                <Text style={styles.actionBtn3Text}>{t('saveImageBtn')}</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.actionBtn3, { backgroundColor: '#5F6368' }]}
@@ -4562,11 +4563,11 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                     await printViewOnWeb(gridCaptureRef, `${activeSession?.name || '리그전'} 현황판`);
                   } catch (e) {
                     console.error('League print error:', e);
-                    showNotice(t('error'), '인쇄 화면 준비에 실패했습니다: ' + (e?.message || ''));
+                    showNotice(t('error'), t('printPrepErr', { msg: e?.message || '' }));
                   }
                 }}
               >
-                <Text style={styles.actionBtn3Text}>🖨️ 결과 인쇄</Text>
+                <Text style={styles.actionBtn3Text}>{t('printResultBtn')}</Text>
               </TouchableOpacity>
             </View>
           </ScrollView>
@@ -4592,13 +4593,13 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                     )
                   ].map((r) => (
                     <View key={`tie-r-${r}`} style={{ marginBottom: 16, backgroundColor: '#f9f9f9', padding: 10, borderRadius: 8 }}>
-                      <Text style={{ fontWeight: 'bold', color: '#1A73E8', marginBottom: 8 }}>공동 {r}위 그룹</Text>
+                      <Text style={{ fontWeight: 'bold', color: '#1A73E8', marginBottom: 8 }}>{t('tiedGroupHeader', { rank: r })}</Text>
                       {standings
                         .filter((s) => s.rank === r)
                         .map((p) => (
                           <View key={`tie-p-${p.name}`} style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 8 }}>
                             <Text style={{ flex: 1, fontWeight: '600', color: '#333' }}>{p.name}</Text>
-                            <Text style={{ fontSize: 12, marginRight: 8 }}>우선순위:</Text>
+                            <Text style={{ fontSize: 12, marginRight: 8 }}>{t('priorityLabel')}</Text>
                             <TextInput
                               style={{ borderWidth: 1, borderColor: '#ccc', borderRadius: 5, width: 42, textAlign: 'center', padding: 5, backgroundColor: '#fff' }}
                               keyboardType="numeric"
@@ -4615,7 +4616,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                   style={[styles.actionBtn, { backgroundColor: '#1A73E8', padding: 12, borderRadius: 8, marginTop: 12 }]}
                   onPress={() => setIsTieBreakerModal(false)}
                 >
-                  <Text style={{ color: '#fff', fontWeight: 'bold' }}>확인 및 적용</Text>
+                  <Text style={{ color: '#fff', fontWeight: 'bold' }}>{t('confirmApplyBtn')}</Text>
                 </TouchableOpacity>
               </View>
             </View>
@@ -4695,7 +4696,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                     [ {activeSession?.name} ]
                   </Text>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderBottomWidth: 1, borderColor: '#ccc', paddingBottom: 8, marginBottom: 12 }}>
-                    <Text style={{ fontSize: 16, fontWeight: 'bold' }}>제 {(m.orgIdx ?? i) + 1}경기</Text>
+                    <Text style={{ fontSize: 16, fontWeight: 'bold' }}>{t('matchNumTitle', { num: (m.orgIdx ?? i) + 1 })}</Text>
                     <Text style={{ fontSize: 14 }}>{t('matchRefAndTable', { ref: m.referee || m.ref || '______' })}</Text>
                   </View>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', marginBottom: 16 }}>
@@ -4810,10 +4811,10 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
           >
             <View style={{ flex: 1, paddingRight: 8 }}>
               <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#4A148C' }}>
-                🪄 자동 조 편성 마법사 (클럽 분산 · 부수 균등)
+                {t('wizBannerTitle')}
               </Text>
               <Text style={{ fontSize: 11, color: '#6A1B9A', marginTop: 2 }}>
-                참가자 일괄 선택 후 조 개수/인원에 맞춰 세부 부수 기준 자동 랜덤 편성
+                {t('wizBannerDesc')}
               </Text>
             </View>
             <View
@@ -4824,12 +4825,12 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                 borderRadius: 8
               }}
             >
-              <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>열기 →</Text>
+              <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>{t('wizOpenBtn')}</Text>
             </View>
           </TouchableOpacity>
 
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-            <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>📌 [{activeSession?.name}] 명단 설정</Text>
+            <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>{t('groupRosterTitle', { groupName: activeSession?.name || '' })}</Text>
             {!isBracketLocked && (
               <TouchableOpacity onPress={deleteActiveSession}>
                 <Text style={{ color: '#EA4335', fontSize: 12, fontWeight: 'bold' }}>{t('delGroup')}</Text>

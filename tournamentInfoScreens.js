@@ -43,13 +43,16 @@ export function TournamentTopNavBar({
   const { t } = useContext(TranslationContext);
 
   const tabs = [
-    { key: 'overview', label: '메인' },
+    { key: 'overview', label: t('navOverview') },
     {
       key: 'registration',
-      label: pendingCount > 0 ? `신청/조회/수정 (${pendingCount})` : '신청/조회/수정'
+      label:
+        pendingCount > 0
+          ? t('navRegistrationPending', { count: pendingCount })
+          : t('navRegistration')
     },
-    { key: 'bracketOverview', label: '전체 대진표 현황' },
-    { key: 'play', label: '대회보기' }
+    { key: 'bracketOverview', label: t('navBracketOverview') },
+    { key: 'play', label: t('navPlay') }
   ];
 
   return (
@@ -63,7 +66,7 @@ export function TournamentTopNavBar({
           numberOfLines={1}
           style={[styles.headerTitle, { flex: 1, textAlign: 'center', fontSize: 16 }]}
         >
-          {tournamentName || '대회 상세'}
+          {tournamentName || t('tourneyDetailDefault')}
         </Text>
         <View style={{ width: 64 }} />
       </View>
@@ -171,19 +174,13 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
           if (!rawSrc) return;
           const compressed = await compressImageOnWeb(rawSrc, 1200, 0.72);
           if (compressed.length > 750000) {
-            showNotice(
-              '이미지 용량 안내',
-              '압축 후에도 이미지 용량이 큽니다. 해상도가 조금 더 작은 이미지를 선택해 주세요.'
-            );
+            showNotice(t('imgSizeAlertTitle'), t('imgSizeCompressedTooBig'));
             return;
           }
           setPosterImage(compressed);
         } else if (asset.base64) {
           if (asset.base64.length > 750000) {
-            showNotice(
-              '이미지 용량 안내',
-              '첨부 이미지 용량이 너무 큽니다. 500KB 이하의 이미지를 선택하거나 해상도를 줄여서 첨부해 주세요.'
-            );
+            showNotice(t('imgSizeAlertTitle'), t('imgSizeTooBig'));
             return;
           }
           const mime = asset.mimeType || 'image/jpeg';
@@ -194,14 +191,14 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
       }
     } catch (e) {
       console.error('Image picker error:', e);
-      showNotice(t('error'), '이미지를 불러오는 중 오류가 발생했습니다: ' + (e?.message || ''));
+      showNotice(t('error'), t('imgLoadErr', { msg: e?.message || '' }));
     }
   };
 
   const handleSave = () => {
     const trimmedName = name.trim();
     if (!trimmedName) {
-      showNotice('입력 확인', '대회명을 반드시 입력해 주세요.');
+      showNotice(t('inputCheckTitle'), t('enterTourneyName'));
       return;
     }
     onSubmit({
@@ -245,7 +242,7 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
             }}
           >
             <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#1A73E8' }}>
-              {initialData ? '✏️ 대회 현황 정보 수정' : '🏆 새 대회 개설 및 현황 등록'}
+              {initialData ? t('formEditTitle') : t('formCreateTitle')}
             </Text>
             <TouchableOpacity onPress={onClose}>
               <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#888' }}>✕</Text>
@@ -254,165 +251,165 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
 
           <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
             {/* 1. 기본 개요 */}
-            <Text style={styles.infoSectionHeader}>📌 1. 대회 기본 개요</Text>
-            <Text style={styles.fieldLabel}>대회명 *</Text>
+            <Text style={styles.infoSectionHeader}>{t('formSec1')}</Text>
+            <Text style={styles.fieldLabel}>{t('formNameLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-              placeholder="예: 제15회 부여군수배 오픈 탁구대회"
+              placeholder={t('formNamePlaceholder')}
               value={name}
               onChangeText={setName}
             />
 
-            <Text style={styles.fieldLabel}>간략 요약 (대회 목록 화면에 표시)</Text>
+            <Text style={styles.fieldLabel}>{t('formSummaryLabel')}</Text>
             <TextInput
               style={styles.textAreaInput}
               multiline
-              placeholder="예: 충남 부여군 실내체육관에서 열리는 개인단식·단체전 오픈 탁구대회입니다."
+              placeholder={t('formSummaryPlaceholder')}
               value={summary}
               onChangeText={setSummary}
             />
 
             {/* 2. 일시 및 장소 */}
-            <Text style={styles.infoSectionHeader}>📅 2. 일시 및 장소</Text>
-            <Text style={styles.fieldLabel}>대회일자 (최신순 정렬 기준, 예: 2026-05-16)</Text>
+            <Text style={styles.infoSectionHeader}>{t('formSec2')}</Text>
+            <Text style={styles.fieldLabel}>{t('formEventDateLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-              placeholder="예: 2026-05-16 (토) 09:00 ~ 18:00"
+              placeholder={t('formEventDatePlaceholder')}
               value={eventDate}
               onChangeText={setEventDate}
             />
 
-            <Text style={styles.fieldLabel}>접수일자</Text>
+            <Text style={styles.fieldLabel}>{t('formRegPeriodLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-              placeholder="예: 2026-04-20 ~ 2026-05-10 18:00 마감"
+              placeholder={t('formRegPeriodPlaceholder')}
               value={regPeriod}
               onChangeText={setRegPeriod}
             />
 
-            <Text style={styles.fieldLabel}>장소</Text>
+            <Text style={styles.fieldLabel}>{t('formVenueLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-              placeholder="예: 부여군민체육관"
+              placeholder={t('formVenuePlaceholder')}
               value={venue}
               onChangeText={setVenue}
             />
 
-            <Text style={styles.fieldLabel}>주소</Text>
+            <Text style={styles.fieldLabel}>{t('formAddressLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-              placeholder="예: 충청남도 부여군 규암면..."
+              placeholder={t('formAddressPlaceholder')}
               value={address}
               onChangeText={setAddress}
             />
 
             {/* 3. 주최·주관·후원·협찬 */}
-            <Text style={styles.infoSectionHeader}>🏢 3. 주최 · 주관 · 후원 · 협찬</Text>
-            <Text style={styles.fieldLabel}>주최</Text>
+            <Text style={styles.infoSectionHeader}>{t('formSec3')}</Text>
+            <Text style={styles.fieldLabel}>{t('formHostLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
-              placeholder="예: 부여군체육회"
+              placeholder={t('formHostPlaceholder')}
               value={host}
               onChangeText={setHost}
             />
 
-            <Text style={styles.fieldLabel}>주관</Text>
+            <Text style={styles.fieldLabel}>{t('formOrganizerLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
-              placeholder="예: 부여군탁구협회 · 규암탁구동호회 청마산성"
+              placeholder={t('formOrganizerPlaceholder')}
               value={organizer}
               onChangeText={setOrganizer}
             />
 
-            <Text style={styles.fieldLabel}>후원</Text>
+            <Text style={styles.fieldLabel}>{t('formSponsorLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
-              placeholder="예: 부여군"
+              placeholder={t('formSponsorPlaceholder')}
               value={sponsor}
               onChangeText={setSponsor}
             />
 
-            <Text style={styles.fieldLabel}>협찬</Text>
+            <Text style={styles.fieldLabel}>{t('formSupporterLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-              placeholder="예: 굿뜨래, 지역 탁구용품점 등"
+              placeholder={t('formSupporterPlaceholder')}
               value={supporter}
               onChangeText={setSupporter}
             />
 
             {/* 4. 참가비 · 입금계좌 · 담당자 정보 */}
-            <Text style={styles.infoSectionHeader}>💳 4. 참가비 · 입금계좌 · 담당자</Text>
-            <Text style={styles.fieldLabel}>참가비</Text>
+            <Text style={styles.infoSectionHeader}>{t('formSec4')}</Text>
+            <Text style={styles.fieldLabel}>{t('formEntryFeeLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
-              placeholder="예: 개인전 20,000원 / 단체전 팀당 40,000원"
+              placeholder={t('formEntryFeePlaceholder')}
               value={entryFee}
               onChangeText={setEntryFee}
             />
 
-            <Text style={styles.fieldLabel}>계좌번호</Text>
+            <Text style={styles.fieldLabel}>{t('formBankLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
-              placeholder="예: 농협 351-XXXX-XXXX-XX (예금주: 부여군탁구협회)"
+              placeholder={t('formBankPlaceholder')}
               value={bankAccount}
               onChangeText={setBankAccount}
             />
 
-            <Text style={styles.fieldLabel}>담당자 정보</Text>
+            <Text style={styles.fieldLabel}>{t('formContactLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-              placeholder="예: 경기이사 홍길동 (010-XXXX-XXXX)"
+              placeholder={t('formContactPlaceholder')}
               value={contactInfo}
               onChangeText={setContactInfo}
             />
 
             {/* 5. 경기종목 · 방식 · 참가자격 · 시상 */}
-            <Text style={styles.infoSectionHeader}>🏓 5. 경기종목 · 방식 · 참가자격 · 시상</Text>
-            <Text style={styles.fieldLabel}>경기종목</Text>
+            <Text style={styles.infoSectionHeader}>{t('formSec5')}</Text>
+            <Text style={styles.fieldLabel}>{t('formEventsLabel')}</Text>
             <TextInput
               style={styles.textAreaInput}
               multiline
-              placeholder="예: 개인단식(선수부~희망부), 단체전(3인 1팀 단·단·복)"
+              placeholder={t('formEventsPlaceholder')}
               value={events}
               onChangeText={setEvents}
             />
 
-            <Text style={styles.fieldLabel}>경기 방식</Text>
+            <Text style={styles.fieldLabel}>{t('formFormatLabel')}</Text>
             <TextInput
               style={styles.textAreaInput}
               multiline
-              placeholder="예: 예선 조별 풀리그(3~4명 1조) 후 각 조 1·2위 본선 토너먼트, 5전 3선승제(11점)"
+              placeholder={t('formFormatPlaceholder')}
               value={matchFormat}
               onChangeText={setMatchFormat}
             />
 
-            <Text style={styles.fieldLabel}>참가자격</Text>
+            <Text style={styles.fieldLabel}>{t('formEligibilityLabel')}</Text>
             <TextInput
               style={styles.textAreaInput}
               multiline
-              placeholder="예: 지역 동호인 및 생활체육 탁구 등록 동호인 (하향 출전 불가)"
+              placeholder={t('formEligibilityPlaceholder')}
               value={eligibility}
               onChangeText={setEligibility}
             />
 
-            <Text style={styles.fieldLabel}>시상</Text>
+            <Text style={styles.fieldLabel}>{t('formAwardsLabel')}</Text>
             <TextInput
               style={styles.textAreaInput}
               multiline
-              placeholder="예: 우승 상장 및 트로피·시상품, 준우승, 공동 3위"
+              placeholder={t('formAwardsPlaceholder')}
               value={awards}
               onChangeText={setAwards}
             />
 
             {/* 6. 대회 요강 이미지 및 파일 메모 첨부 */}
-            <Text style={styles.infoSectionHeader}>🖼️ 6. 대회 포스터 / 요강 이미지 · 추가 안내 첨부</Text>
+            <Text style={styles.infoSectionHeader}>{t('formSec6')}</Text>
             <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
               <TouchableOpacity
                 style={[styles.genBtn, { flex: 1, paddingVertical: 11, backgroundColor: '#34A853' }]}
                 onPress={handlePickImage}
               >
                 <Text style={[styles.genBtnText, { fontSize: 13 }]}>
-                  📎 요강/포스터 이미지 선택
+                  {t('formPickPosterBtn')}
                 </Text>
               </TouchableOpacity>
               {Boolean(posterImage) && (
@@ -423,7 +420,7 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
                   ]}
                   onPress={() => setPosterImage('')}
                 >
-                  <Text style={[styles.genBtnText, { fontSize: 13 }]}>이미지 삭제</Text>
+                  <Text style={[styles.genBtnText, { fontSize: 13 }]}>{t('formDeletePosterBtn')}</Text>
                 </TouchableOpacity>
               )}
             </View>
@@ -448,11 +445,11 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
               </View>
             )}
 
-            <Text style={styles.fieldLabel}>첨부 파일 링크 또는 추가 안내 메모</Text>
+            <Text style={styles.fieldLabel}>{t('formAttachNoteLabel')}</Text>
             <TextInput
               style={styles.textAreaInput}
               multiline
-              placeholder="예: 상세 요강 PDF 다운로드 링크 또는 주차·중식 안내 사항을 입력하세요."
+              placeholder={t('formAttachNotePlaceholder')}
               value={attachmentNote}
               onChangeText={setAttachmentNote}
             />
@@ -472,7 +469,7 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
               onPress={handleSave}
             >
               <Text style={[styles.genBtnText, { fontSize: 15 }]}>
-                {initialData ? '수정 내용 저장' : '대회 개설 완료'}
+                {initialData ? t('formSaveEditBtn') : t('formCreateSubmitBtn')}
               </Text>
             </TouchableOpacity>
           </View>
@@ -491,6 +488,7 @@ export function TournamentOverviewScreen({
   onSelectTab,
   onBackToList
 }) {
+  const { t } = useContext(TranslationContext);
   const authCtx = useContext(AuthContext) || {};
   const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
   const [editModalVisible, setEditModalVisible] = useState(false);
@@ -550,13 +548,13 @@ export function TournamentOverviewScreen({
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                 <View style={styles.statusBadgeApproved}>
                   <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#2E7D32' }}>
-                    ✅ 참가 확정 {approvedCount}명
+                    {t('overviewApprovedBadge', { count: approvedCount })}
                   </Text>
                 </View>
                 {pendingCount > 0 && (
                   <View style={styles.statusBadgePending}>
                     <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#E65100' }}>
-                      ⏳ 승인 대기 {pendingCount}명
+                      {t('overviewPendingBadge', { count: pendingCount })}
                     </Text>
                   </View>
                 )}
@@ -574,7 +572,7 @@ export function TournamentOverviewScreen({
                 onPress={() => setEditModalVisible(true)}
               >
                 <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>
-                  ✏️ 현황 수정
+                  {t('overviewEditBtn')}
                 </Text>
               </TouchableOpacity>
             )}
@@ -583,49 +581,49 @@ export function TournamentOverviewScreen({
 
         {/* 섹션 1: 일시 및 장소 */}
         <View style={styles.infoSectionCard}>
-          <Text style={styles.infoSectionHeader}>📅 일시 및 장소</Text>
-          {renderInfoRow('대회일자', details.eventDate || '미입력')}
-          {renderInfoRow('접수일자', details.regPeriod || '미입력')}
-          {renderInfoRow('장소', details.venue || '미입력')}
-          {renderInfoRow('주소', details.address)}
+          <Text style={styles.infoSectionHeader}>{t('overviewSec1')}</Text>
+          {renderInfoRow(t('labelEventDate'), details.eventDate || t('notEntered'))}
+          {renderInfoRow(t('labelRegPeriod'), details.regPeriod || t('notEntered'))}
+          {renderInfoRow(t('labelVenue'), details.venue || t('notEntered'))}
+          {renderInfoRow(t('labelAddress'), details.address)}
         </View>
 
         {/* 섹션 2: 주최·주관·후원·협찬 */}
         {(details.host || details.organizer || details.sponsor || details.supporter) && (
           <View style={styles.infoSectionCard}>
-            <Text style={styles.infoSectionHeader}>🏢 주최 · 주관 · 후원 · 협찬</Text>
-            {renderInfoRow('주최', details.host)}
-            {renderInfoRow('주관', details.organizer)}
-            {renderInfoRow('후원', details.sponsor)}
-            {renderInfoRow('협찬', details.supporter)}
+            <Text style={styles.infoSectionHeader}>{t('overviewSec2')}</Text>
+            {renderInfoRow(t('labelHost'), details.host)}
+            {renderInfoRow(t('labelOrganizer'), details.organizer)}
+            {renderInfoRow(t('labelSponsor'), details.sponsor)}
+            {renderInfoRow(t('labelSupporter'), details.supporter)}
           </View>
         )}
 
         {/* 섹션 3: 참가비·계좌번호·담당자 정보 */}
         {(details.entryFee || details.bankAccount || details.contactInfo) && (
           <View style={styles.infoSectionCard}>
-            <Text style={styles.infoSectionHeader}>💳 참가비 · 계좌번호 · 담당자</Text>
-            {renderInfoRow('참가비', details.entryFee)}
-            {renderInfoRow('계좌번호', details.bankAccount)}
-            {renderInfoRow('담당자 정보', details.contactInfo)}
+            <Text style={styles.infoSectionHeader}>{t('overviewSec3')}</Text>
+            {renderInfoRow(t('labelEntryFee'), details.entryFee)}
+            {renderInfoRow(t('labelBankAccount'), details.bankAccount)}
+            {renderInfoRow(t('labelContactInfo'), details.contactInfo)}
           </View>
         )}
 
         {/* 섹션 4: 경기종목·경기 방식·참가자격·시상 */}
         {(details.events || details.matchFormat || details.eligibility || details.awards) && (
           <View style={styles.infoSectionCard}>
-            <Text style={styles.infoSectionHeader}>🏓 경기종목 · 방식 · 참가자격 · 시상</Text>
-            {renderInfoRow('경기종목', details.events)}
-            {renderInfoRow('경기 방식', details.matchFormat)}
-            {renderInfoRow('참가자격', details.eligibility)}
-            {renderInfoRow('시상', details.awards)}
+            <Text style={styles.infoSectionHeader}>{t('overviewSec4')}</Text>
+            {renderInfoRow(t('labelEvents'), details.events)}
+            {renderInfoRow(t('labelMatchFormat'), details.matchFormat)}
+            {renderInfoRow(t('labelEligibility'), details.eligibility)}
+            {renderInfoRow(t('labelAwards'), details.awards)}
           </View>
         )}
 
         {/* 섹션 5: 첨부 이미지 / 요강 안내 */}
         {(details.posterImage || details.attachmentNote) && (
           <View style={styles.infoSectionCard}>
-            <Text style={styles.infoSectionHeader}>📎 대회 요강 및 첨부 자료</Text>
+            <Text style={styles.infoSectionHeader}>{t('overviewSec5')}</Text>
             {Boolean(details.posterImage) && (
               <Image
                 source={{ uri: details.posterImage }}
@@ -653,13 +651,13 @@ export function TournamentOverviewScreen({
             style={[styles.genBtn, { flex: 1, backgroundColor: '#34A853', paddingVertical: 14 }]}
             onPress={() => onSelectTab('registration')}
           >
-            <Text style={[styles.genBtnText, { fontSize: 14 }]}>📝 참가 신청 / 조회</Text>
+            <Text style={[styles.genBtnText, { fontSize: 14 }]}>{t('quickRegBtn')}</Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={[styles.genBtn, { flex: 1, backgroundColor: '#1A73E8', paddingVertical: 14 }]}
             onPress={() => onSelectTab('play')}
           >
-            <Text style={[styles.genBtnText, { fontSize: 14 }]}>🏓 실시간 대회보기</Text>
+            <Text style={[styles.genBtnText, { fontSize: 14 }]}>{t('quickPlayBtn')}</Text>
           </TouchableOpacity>
         </View>
       </ScrollView>
@@ -674,7 +672,7 @@ export function TournamentOverviewScreen({
             const ok = await onUpdateTournamentInfo(updatedPayload);
             if (ok) {
               setEditModalVisible(false);
-              showNotice('수정 완료', '대회 현황 정보가 저장되었습니다.');
+              showNotice(t('editDoneTitle'), t('tourneyInfoSavedMsg'));
             }
           }
         }}
@@ -799,11 +797,11 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
     const trimmedName = regName.trim();
     const trimmedPin = regPin.trim();
     if (!trimmedName) {
-      showNotice('입력 확인', '참가자 이름과 부수(예: 정하승7)를 입력해 주세요.');
+      showNotice(t('inputCheckTitle'), t('regEnterNameMsg'));
       return;
     }
     if (trimmedPin.length < 4) {
-      showNotice('비밀번호 확인', '추후 조회 및 수정을 위해 4자리 숫자 비밀번호를 입력해 주세요.');
+      showNotice(t('regPinCheckTitle'), t('regEnterPinMsg'));
       return;
     }
 
@@ -833,7 +831,7 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
     });
 
     if (isDup) {
-      showNotice('중복 신청 안내', `[${trimmedName}] 님은 이미 이 대회에 신청되어 있습니다.`);
+      showNotice(t('regDupTitle'), t('regDupMsg', { name: trimmedName }));
       return;
     }
     if (!saved) return;
@@ -852,10 +850,10 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
     setRegNote('');
 
     showNotice(
-      '신청 완료',
+      t('regDoneTitle'),
       newEntry.status === 'approved'
-        ? `[${trimmedName}] 님이 참가 확정(승인)되어 선수 DB에 자동 등록되었습니다.`
-        : `[${trimmedName}] 님의 참가 신청이 접수되었습니다.\n운영자 승인 후 선수 DB 및 대진표에 자동 등록됩니다.`
+        ? t('regDoneAdminMsg', { name: trimmedName })
+        : t('regDoneGuestMsg', { name: trimmedName })
     );
   };
 
@@ -869,7 +867,7 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
     const qName = normalizeName(searchName);
     const qPin = searchPin.trim();
     if (!qName) {
-      showNotice('입력 확인', '조회할 이름(부수 포함)을 입력해 주세요.');
+      showNotice(t('inputCheckTitle'), t('regLookupEnterName'));
       return;
     }
     const matched = registrations.find((r) => {
@@ -881,10 +879,8 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
     if (!matched) {
       setFoundItemId(null);
       showNotice(
-        '조회 결과 없음',
-        canApprove
-          ? '해당 이름의 신청 내역을 찾을 수 없습니다.'
-          : '이름(부수 포함) 또는 4자리 비밀번호가 일치하지 않습니다.'
+        t('regLookupEmptyTitle'),
+        canApprove ? t('regLookupEmptyAdmin') : t('regLookupEmptyGuest')
       );
       return;
     }
@@ -902,12 +898,12 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
   const handleSaveEditedRegistration = async () => {
     if (!foundItem) return;
     if (foundItem.status === 'approved' && !canApprove) {
-      showNotice('수정 제한 안내', '운영자 승인이 완료된 신청 건은 직접 수정할 수 없습니다. 운영자에게 문의해 주세요.');
+      showNotice(t('regEditRestrictedTitle'), t('regEditRestrictedMsg'));
       return;
     }
     const trimmedName = editName.trim();
     if (!trimmedName) {
-      showNotice('입력 확인', '이름과 부수를 입력해 주세요.');
+      showNotice(t('inputCheckTitle'), t('regEnterNameDivMsg'));
       return;
     }
 
@@ -938,7 +934,7 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
     });
 
     if (isDup) {
-      showNotice('중복 이름 안내', `[${trimmedName}] 님은 이미 이 대회에 등록되어 있습니다.`);
+      showNotice(t('regDupNameTitle'), t('regDupNameMsg', { name: trimmedName }));
       return;
     }
     if (!saved) return;
@@ -954,25 +950,25 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
       }
     }
 
-    showNotice('수정 완료', '참가 신청 내역이 수정되었습니다.');
+    showNotice(t('editDoneTitle'), t('regEditSavedMsg'));
   };
 
   // 신청 취소(삭제)
   const handleCancelRegistration = (targetItem) => {
     if (targetItem.status === 'approved' && !canApprove) {
-      showNotice('취소 제한 안내', '이미 승인 완료된 신청은 운영자에게 취소를 요청해 주세요.');
+      showNotice(t('regCancelRestrictedTitle'), t('regCancelRestrictedMsg'));
       return;
     }
     confirmAction(
-      '신청 취소',
-      `[${targetItem.name}] 님의 참가 신청을 취소하시겠습니까?`,
+      t('regCancelBtn'),
+      t('regCancelConfirmMsg', { name: targetItem.name }),
       async () => {
         await onUpdateRegistrations((serverRegs) =>
           (serverRegs || []).filter((r) => r.id !== targetItem.id)
         );
         if (foundItemId === targetItem.id) setFoundItemId(null);
       },
-      '신청 취소',
+      t('regCancelBtn'),
       t('cancel')
     );
   };
@@ -988,8 +984,8 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
     if (!ok) return;
     await registerPlayersBatchIntoGlobalDb([item]);
     showNotice(
-      '승인 및 DB 등록 완료',
-      `[${item.name}] 님이 승인되어 [선수 관리 DB]에 자동 등록되었습니다.`
+      t('regApprovedDoneTitle'),
+      t('regApprovedDoneMsg', { name: item.name })
     );
   };
 
@@ -999,8 +995,8 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
     const targets = [...pendingList];
     const targetIds = new Set(targets.map((x) => x.id));
     confirmAction(
-      '전체 일괄 승인',
-      `대기 중인 ${targets.length}명을 모두 승인하고 선수 DB에 자동 등록하시겠습니까?`,
+      t('regApproveAllTitle'),
+      t('regApproveAllMsg', { count: targets.length }),
       async () => {
         const ok = await onUpdateRegistrations((serverRegs) =>
           (serverRegs || []).map((r) =>
@@ -1011,9 +1007,9 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
         );
         if (!ok) return;
         await registerPlayersBatchIntoGlobalDb(targets);
-        showNotice('일괄 승인 완료', `${targets.length}명이 승인되어 선수 DB에 등록되었습니다.`);
+        showNotice(t('regApproveAllDoneTitle'), t('regApproveAllDoneMsg', { count: targets.length }));
       },
-      '전체 승인',
+      t('regApproveAllConfirmBtn'),
       t('cancel')
     );
   };
@@ -1029,20 +1025,20 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
     if (status === 'approved') {
       return (
         <View style={styles.statusBadgeApproved}>
-          <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#2E7D32' }}>✅ 승인완료(DB등록)</Text>
+          <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#2E7D32' }}>{t('statusApprovedBadge')}</Text>
         </View>
       );
     }
     if (status === 'rejected') {
       return (
         <View style={styles.statusBadgeRejected}>
-          <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#D93025' }}>❌ 반려됨</Text>
+          <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#D93025' }}>{t('statusRejectedBadge')}</Text>
         </View>
       );
     }
     return (
       <View style={styles.statusBadgePending}>
-        <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#E65100' }}>⏳ 승인 대기중</Text>
+        <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#E65100' }}>{t('statusPendingBadge')}</Text>
       </View>
     );
   };
@@ -1073,7 +1069,7 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
           onPress={() => setSubTab('apply')}
         >
           <Text style={[styles.radioText, subTab === 'apply' && styles.radioTextActive]}>
-            ✍️ 참가 신청하기
+            {t('regSubApply')}
           </Text>
         </TouchableOpacity>
 
@@ -1082,7 +1078,7 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
           onPress={() => setSubTab('lookup')}
         >
           <Text style={[styles.radioText, subTab === 'lookup' && styles.radioTextActive]}>
-            🔍 신청 조회 · 수정
+            {t('regSubLookup')}
           </Text>
         </TouchableOpacity>
 
@@ -1092,7 +1088,7 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
             onPress={() => setSubTab('manage')}
           >
             <Text style={[styles.radioText, subTab === 'manage' && styles.radioTextActive]}>
-              🛡️ 승인 관리 ({pendingList.length})
+              {t('regSubManage', { count: pendingList.length })}
             </Text>
           </TouchableOpacity>
         )}
@@ -1104,56 +1100,56 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
         {/* ===================================================== */}
         {subTab === 'apply' && (
           <View style={styles.cardBox}>
-            <Text style={styles.sectionTitle}>✍️ 대회 참가 신청서</Text>
+            <Text style={styles.sectionTitle}>{t('regFormTitle')}</Text>
             <Text style={styles.infoText}>
-              참가 신청 후 운영자가 승인하면 공용 선수 DB에 자동 등록되며 대진표 편성 대상에 포함됩니다.
+              {t('regFormDesc')}
             </Text>
 
-            <Text style={styles.fieldLabel}>이름과 부수 * (예: 정하승7 또는 1홍길동)</Text>
+            <Text style={styles.fieldLabel}>{t('regNameFieldLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-              placeholder="예: 정하승7"
+              placeholder={t('regNamePlaceholder')}
               value={regName}
               onChangeText={setRegName}
             />
 
-            <Text style={styles.fieldLabel}>소속 클럽 (미입력 시 기본클럽)</Text>
+            <Text style={styles.fieldLabel}>{t('regClubFieldLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-              placeholder="예: 청마산성"
+              placeholder={t('regClubPlaceholder')}
               value={regClub}
               onChangeText={setRegClub}
             />
 
-            <Text style={styles.fieldLabel}>팀명 (단체전 출전 시 입력)</Text>
+            <Text style={styles.fieldLabel}>{t('regTeamFieldLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-              placeholder="예: 청마산성 A팀"
+              placeholder={t('regTeamPlaceholder')}
               value={regTeamName}
               onChangeText={setRegTeamName}
             />
 
-            <Text style={styles.fieldLabel}>참가 종목 / 부서</Text>
+            <Text style={styles.fieldLabel}>{t('regDivisionLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-              placeholder="예: 개인단식 5~7부, 단체전"
+              placeholder={t('regDivisionPlaceholder')}
               value={regDivision}
               onChangeText={setRegDivision}
             />
 
-            <Text style={styles.fieldLabel}>연락처 (운영진 확인용)</Text>
+            <Text style={styles.fieldLabel}>{t('regPhoneLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-              placeholder="예: 010-1234-5678"
+              placeholder={t('regPhonePlaceholder')}
               keyboardType="phone-pad"
               value={regPhone}
               onChangeText={setRegPhone}
             />
 
-            <Text style={styles.fieldLabel}>조회·수정용 비밀번호 (숫자 4자리) *</Text>
+            <Text style={styles.fieldLabel}>{t('regPinLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-              placeholder="예: 1234"
+              placeholder={t('regPinPlaceholder')}
               keyboardType="number-pad"
               maxLength={4}
               secureTextEntry
@@ -1161,17 +1157,17 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
               onChangeText={(txt) => setRegPin(txt.replace(/[^0-9]/g, ''))}
             />
 
-            <Text style={styles.fieldLabel}>비고 / 입금자명</Text>
+            <Text style={styles.fieldLabel}>{t('regNoteFieldLabel')}</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 16 }]}
-              placeholder="예: 입금자 홍길동"
+              placeholder={t('regNotePlaceholder')}
               value={regNote}
               onChangeText={setRegNote}
             />
 
             <TouchableOpacity style={styles.genBtn} onPress={handleSubmitRegistration}>
               <Text style={styles.genBtnText}>
-                {canApprove ? '참가 등록 및 즉시 승인 (선수 DB 등록)' : '참가 신청서 제출하기'}
+                {canApprove ? t('regSubmitAdminBtn') : t('regSubmitGuestBtn')}
               </Text>
             </TouchableOpacity>
           </View>
@@ -1183,27 +1179,25 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
         {subTab === 'lookup' && (
           <View>
             <View style={styles.cardBox}>
-              <Text style={styles.sectionTitle}>🔍 참가 신청 내역 조회 및 수정</Text>
+              <Text style={styles.sectionTitle}>{t('regLookupTitle')}</Text>
               <Text style={styles.infoText}>
-                {canApprove
-                  ? '운영자 권한으로 이름만 입력하면 바로 조회 및 수정할 수 있습니다.'
-                  : '신청 시 입력한 이름(부수 포함)과 4자리 비밀번호를 입력해 주세요.'}
+                {canApprove ? t('regLookupAdminDesc') : t('regLookupGuestDesc')}
               </Text>
 
-              <Text style={styles.fieldLabel}>이름과 부수</Text>
+              <Text style={styles.fieldLabel}>{t('regLookupNameLabel')}</Text>
               <TextInput
                 style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
-                placeholder="예: 정하승7"
+                placeholder={t('regNamePlaceholder')}
                 value={searchName}
                 onChangeText={setSearchName}
               />
 
               {!canApprove && (
                 <>
-                  <Text style={styles.fieldLabel}>비밀번호 (숫자 4자리)</Text>
+                  <Text style={styles.fieldLabel}>{t('regLookupPinLabel')}</Text>
                   <TextInput
                     style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 14 }]}
-                    placeholder="4자리 숫자"
+                    placeholder={t('regLookupPinPlaceholder')}
                     keyboardType="number-pad"
                     maxLength={4}
                     secureTextEntry
@@ -1214,7 +1208,7 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
               )}
 
               <TouchableOpacity style={styles.genBtn} onPress={handleSearchMyRegistration}>
-                <Text style={styles.genBtnText}>신청 내역 조회하기</Text>
+                <Text style={styles.genBtnText}>{t('regLookupBtn')}</Text>
               </TouchableOpacity>
             </View>
 
@@ -1229,47 +1223,47 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
                   }}
                 >
                   <Text style={{ fontSize: 16, fontWeight: 'bold', color: '#222' }}>
-                    📋 신청 상세 내역
+                    {t('regDetailTitle')}
                   </Text>
                   {renderStatusBadge(foundItem.status)}
                 </View>
 
-                <Text style={styles.fieldLabel}>이름과 부수</Text>
+                <Text style={styles.fieldLabel}>{t('regLookupNameLabel')}</Text>
                 <TextInput
                   style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
                   value={editName}
                   onChangeText={setEditName}
                 />
 
-                <Text style={styles.fieldLabel}>소속 클럽</Text>
+                <Text style={styles.fieldLabel}>{t('playerClubLabel')}</Text>
                 <TextInput
                   style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
                   value={editClub}
                   onChangeText={setEditClub}
                 />
 
-                <Text style={styles.fieldLabel}>팀명</Text>
+                <Text style={styles.fieldLabel}>{t('playerTeamLabel')}</Text>
                 <TextInput
                   style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
                   value={editTeamName}
                   onChangeText={setEditTeamName}
                 />
 
-                <Text style={styles.fieldLabel}>참가 종목 / 부서</Text>
+                <Text style={styles.fieldLabel}>{t('regDivisionLabel')}</Text>
                 <TextInput
                   style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
                   value={editDivision}
                   onChangeText={setEditDivision}
                 />
 
-                <Text style={styles.fieldLabel}>연락처</Text>
+                <Text style={styles.fieldLabel}>{t('regPhoneLabel')}</Text>
                 <TextInput
                   style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
                   value={editPhone}
                   onChangeText={setEditPhone}
                 />
 
-                <Text style={styles.fieldLabel}>비고 / 입금자명</Text>
+                <Text style={styles.fieldLabel}>{t('regNoteFieldLabel')}</Text>
                 <TextInput
                   style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 14 }]}
                   value={editNote}
@@ -1281,13 +1275,13 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
                     style={[styles.genBtn, { flex: 1, backgroundColor: '#EA4335', paddingVertical: 12 }]}
                     onPress={() => handleCancelRegistration(foundItem)}
                   >
-                    <Text style={[styles.genBtnText, { fontSize: 14 }]}>신청 취소</Text>
+                    <Text style={[styles.genBtnText, { fontSize: 14 }]}>{t('regCancelBtn')}</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     style={[styles.genBtn, { flex: 2, paddingVertical: 12 }]}
                     onPress={handleSaveEditedRegistration}
                   >
-                    <Text style={[styles.genBtnText, { fontSize: 14 }]}>수정 내용 저장</Text>
+                    <Text style={[styles.genBtnText, { fontSize: 14 }]}>{t('formSaveEditBtn')}</Text>
                   </TouchableOpacity>
                 </View>
               </View>
@@ -1296,10 +1290,10 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
             {/* 현재 확정 참가자 공개 명단 */}
             <View style={styles.cardBox}>
               <Text style={styles.sectionTitle}>
-                ✅ 참가 승인 완료 명단 ({approvedList.length}명)
+                {t('regApprovedPublicTitle', { count: approvedList.length })}
               </Text>
               {approvedList.length === 0 ? (
-                <Text style={{ color: '#888', fontSize: 13 }}>아직 승인된 참가자가 없습니다.</Text>
+                <Text style={{ color: '#888', fontSize: 13 }}>{t('regNoApprovedYet')}</Text>
               ) : (
                 <View style={styles.tagWrap}>
                   {sortPlayers(approvedList).map((p) => (
@@ -1332,18 +1326,18 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
                 }}
               >
                 <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>
-                  ⏳ 승인 대기 목록 ({pendingList.length}명)
+                  {t('regPendingListTitle', { count: pendingList.length })}
                 </Text>
                 {pendingList.length > 0 && (
                   <TouchableOpacity style={styles.saveGroupBtn} onPress={handleApproveAllPending}>
-                    <Text style={styles.saveGroupBtnText}>✅ 전체 일괄 승인</Text>
+                    <Text style={styles.saveGroupBtnText}>{t('regApproveAllBtn')}</Text>
                   </TouchableOpacity>
                 )}
               </View>
 
               {pendingList.length === 0 ? (
                 <Text style={{ color: '#888', fontSize: 13, paddingVertical: 10 }}>
-                  현재 승인 대기 중인 신청 건이 없습니다.
+                  {t('regNoPending')}
                 </Text>
               ) : (
                 pendingList.map((item) => (
@@ -1362,12 +1356,12 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
                           {item.teamName ? ` · ${item.teamName}` : ''}
                         </Text>
                         <Text style={{ fontSize: 12, color: '#666', marginTop: 2 }}>
-                          {item.division ? `종목: ${item.division} · ` : ''}
-                          {item.phone ? `연락처: ${item.phone}` : ''}
+                          {item.division ? t('regDivisionPrefix', { val: item.division }) : ''}
+                          {item.phone ? t('regPhonePrefix', { val: item.phone }) : ''}
                         </Text>
                         {Boolean(item.note) && (
                           <Text style={{ fontSize: 12, color: '#1A73E8', marginTop: 2 }}>
-                            메모: {item.note}
+                            {t('regMemoPrefix', { val: item.note })}
                           </Text>
                         )}
                       </View>
@@ -1383,7 +1377,7 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
                           onPress={() => handleApproveRegistration(item)}
                         >
                           <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>
-                            승인(DB등록)
+                            {t('regApproveBtn')}
                           </Text>
                         </TouchableOpacity>
                         <TouchableOpacity
@@ -1398,7 +1392,7 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
                           onPress={() => handleRejectRegistration(item)}
                         >
                           <Text style={{ color: '#D93025', fontSize: 12, fontWeight: 'bold' }}>
-                            반려
+                            {t('regRejectBtn')}
                           </Text>
                         </TouchableOpacity>
                       </View>
@@ -1411,10 +1405,10 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
             {/* 승인 완료 목록 */}
             <View style={styles.cardBox}>
               <Text style={styles.sectionTitle}>
-                ✅ 승인 완료 및 선수 DB 자동 등록됨 ({approvedList.length}명)
+                {t('regApprovedDbTitle', { count: approvedList.length })}
               </Text>
               {approvedList.length === 0 ? (
-                <Text style={{ color: '#888', fontSize: 13 }}>승인 완료된 참가자가 없습니다.</Text>
+                <Text style={{ color: '#888', fontSize: 13 }}>{t('regNoApproved')}</Text>
               ) : (
                 sortPlayers(approvedList).map((item, idx) => (
                   <View
@@ -1436,7 +1430,7 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
                       onPress={() => handleCancelRegistration(item)}
                       style={{ paddingHorizontal: 8, paddingVertical: 4 }}
                     >
-                      <Text style={{ fontSize: 12, color: '#D93025' }}>삭제</Text>
+                      <Text style={{ fontSize: 12, color: '#D93025' }}>{t('delete')}</Text>
                     </TouchableOpacity>
                   </View>
                 ))
@@ -1446,7 +1440,7 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
             {rejectedList.length > 0 && (
               <View style={styles.cardBox}>
                 <Text style={[styles.sectionTitle, { color: '#888' }]}>
-                  ❌ 반려된 신청 ({rejectedList.length}건)
+                  {t('regRejectedTitle', { count: rejectedList.length })}
                 </Text>
                 {rejectedList.map((item) => (
                   <View
@@ -1471,7 +1465,7 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
                       onPress={() => handleApproveRegistration(item)}
                     >
                       <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#1A73E8' }}>
-                        재승인
+                        {t('regReapproveBtn')}
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -1494,6 +1488,7 @@ export function TournamentBracketOverviewScreen({
   onSelectTab,
   onBackToList
 }) {
+  const { t } = useContext(TranslationContext);
   const authCtx = useContext(AuthContext) || {};
   const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
 
@@ -1526,18 +1521,18 @@ export function TournamentBracketOverviewScreen({
         {/* 상단 요약 헤더 */}
         <View style={styles.infoSectionCard}>
           <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#222', marginBottom: 4 }}>
-            📊 전체 대진표 및 조 편성 현황
+            {t('bracketOvTitle')}
           </Text>
           <Text style={{ fontSize: 13, color: '#666' }}>
-            예선 총 {leagueSessions.length}개 조 · 배정 인원 {totalAssignedPlayers}명
+            {t('bracketOvSummary', { groups: leagueSessions.length, players: totalAssignedPlayers })}
           </Text>
         </View>
 
         {/* 1. 예선 리그 조별 편성 표 */}
-        <Text style={styles.sectionTitle}>🔄 예선 조별 편성 명단</Text>
+        <Text style={styles.sectionTitle}>{t('bracketOvLeagueTitle')}</Text>
         {leagueSessions.length === 0 ? (
           <View style={styles.cardBox}>
-            <Text style={{ color: '#888', fontSize: 14 }}>아직 편성된 예선 조가 없습니다.</Text>
+            <Text style={{ color: '#888', fontSize: 14 }}>{t('bracketOvNoLeague')}</Text>
           </View>
         ) : (
           <View style={styles.groupTableContainer}>
@@ -1559,17 +1554,17 @@ export function TournamentBracketOverviewScreen({
                   {/* 왼쪽 조 이름 칸 (1조, 2조...) */}
                   <View style={styles.groupTableCellGroup}>
                     <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#1A73E8' }}>
-                      {group.name || `${idx + 1}조`}
+                      {group.name || t('bracketOvGroupFallback', { num: idx + 1 })}
                     </Text>
                     <Text style={{ fontSize: 11, color: '#666', marginTop: 2 }}>
-                      ({pList.length}명)
+                      {t('bracketOvCountUnit', { count: pList.length })}
                     </Text>
                   </View>
 
                   {/* 오른쪽 선수 명단 칸 (홍길동1, 김철수2...) */}
                   <View style={styles.groupTableCellPlayers}>
                     {pList.length === 0 ? (
-                      <Text style={{ fontSize: 13, color: '#999' }}>배정된 선수가 없습니다.</Text>
+                      <Text style={{ fontSize: 13, color: '#999' }}>{t('bracketOvNoPlayers')}</Text>
                     ) : (
                       <Text style={{ fontSize: 14, color: '#222', lineHeight: 22, fontWeight: '500' }}>
                         {pList.join(', ')}
@@ -1578,7 +1573,7 @@ export function TournamentBracketOverviewScreen({
 
                     {hasMatches && (
                       <Text style={{ fontSize: 11, color: '#2E7D32', marginTop: 4, fontWeight: 'bold' }}>
-                        경기 진행: {completedCnt} / {group.matches.length}경기 완료
+                        {t('bracketOvMatchProgress', { done: completedCnt, total: group.matches.length })}
                       </Text>
                     )}
                   </View>
@@ -1589,7 +1584,7 @@ export function TournamentBracketOverviewScreen({
         )}
 
         {/* 2. 본선 토너먼트 부서별 편성 요약 */}
-        <Text style={[styles.sectionTitle, { marginTop: 8 }]}>🏆 본선 토너먼트 편성 현황</Text>
+        <Text style={[styles.sectionTitle, { marginTop: 8 }]}>{t('bracketOvTourneyTitle')}</Text>
         <View style={styles.groupTableContainer}>
           {tourneySessions.map((ts, idx) => {
             const roundsArr = deserializeRoundsFromFirestore(ts.rounds, ts.roundsMap);
@@ -1615,7 +1610,7 @@ export function TournamentBracketOverviewScreen({
                   {active ? (
                     <>
                       <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#1A73E8', marginBottom: 4 }}>
-                        {ts.size}강 토너먼트 진행 중 (참가 {entries.length}명)
+                        {t('bracketOvTourneyActive', { size: ts.size, count: entries.length })}
                       </Text>
                       <Text style={{ fontSize: 13, color: '#444', lineHeight: 20 }}>
                         {entries.join(', ')}
@@ -1623,7 +1618,7 @@ export function TournamentBracketOverviewScreen({
                     </>
                   ) : (
                     <Text style={{ fontSize: 13, color: '#999' }}>
-                      아직 본선 대진표가 편성되지 않았습니다.
+                      {t('bracketOvTourneyWaiting')}
                     </Text>
                   )}
                 </View>
@@ -1637,7 +1632,7 @@ export function TournamentBracketOverviewScreen({
           style={[styles.genBtn, { marginTop: 6 }]}
           onPress={() => onSelectTab('play')}
         >
-          <Text style={styles.genBtnText}>🏓 대회보기 (실시간 점수 · 대진표 이동)</Text>
+          <Text style={styles.genBtnText}>{t('bracketOvGoPlayBtn')}</Text>
         </TouchableOpacity>
       </ScrollView>
     </View>

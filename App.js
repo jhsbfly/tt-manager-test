@@ -152,7 +152,7 @@ export default function App() {
       }
       if (user.email && user.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()) {
         setUserRole('superAdmin');
-        setUserProfileName('최고 관리자');
+        setUserProfileName('');
       }
       const uRef = doc(db, 'users', user.uid);
       unsubUserDoc = onSnapshot(
@@ -252,7 +252,7 @@ export default function App() {
         return true;
       } catch (e) {
         setSyncStatus('error');
-        showNotice(t('error'), '선수 DB 저장 중 오류가 발생했습니다: ' + (e?.message || ''));
+        showNotice(t('error'), t('playerDbSaveErr', { msg: e?.message || '' }));
         return false;
       }
     },
@@ -496,18 +496,18 @@ export default function App() {
       setSelectedTournamentId(newId);
       setActiveTourneyTab('overview');
       setPlaySubView('hub');
-      showNotice('대회 개설 완료', `[${name}] 대회가 개설되었습니다.`);
+      showNotice(t('tourneyCreatedTitle'), t('tourneyCreatedMsg', { name }));
     } catch (e) {
       setSyncStatus('error');
-      showNotice(t('error'), '대회 개설 중 오류가 발생했습니다: ' + (e?.message || ''));
+      showNotice(t('error'), t('tourneyCreateErr', { msg: e?.message || '' }));
     }
   };
 
   const handleDeleteTournament = (tourney) => {
     if (!isAdmin) return;
     confirmAction(
-      '대회 삭제',
-      `[${tourney.name}] 대회를 정말 삭제하시겠습니까?\n삭제된 대회 기록은 복구할 수 없습니다.`,
+      t('deleteTourneyTitle'),
+      t('deleteTourneyMsg', { name: tourney.name }),
       async () => {
         try {
           // 하위 brackets 서브컬렉션 먼저 정리하여 고아 문서 방지
@@ -527,7 +527,7 @@ export default function App() {
             setSelectedTournamentId(null);
           }
         } catch (e) {
-          showNotice(t('error'), '대회 삭제 중 오류가 발생했습니다.');
+          showNotice(t('error'), t('deleteTourneyErr'));
         }
       },
       t('delete'),
@@ -551,7 +551,7 @@ export default function App() {
       return true;
     } catch (e) {
       setSyncStatus('error');
-      showNotice(t('error'), '대회 현황 저장 중 오류가 발생했습니다: ' + (e?.message || ''));
+      showNotice(t('error'), t('tourneyInfoSaveErr', { msg: e?.message || '' }));
       return false;
     }
   };
@@ -592,7 +592,7 @@ export default function App() {
       }
     } catch (e) {
       setSyncStatus('error');
-      showNotice(t('error'), '참가 신청 내역 저장 중 오류가 발생했습니다: ' + (e?.message || ''));
+      showNotice(t('error'), t('regSaveErr', { msg: e?.message || '' }));
       return false;
     }
   };
@@ -710,7 +710,7 @@ export default function App() {
     const email = loginEmail.trim();
     const pw = loginPassword;
     if (!email || !pw) {
-      showNotice('입력 확인', '이메일과 비밀번호를 모두 입력해 주세요.');
+      showNotice(t('inputCheckTitle'), t('enterEmailAndPw'));
       return;
     }
     setLoginLoading(true);
@@ -720,7 +720,7 @@ export default function App() {
       setLoginEmail('');
       setLoginPassword('');
     } catch (e) {
-      showNotice('로그인 실패', '이메일 또는 비밀번호를 확인해 주세요.\n' + (e?.message || ''));
+      showNotice(t('loginFailTitle'), t('loginFailMsg', { msg: e?.message || '' }));
     } finally {
       setLoginLoading(false);
     }
@@ -739,7 +739,7 @@ export default function App() {
     const email = newStaffEmail.trim();
     const pw = newStaffPassword.trim();
     if (!email || pw.length < 6) {
-      showNotice('입력 확인', '이메일과 6자리 이상의 비밀번호를 입력해 주세요.');
+      showNotice(t('inputCheckTitle'), t('enterEmailAndPw6'));
       return;
     }
     setCreatingStaff(true);
@@ -756,11 +756,11 @@ export default function App() {
       setNewStaffPassword('');
       setNewStaffName('');
       showNotice(
-        '계정 발급 완료',
-        `${email} 계정이 [${newStaffRole === 'admin' ? '운영자' : '진행자'}] 권한으로 생성되었습니다.`
+        t('staffCreatedTitle'),
+        t('staffCreatedMsg', { email, role: newStaffRole === 'admin' ? t('roleAdminShort') : t('roleScorerShort') })
       );
     } catch (e) {
-      showNotice('계정 생성 오류', e?.message || '계정 생성에 실패했습니다.');
+      showNotice(t('staffCreateErrTitle'), e?.message || t('staffCreateErrMsg'));
     } finally {
       setCreatingStaff(false);
     }
@@ -771,7 +771,7 @@ export default function App() {
     try {
       await setDoc(doc(db, 'users', targetUid), { role: nextRole }, { merge: true });
     } catch (e) {
-      showNotice(t('error'), '권한 변경 중 오류가 발생했습니다.');
+      showNotice(t('error'), t('roleChangeErrMsg'));
     }
   };
 
@@ -887,7 +887,7 @@ export default function App() {
               onPress={() => setRoleModalVisible(true)}
             >
               <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#E65100' }}>
-                👑 권한/계정 관리
+                {t('roleManageBtn')}
               </Text>
             </TouchableOpacity>
           )}
@@ -901,7 +901,7 @@ export default function App() {
               onPress={handleLogout}
             >
               <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#D93025' }}>
-                로그아웃 ({userProfileName || currentUser.email})
+                {t('logoutBtn', { name: userProfileName || (isSuperAdmin ? t('superAdminName') : currentUser.email) })}
               </Text>
             </TouchableOpacity>
           ) : (
@@ -913,7 +913,7 @@ export default function App() {
               onPress={() => setLoginModalVisible(true)}
             >
               <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#fff' }}>
-                🔐 운영자 로그인
+                {t('adminLoginBtn')}
               </Text>
             </TouchableOpacity>
           )}
@@ -977,7 +977,7 @@ export default function App() {
                   style={[styles.genBtn, { flex: 1, minWidth: 160, paddingVertical: 14 }]}
                   onPress={() => setCreateTourneyModalVisible(true)}
                 >
-                  <Text style={[styles.genBtnText, { fontSize: 15 }]}>+ 새 대회 개설</Text>
+                  <Text style={[styles.genBtnText, { fontSize: 15 }]}>{t('createTourneyBtn')}</Text>
                 </TouchableOpacity>
 
                 <TouchableOpacity
@@ -1004,23 +1004,23 @@ export default function App() {
               }}
             >
               <Text style={{ fontSize: 16, fontWeight: 'bold', color: '#1A73E8' }}>
-                🏆 대회 목록 (최신순 · {tournaments.length}개)
+                {t('tourneyListHeader', { count: tournaments.length })}
               </Text>
-              <Text style={{ fontSize: 12, color: '#777' }}>대회를 선택하면 대회 현황으로 이동합니다</Text>
+              <Text style={{ fontSize: 12, color: '#777' }}>{t('tourneyListHint')}</Text>
             </View>
 
             {tournaments.length === 0 ? (
               <View style={[styles.cardBox, { alignItems: 'center', paddingVertical: 36 }]}>
                 <Text style={{ fontSize: 15, color: '#666', marginBottom: 6 }}>
-                  현재 개설된 대회가 없습니다.
+                  {t('noTournamentsYet')}
                 </Text>
                 {isAdmin ? (
                   <Text style={{ fontSize: 13, color: '#1A73E8' }}>
-                    상단 [+ 새 대회 개설] 버튼을 눌러 첫 대회를 등록해 보세요.
+                    {t('noTournamentsAdminHint')}
                   </Text>
                 ) : (
                   <Text style={{ fontSize: 12, color: '#888' }}>
-                    운영자가 대회를 개설하면 이곳에 표시됩니다.
+                    {t('noTournamentsGuestHint')}
                   </Text>
                 )}
               </View>
@@ -1092,7 +1092,7 @@ export default function App() {
                             }}
                           >
                             <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#1A73E8' }}>
-                              📅 {d.eventDate || '일정 미정'}
+                              📅 {d.eventDate || t('dateTbd')}
                             </Text>
                           </View>
 
@@ -1101,8 +1101,8 @@ export default function App() {
                           )}
 
                           <Text style={{ fontSize: 12, color: '#2E7D32', fontWeight: 'bold' }}>
-                            👥 확정 {approvedCnt}명
-                            {isAdmin && pendingCnt > 0 ? ` (대기 ${pendingCnt})` : ''}
+                            {t('confirmedCountText', { count: approvedCnt })}
+                            {isAdmin && pendingCnt > 0 ? t('pendingCountSuffix', { count: pendingCnt }) : ''}
                           </Text>
                         </View>
 
@@ -1138,7 +1138,7 @@ export default function App() {
                           onPress={() => handleDeleteTournament(item)}
                         >
                           <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#D93025' }}>
-                            삭제
+                            {t('delete')}
                           </Text>
                         </TouchableOpacity>
                       )}
@@ -1183,7 +1183,7 @@ export default function App() {
                   © 2026 TT-Manager. All rights reserved.
                 </Text>
                 <Text style={{ fontSize: 11, color: '#999', textAlign: 'center' }}>
-                  Designed by Cheongmasanseong TT Club
+                  Designed by Buyeo Goodtrae TT Club
                 </Text>
               </View>
             </View>
@@ -1346,10 +1346,10 @@ export default function App() {
           <View style={styles.dashboardLockSummaryPill}>
             <Text style={styles.dashboardLockSummaryText}>
               {isAdmin
-                ? '🛡️ 운영자 모드: 조 편성 · 대진표 생성 · 점수 입력 가능'
+                ? t('playModeAdminPill')
                 : isScorer
-                ? '✍️ 진행자 모드: 리그전 점수 및 토너먼트 승자 입력 전용'
-                : '👀 관전 모드: 실시간 경기 현황 및 대진표 열람'}
+                ? t('playModeScorerPill')
+                : t('playModeSpectatorPill')}
             </Text>
           </View>
 
@@ -1415,13 +1415,13 @@ export default function App() {
               <View style={styles.modalBg}>
                 <View style={styles.modalBox}>
                   <Text style={{ fontSize: 18, fontWeight: 'bold', marginBottom: 6 }}>
-                    🔐 운영자 · 진행자 로그인
+                    {t('loginModalTitle')}
                   </Text>
                   <Text style={{ fontSize: 12, color: '#666', marginBottom: 14 }}>
-                    일반 참가자 및 관전자는 로그인 없이 대회 열람과 참가 신청이 가능합니다.
+                    {t('loginModalDesc')}
                   </Text>
 
-                  <Text style={styles.fieldLabel}>이메일</Text>
+                  <Text style={styles.fieldLabel}>{t('emailLabel')}</Text>
                   <TextInput
                     style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
                     placeholder="example@email.com"
@@ -1431,10 +1431,10 @@ export default function App() {
                     onChangeText={setLoginEmail}
                   />
 
-                  <Text style={styles.fieldLabel}>비밀번호</Text>
+                  <Text style={styles.fieldLabel}>{t('passwordLabel')}</Text>
                   <TextInput
                     style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 16 }]}
-                    placeholder="비밀번호 입력"
+                    placeholder={t('passwordPlaceholder')}
                     secureTextEntry
                     returnKeyType="done"
                     value={loginPassword}
@@ -1460,7 +1460,7 @@ export default function App() {
                       disabled={loginLoading}
                     >
                       <Text style={[styles.genBtnText, { fontSize: 15 }]}>
-                        {loginLoading ? '로그인 중...' : '로그인'}
+                        {loginLoading ? t('loggingIn') : t('loginBtn')}
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -1478,23 +1478,23 @@ export default function App() {
               <View style={styles.modalBg}>
                 <View style={[styles.modalBox, { maxWidth: 520, maxHeight: '88%' }]}>
                   <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#E65100', marginBottom: 10 }}>
-                    👑 운영자 · 진행자 계정 발급 및 권한 관리
+                    {t('roleModalTitle')}
                   </Text>
 
                   <ScrollView showsVerticalScrollIndicator={false}>
                     {/* 새 계정 발급 폼 */}
                     <View style={[styles.infoSectionCard, { backgroundColor: '#FFFDF7' }]}>
-                      <Text style={styles.infoSectionHeader}>➕ 새 운영자 / 진행자 계정 발급</Text>
+                      <Text style={styles.infoSectionHeader}>{t('newStaffSectionTitle')}</Text>
 
-                      <Text style={styles.fieldLabel}>이름 / 직책 표시</Text>
+                      <Text style={styles.fieldLabel}>{t('staffNameLabel')}</Text>
                       <TextInput
                         style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
-                        placeholder="예: 김경기 운영위원"
+                        placeholder={t('staffNamePlaceholder')}
                         value={newStaffName}
                         onChangeText={setNewStaffName}
                       />
 
-                      <Text style={styles.fieldLabel}>로그인 이메일 *</Text>
+                      <Text style={styles.fieldLabel}>{t('staffEmailLabel')}</Text>
                       <TextInput
                         style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
                         placeholder="staff@example.com"
@@ -1504,16 +1504,16 @@ export default function App() {
                         onChangeText={setNewStaffEmail}
                       />
 
-                      <Text style={styles.fieldLabel}>초기 비밀번호 (6자 이상) *</Text>
+                      <Text style={styles.fieldLabel}>{t('staffPasswordLabel')}</Text>
                       <TextInput
                         style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-                        placeholder="6자리 이상 입력"
+                        placeholder={t('staffPasswordPlaceholder')}
                         secureTextEntry
                         value={newStaffPassword}
                         onChangeText={setNewStaffPassword}
                       />
 
-                      <Text style={styles.fieldLabel}>부여할 권한 등급</Text>
+                      <Text style={styles.fieldLabel}>{t('assignRoleLabel')}</Text>
                       <View style={styles.radioGroup}>
                         <TouchableOpacity
                           style={[
@@ -1528,7 +1528,7 @@ export default function App() {
                               newStaffRole === 'admin' && styles.radioTextActive
                             ]}
                           >
-                            🛡️ 운영자 (전체 운영)
+                            {t('roleAdminOption')}
                           </Text>
                         </TouchableOpacity>
                         <TouchableOpacity
@@ -1544,7 +1544,7 @@ export default function App() {
                               newStaffRole === 'scorer' && styles.radioTextActive
                             ]}
                           >
-                            ✍️ 진행자 (점수만 입력)
+                            {t('roleScorerOption')}
                           </Text>
                         </TouchableOpacity>
                       </View>
@@ -1555,7 +1555,7 @@ export default function App() {
                         disabled={creatingStaff}
                       >
                         <Text style={styles.genBtnText}>
-                          {creatingStaff ? '계정 생성 중...' : '새 계정 발급하기'}
+                          {creatingStaff ? t('creatingStaffBtn') : t('createStaffBtn')}
                         </Text>
                       </TouchableOpacity>
                     </View>
@@ -1563,11 +1563,11 @@ export default function App() {
                     {/* 등록된 계정 권한 변경 */}
                     <View style={styles.infoSectionCard}>
                       <Text style={styles.infoSectionHeader}>
-                        📋 등록된 계정 목록 ({allUsersList.length}명)
+                        {t('registeredStaffHeader', { count: allUsersList.length })}
                       </Text>
                       {allUsersList.length === 0 ? (
                         <Text style={{ fontSize: 13, color: '#888' }}>
-                          등록된 스태프 계정이 없습니다.
+                          {t('noRegisteredStaff')}
                         </Text>
                       ) : (
                         allUsersList.map((u) => {
@@ -1588,14 +1588,14 @@ export default function App() {
                               </Text>
                               {isRoot ? (
                                 <Text style={{ fontSize: 12, color: '#E65100', marginTop: 4 }}>
-                                  👑 최고 관리자 (고정)
+                                  {t('superAdminFixed')}
                                 </Text>
                               ) : (
                                 <View style={{ flexDirection: 'row', gap: 6, marginTop: 6 }}>
                                   {[
-                                    { r: 'admin', label: '운영자' },
-                                    { r: 'scorer', label: '진행자' },
-                                    { r: 'spectator', label: '권한해제' }
+                                    { r: 'admin', label: t('roleAdminShort') },
+                                    { r: 'scorer', label: t('roleScorerShort') },
+                                    { r: 'spectator', label: t('roleRevokeShort') }
                                   ].map((opt) => (
                                     <TouchableOpacity
                                       key={opt.r}
