@@ -9,6 +9,370 @@ import { getAuth } from 'firebase/auth';
 // ⭐️ 최고 관리자 이메일 설정
 export const SUPER_ADMIN_EMAIL = 'jhsbfly@naver.com';
 
+// Firestore 문서 ID 안전 변환 (부서명에 '/' 포함 시 경로 크래시 방지, 기존 한글/영문 부서명 100% 호환)
+export function toSafeDocId(raw) {
+  const str = String(raw || 'default').trim();
+  if (!str) return 'default';
+  return str.replace(/\//g, '__SLASH__').replace(/^\.+$/, '_');
+}
+
+// 웹/모바일 공용 클립보드 복사 헬퍼 (비보안 환경 및 구형 브라우저 3중 폴백)
+export async function copyTextToClipboard(text) {
+  const str = String(text ?? '');
+  if (Platform.OS === 'web') {
+    if (typeof navigator !== 'undefined' && navigator.clipboard && window.isSecureContext) {
+      try {
+        await navigator.clipboard.writeText(str);
+        return true;
+      } catch (e) {}
+    }
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = str;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.top = '-9999px';
+      textarea.style.left = '-9999px';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      if (ok) return true;
+    } catch (e) {}
+    throw new Error('클립보드 복사가 브라우저에서 차단되었습니다.');
+  } else {
+    const Clipboard = require('expo-clipboard');
+    await Clipboard.setStringAsync(str);
+    return true;
+  }
+}
+
+// 웹/모바일 공용 텍스트 공유 헬퍼 (데스크톱 브라우저 Share 미지원 시 자동 클립보드 복사)
+export async function shareTextSafe(message, title = '') {
+  const str = String(message ?? '');
+  if (Platform.OS === 'web') {
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({ title: title || undefined, text: str });
+        return { method: 'share' };
+      } catch (e) {
+        if (e?.name === 'AbortError') return { method: 'cancelled' };
+      }
+    }
+    await copyTextToClipboard(str);
+    return { method: 'clipboard' };
+  } else {
+    const { Share } = require('react-native');
+    await Share.share({ message: str, title: title || undefined });
+    return { method: 'share' };
+  }
+}
+
+// 웹 환경 이미지 자동 리사이즈·압축 헬퍼 (고해상도·긴 세로 포스터도 안전 용량까지 자동 축소)
+export async function compressImageOnWeb(
+  sourceUri,
+  maxWidth = 1200,
+  quality = 0.78,
+  maxDataUrlLength = 480000
+) {
+  if (Platform.OS !== 'web' || !sourceUri) return sourceUri;
+  return new Promise((resolve, reject) => {
+    const img = new window.Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      try {
+        let w = img.naturalWidth || img.width;
+        let h = img.naturalHeight || img.height;
+        const maxHeight = 2400;
+
+        if (w > maxWidth) {
+          h = Math.round((h * maxWidth) / w);
+          w = maxWidth;
+        }
+        if (h > maxHeight) {
+          w = Math.round((w * maxHeight) / h);
+          h = maxHeight;
+        }
+
+        const renderToJpeg = (width, height, q) => {
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(width));
+          canvas.height = Math.max(1, Math.round(height));
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#ffffff';
+          ctx.fillRect(0, 0, canvas.width, canvas.height);
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          return canvas.toDataURL('image/jpeg', q);
+        };
+
+        let q = quality;
+        let dataUrl = renderToJpeg(w, h, q);
+
+        // 1단계: 화질을 점진적으로 낮춰 용량 축소
+        while (dataUrl.length > maxDataUrlLength && q > 0.42) {
+          q = Math.max(0.4, q - 0.1);
+          dataUrl = renderToJpeg(w, h, q);
+        }
+
+        // 2단계: 여전히 크면(고해상도·긴 세로 요강) 해상도를 단계적으로 축소
+        let scalePasses = 0;
+        while (dataUrl.length > maxDataUrlLength && scalePasses < 6 && Math.max(w, h) > 400) {
+          w = Math.max(300, Math.round(w * 0.8));
+          h = Math.max(300, Math.round(h * 0.8));
+          dataUrl = renderToJpeg(w, h, q);
+          scalePasses++;
+        }
+
+        resolve(dataUrl);
+      } catch (err) {
+        reject(err);
+      }
+    };
+    img.onerror = () => reject(new Error('이미지 디코딩에 실패했습니다.'));
+    img.src = sourceUri;
+  });
+}
+
+// 웹 html2canvas-pro 로더 (번들 내장 모듈 최우선 사용, 미설치 환경 시 다중 CDN 폴백)
+let _cachedHtml2Canvas = null;
+async function resolveHtml2Canvas() {
+  if (_cachedHtml2Canvas) return _cachedHtml2Canvas;
+  if (typeof window !== 'undefined' && typeof window.html2canvas === 'function') {
+    _cachedHtml2Canvas = window.html2canvas;
+    return _cachedHtml2Canvas;
+  }
+  try {
+    const mod = await import('html2canvas-pro');
+    const fn = mod?.default || mod;
+    if (typeof fn === 'function') {
+      _cachedHtml2Canvas = fn;
+      return _cachedHtml2Canvas;
+    }
+  } catch (e) {
+    console.warn('Local html2canvas-pro import failed, trying CDN fallback:', e);
+  }
+
+  const cdnUrls = [
+    'https://cdn.jsdelivr.net/npm/html2canvas-pro/dist/html2canvas-pro.min.js',
+    'https://cdn.jsdelivr.net/npm/html2canvas-pro/dist/html2canvas-pro.js',
+    'https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js'
+  ];
+
+  for (const url of cdnUrls) {
+    try {
+      const fn = await new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = url;
+        script.async = true;
+        script.onload = () => {
+          if (typeof window.html2canvas === 'function') resolve(window.html2canvas);
+          else reject(new Error('html2canvas global missing'));
+        };
+        script.onerror = () => reject(new Error('CDN load error: ' + url));
+        document.head.appendChild(script);
+      });
+      _cachedHtml2Canvas = fn;
+      return _cachedHtml2Canvas;
+    } catch (err) {
+      console.warn(err.message);
+    }
+  }
+  throw new Error('이미지 캡처 엔진(html2canvas-pro)을 불러오지 못했습니다.');
+}
+
+// 웹(HTML5 Canvas) 및 모바일(react-native-view-shot) 공용 화면 캡처 헬퍼
+// - 숨겨진 기록지(top:-10000, opacity:0) 및 ScrollView/overflow:hidden 클리핑 완전 해결
+// - 대형 64~256강 대진표 캔버스 한도 자동 스케일링 및 Blob URL 반환
+export async function captureViewToImage(targetRefOrEl, options = {}) {
+  if (Platform.OS !== 'web') {
+    const { captureRef } = require('react-native-view-shot');
+    return await captureRef(targetRefOrEl, options);
+  }
+
+  const rawEl = targetRefOrEl?.current || targetRefOrEl;
+  const domEl =
+    rawEl && rawEl.nodeType === 1
+      ? rawEl
+      : rawEl?._nativeTag && rawEl._nativeTag.nodeType === 1
+      ? rawEl._nativeTag
+      : null;
+
+  if (!domEl) {
+    throw new Error('캡처할 화면 요소를 찾을 수 없습니다.');
+  }
+
+  // 모달 닫힘·레이아웃 반영을 위해 1프레임 대기
+  await new Promise((resolve) =>
+    typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame(() => setTimeout(resolve, 30))
+      : setTimeout(resolve, 40)
+  );
+
+  const html2canvas = await resolveHtml2Canvas();
+  const captureId = `tt-cap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  domEl.setAttribute('data-tt-capture-id', captureId);
+
+  try {
+    const fullWidth = Math.max(domEl.scrollWidth, domEl.offsetWidth, 1);
+    const fullHeight = Math.max(domEl.scrollHeight, domEl.offsetHeight, 1);
+
+    // 브라우저 최대 캔버스 크기/면적 초과로 인한 빈 이미지 방지
+    const baseScale = options.quality && options.quality < 0.7 ? 1.25 : 2;
+    const maxDim = 4096;
+    const maxArea = 14000000;
+    let safeScale = Math.min(
+      baseScale,
+      maxDim / fullWidth,
+      maxDim / fullHeight,
+      Math.sqrt(maxArea / (fullWidth * fullHeight))
+    );
+    safeScale = Math.max(0.5, Math.min(2, safeScale));
+
+    const canvas = await html2canvas(domEl, {
+      backgroundColor: '#ffffff',
+      scale: safeScale,
+      useCORS: true,
+      allowTaint: false,
+      logging: false,
+      scrollX: 0,
+      scrollY: 0,
+      width: fullWidth,
+      height: fullHeight,
+      windowWidth: Math.max(document.documentElement.clientWidth, fullWidth + 60),
+      windowHeight: Math.max(document.documentElement.clientHeight, fullHeight + 60),
+      onclone: (clonedDoc) => {
+        const clonedTarget = clonedDoc.querySelector(`[data-tt-capture-id="${captureId}"]`);
+        if (!clonedTarget) return;
+
+        // 숨김 wrapper(top:-10000, opacity:0) 및 상위 ScrollView/overflow:hidden 클리핑 완전 제거
+        const stage = clonedDoc.createElement('div');
+        stage.style.position = 'fixed';
+        stage.style.top = '0px';
+        stage.style.left = '0px';
+        stage.style.margin = '0px';
+        stage.style.padding = '0px';
+        stage.style.backgroundColor = '#ffffff';
+        stage.style.overflow = 'visible';
+        stage.style.zIndex = '2147483647';
+        stage.style.width = `${fullWidth}px`;
+        stage.style.height = `${fullHeight}px`;
+
+        clonedTarget.style.position = 'relative';
+        clonedTarget.style.top = '0px';
+        clonedTarget.style.left = '0px';
+        clonedTarget.style.opacity = '1';
+        clonedTarget.style.visibility = 'visible';
+        clonedTarget.style.transform = 'none';
+        clonedTarget.style.overflow = 'visible';
+        clonedTarget.style.width = `${fullWidth}px`;
+        clonedTarget.style.minHeight = `${fullHeight}px`;
+
+        clonedDoc.body.innerHTML = '';
+        clonedDoc.body.style.margin = '0px';
+        clonedDoc.body.style.padding = '0px';
+        clonedDoc.body.style.overflow = 'visible';
+        clonedDoc.body.style.backgroundColor = '#ffffff';
+        stage.appendChild(clonedTarget);
+        clonedDoc.body.appendChild(stage);
+      }
+    });
+
+    if (options.returnDataUrl) {
+      return canvas.toDataURL('image/png');
+    }
+
+    // 대용량 이미지도 크롬 URL 길이 제한 없이 저장되도록 Blob URL 생성
+    const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    if (blob) {
+      return URL.createObjectURL(blob);
+    }
+    return canvas.toDataURL('image/png');
+  } finally {
+    domEl.removeAttribute('data-tt-capture-id');
+  }
+}
+
+// 웹 브라우저 PNG 파일 안전 다운로드 (Blob URL 자동 해제 포함)
+export function downloadImageOnWeb(uri, filename) {
+  if (Platform.OS !== 'web' || !uri) return;
+  const link = document.createElement('a');
+  link.href = uri;
+  link.download = filename || `tt_manager_${Date.now()}.png`;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  if (String(uri).startsWith('blob:')) {
+    setTimeout(() => {
+      try {
+        URL.revokeObjectURL(uri);
+      } catch (e) {}
+    }, 15000);
+  }
+}
+
+// 웹 전용 잘림 없는 전체 인쇄 헬퍼 (팝업 차단 우회용 숨김 iframe 방식)
+export async function printViewOnWeb(targetRefOrEl, title = '인쇄', options = {}) {
+  if (Platform.OS !== 'web') {
+    showNotice('알림', 'PC 웹 환경에서 인쇄할 수 있습니다.');
+    return;
+  }
+  const imgUri = await captureViewToImage(targetRefOrEl, {
+    ...options,
+    returnDataUrl: true
+  });
+
+  const iframe = document.createElement('iframe');
+  iframe.style.position = 'fixed';
+  iframe.style.right = '0';
+  iframe.style.bottom = '0';
+  iframe.style.width = '0';
+  iframe.style.height = '0';
+  iframe.style.border = '0';
+  document.body.appendChild(iframe);
+
+  const doc = iframe.contentWindow.document;
+  const safeTitle = String(title || '인쇄').replace(/[<>]/g, '');
+  doc.open();
+  doc.write(`<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>${safeTitle}</title>
+<style>
+  @page { size: auto; margin: 10mm; }
+  html, body { margin: 0; padding: 0; background: #fff; text-align: center; }
+  img { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+</style>
+</head>
+<body>
+  <img id="print-img" src="${imgUri}" alt="${safeTitle}" />
+</body>
+</html>`);
+  doc.close();
+
+  await new Promise((resolve) => {
+    const imgEl = doc.getElementById('print-img');
+    if (!imgEl || imgEl.complete) {
+      setTimeout(resolve, 120);
+    } else {
+      imgEl.onload = () => setTimeout(resolve, 120);
+      imgEl.onerror = () => resolve();
+    }
+  });
+
+  try {
+    iframe.contentWindow.focus();
+    iframe.contentWindow.print();
+  } finally {
+    setTimeout(() => {
+      try {
+        if (iframe.parentNode) document.body.removeChild(iframe);
+      } catch (e) {}
+    }, 3000);
+  }
+}
+
 // 웹(window.alert) 및 모바일(Alert.alert) 공용 알림 헬퍼
 export function showNotice(title, message) {
   const fullText = message ? `${title}\n\n${message}` : String(title || '');
@@ -267,7 +631,13 @@ export function calculateStandingsData(players, matches, rankingSystem, matchMap
     s.diff = s.scoreSum - s.scoreAgainst;
   });
 
-  const sorted = Object.values(stats).sort((a, b) => {
+  const getMainKey = (s) => {
+    const tb = tieBreakers[s.name] > 0 ? tieBreakers[s.name] : 9999;
+    return `${s.win}|${s.lose}|${s.scoreSum}|${s.diff}|${tb}`;
+  };
+
+  // 1차 정렬: 기본 성적(승수/득점/득실차) 및 수동 우선순위
+  const baseSorted = Object.values(stats).sort((a, b) => {
     if (rankingSystem === 'wins') {
       if (b.win !== a.win) return b.win - a.win;
       if (b.scoreSum !== a.scoreSum) return b.scoreSum - a.scoreSum;
@@ -281,49 +651,81 @@ export function calculateStandingsData(players, matches, rankingSystem, matchMap
     const tbB = tieBreakers[b.name] > 0 ? tieBreakers[b.name] : 9999;
     if (tbA !== tbB) return tbA - tbB;
 
-    const h2h = matchMap?.[getMatchKey(a.name, b.name)];
-    if (h2h && (h2h.completed || h2h.s1 !== '' || h2h.s2 !== '')) {
-      const hs1 = parseInt(h2h.s1 || '0', 10);
-      const hs2 = parseInt(h2h.s2 || '0', 10);
-      if (hs1 !== hs2) {
-        const winner = hs1 > hs2 ? h2h.p1 : h2h.p2;
-        if (winner === a.name) return -1;
-        if (winner === b.name) return 1;
-      }
-    }
-
     return a.name.localeCompare(b.name, 'ko');
   });
 
-  return sorted.map((item, idx) => {
-    let rank = idx + 1;
-    if (idx > 0) {
-      const prev = sorted[idx - 1];
-      const sameMain =
-        prev.win === item.win &&
-        prev.lose === item.lose &&
-        prev.scoreSum === item.scoreSum &&
-        prev.diff === item.diff;
-      const tbPrev = tieBreakers[prev.name] > 0 ? tieBreakers[prev.name] : 9999;
-      const tbCurr = tieBreakers[item.name] > 0 ? tieBreakers[item.name] : 9999;
-      let hasH2HWinner = false;
-      const h2h = matchMap?.[getMatchKey(prev.name, item.name)];
+  // 2차: 동률 그룹별 승자승(2인) 또는 그룹 내 미니리그(3인 이상) 공정 처리
+  const finalOrdered = [];
+  let idx = 0;
+  while (idx < baseSorted.length) {
+    const key = getMainKey(baseSorted[idx]);
+    const group = [];
+    while (idx < baseSorted.length && getMainKey(baseSorted[idx]) === key) {
+      group.push(baseSorted[idx]);
+      idx++;
+    }
+
+    const baseRank = finalOrdered.length + 1;
+
+    if (group.length === 1) {
+      finalOrdered.push({ ...group[0], rank: baseRank, internalRank: finalOrdered.length + 1 });
+    } else if (group.length === 2) {
+      const [a, b] = group;
+      const h2h = matchMap?.[getMatchKey(a.name, b.name)];
+      let resolved = false;
       if (h2h && (h2h.completed || h2h.s1 !== '' || h2h.s2 !== '')) {
         const hs1 = parseInt(h2h.s1 || '0', 10);
         const hs2 = parseInt(h2h.s2 || '0', 10);
-        if (hs1 !== hs2) hasH2HWinner = true;
+        if (hs1 !== hs2) {
+          const winnerName = hs1 > hs2 ? h2h.p1 : h2h.p2;
+          const orderedPair = winnerName === a.name ? [a, b] : [b, a];
+          finalOrdered.push({ ...orderedPair[0], rank: baseRank, internalRank: finalOrdered.length + 1 });
+          finalOrdered.push({ ...orderedPair[1], rank: baseRank + 1, internalRank: finalOrdered.length + 1 });
+          resolved = true;
+        }
       }
-      if (sameMain && tbPrev === tbCurr && !hasH2HWinner) {
-        rank = prev._assignedRank;
+      if (!resolved) {
+        group.forEach((item) => {
+          finalOrdered.push({ ...item, rank: baseRank, internalRank: finalOrdered.length + 1 });
+        });
       }
+    } else {
+      // 3인 이상 동률: 동률 선수들 간의 상대전적(미니리그 승수 -> 득실차) 계산
+      const groupNames = new Set(group.map((g) => g.name));
+      const mini = {};
+      group.forEach((g) => {
+        mini[g.name] = { win: 0, diff: 0 };
+      });
+      (matches || []).forEach((m) => {
+        if (!m.completed && m.s1 === '' && m.s2 === '') return;
+        if (!groupNames.has(m.p1) || !groupNames.has(m.p2)) return;
+        const s1 = parseInt(m.s1 || '0', 10);
+        const s2 = parseInt(m.s2 || '0', 10);
+        mini[m.p1].diff += s1 - s2;
+        mini[m.p2].diff += s2 - s1;
+        if (s1 > s2) mini[m.p1].win += 1;
+        else if (s2 > s1) mini[m.p2].win += 1;
+      });
+
+      group.sort((a, b) => {
+        if (mini[b.name].win !== mini[a.name].win) return mini[b.name].win - mini[a.name].win;
+        if (mini[b.name].diff !== mini[a.name].diff) return mini[b.name].diff - mini[a.name].diff;
+        return a.name.localeCompare(b.name, 'ko');
+      });
+
+      let prevMiniKey = null;
+      let prevAssignedRank = baseRank;
+      group.forEach((item, gIdx) => {
+        const mKey = `${mini[item.name].win}|${mini[item.name].diff}`;
+        const assignedRank = gIdx > 0 && mKey === prevMiniKey ? prevAssignedRank : baseRank + gIdx;
+        prevMiniKey = mKey;
+        prevAssignedRank = assignedRank;
+        finalOrdered.push({ ...item, rank: assignedRank, internalRank: finalOrdered.length + 1 });
+      });
     }
-    item._assignedRank = rank;
-    return {
-      ...item,
-      rank,
-      internalRank: idx + 1
-    };
-  });
+  }
+
+  return finalOrdered;
 }
 
 export function getStandardBracketOrder(size) {
@@ -347,10 +749,11 @@ export function createDefaultLeagueSessions() {
 }
 
 export function createDefaultTourneySessions(t) {
+  const tr = typeof t === 'function' ? t : (k) => translations.ko[k] || k;
   return [
     {
       id: 't1',
-      name: t('integrated'),
+      name: tr('integrated'),
       isActive: false,
       isLocked: false,
       importMode: false,
@@ -366,7 +769,7 @@ export function createDefaultTourneySessions(t) {
     },
     {
       id: 't2',
-      name: t('upperBracket'),
+      name: tr('upperBracket'),
       isActive: false,
       isLocked: false,
       importMode: false,
@@ -382,7 +785,7 @@ export function createDefaultTourneySessions(t) {
     },
     {
       id: 't3',
-      name: t('lowerBracket'),
+      name: tr('lowerBracket'),
       isActive: false,
       isLocked: false,
       importMode: false,
