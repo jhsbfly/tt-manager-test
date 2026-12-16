@@ -1,11 +1,13 @@
 {
   "expo": {
-    "name": "tt-manager",
+    "name": "탁구 대회 실시간 운영 관리",
     "slug": "tt-manager",
     "version": "1.0.0",
-    "platforms": ["ios", "android", "web"],
+    "orientation": "default",
+    "userInterfaceStyle": "light",
     "web": {
-      "bundler": "metro"
+      "bundler": "metro",
+      "output": "single"
     }
   }
 }

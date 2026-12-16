@@ -1,18 +1,20 @@
+// firebaseConfig.js — Firebase 초기화 (Vercel 환경변수 우선 적용, 직접 입력 폴백 지원)
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import { getAuth } from 'firebase/auth';
 import { getFirestore } from 'firebase/firestore';
 
-// Firebase Console > 프로젝트 설정 > 일반 > 내 앱(SDK 설정 및 구성)의 값으로 교체하세요.
 const firebaseConfig = {
-  apiKey: "AIzaSyBYNTUz87tHn6lKMfSy3Rvv2bhhO7LYmC8",
-  authDomain: "tt-manager-buyeo.firebaseapp.com",
-  projectId: "tt-manager-buyeo",
-  storageBucket: "tt-manager-buyeo.firebasestorage.app",
-  messagingSenderId: "794060776713",
-  appId: "1:794060776713:web:73ec658eb6b0ba37f75fd8"
+  apiKey: process.env.EXPO_PUBLIC_FIREBASE_API_KEY || 'YOUR_API_KEY',
+  authDomain: process.env.EXPO_PUBLIC_FIREBASE_AUTH_DOMAIN || 'YOUR_PROJECT_ID.firebaseapp.com',
+  projectId: process.env.EXPO_PUBLIC_FIREBASE_PROJECT_ID || 'YOUR_PROJECT_ID',
+  storageBucket: process.env.EXPO_PUBLIC_FIREBASE_STORAGE_BUCKET || 'YOUR_PROJECT_ID.firebasestorage.app',
+  messagingSenderId: process.env.EXPO_PUBLIC_FIREBASE_MESSAGING_SENDER_ID || 'YOUR_MESSAGING_SENDER_ID',
+  appId: process.env.EXPO_PUBLIC_FIREBASE_APP_ID || 'YOUR_APP_ID'
 };
 
-const app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApp();
+const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db = getFirestore(app);
 
-export const auth = getAuth(app);
-export const db = getFirestore(app);
+export { app, auth, db };
+export default app;
