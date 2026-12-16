@@ -36,6 +36,10 @@ import {
   sanitizeDetailRating,
   extractNumber,
   sortPlayers,
+  getEffectiveSkillRating,
+  calculateGroupSplitPlan,
+  computeGroupPreviewStats,
+  autoGenerateLeagueGroups,
   shuffleArray,
   getMatchKey,
   serializeRoundsForFirestore,
@@ -849,6 +853,20 @@ export function PlayerManagerScreen(props) {
                   <Text style={[styles.fieldLabel, { color: '#E65100' }]}>
                     🔒 {t('playerDetailRatingLabel')}
                   </Text>
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      color: '#8D4E00',
+                      lineHeight: 16,
+                      marginBottom: 8,
+                      backgroundColor: '#FFF3E0',
+                      paddingVertical: 6,
+                      paddingHorizontal: 8,
+                      borderRadius: 6
+                    }}
+                  >
+                    {t('playerDetailRatingGuide')}
+                  </Text>
                   <TextInput
                     style={[
                       styles.input,
@@ -867,6 +885,22 @@ export function PlayerManagerScreen(props) {
                     onChangeText={(txt) => setInputDetailRating(sanitizeDetailRating(txt))}
                   />
                   {/* 원터치 소수점(.0 ~ .9) 선택 버튼 */}
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      marginBottom: 6,
+                      paddingHorizontal: 2
+                    }}
+                  >
+                    <Text style={{ fontSize: 10, fontWeight: 'bold', color: '#D84315' }}>
+                      ◀ 높음 (.0 최상위)
+                    </Text>
+                    <Text style={{ fontSize: 10, color: '#8D6E63' }}>.5 보통</Text>
+                    <Text style={{ fontSize: 10, fontWeight: 'bold', color: '#795548' }}>
+                      낮음 (.9 하위) ▶
+                    </Text>
+                  </View>
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
                     {['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'].map((dec) => {
                       const base =
@@ -2526,11 +2560,1199 @@ const LeagueMatchCard = React.memo(({ matchInfo, idx, updateScore, isColorMode, 
   );
 });
 
+// ==========================================
+// 🪄 클럽 분산 & 부수 균등 '자동 조 편성 마법사' 모달 (운영자 전용)
+// ==========================================
+function AutoGroupWizardModal({
+  visible,
+  onClose,
+  globalPlayers,
+  activeTournament,
+  sessions,
+  onApplyGroups
+}) {
+  const { t } = useContext(TranslationContext);
+  const [step, setStep] = useState(1); // 1: 선수 선택, 2: 편성 방식·옵션, 3: 미리보기·미세조정
+
+  // 1단계 상태
+  const [selectedNames, setSelectedNames] = useState([]);
+  const [clubFilter, setClubFilter] = useState('ALL');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // 2단계 상태
+  const [splitMode, setSplitMode] = useState('byGroupSize'); // 'byGroupCount' | 'byGroupSize'
+  const [groupCountInput, setGroupCountInput] = useState('4');
+  const [groupSizeInput, setGroupSizeInput] = useState('4');
+  const [remainderMode, setRemainderMode] = useState('expand'); // 'expand' | 'newGroup'
+  const [balanceSkill, setBalanceSkill] = useState(true);
+  const [useDetailRating, setUseDetailRating] = useState(true);
+  const [avoidSameClub, setAvoidSameClub] = useState(true);
+  const [namingStyle, setNamingStyle] = useState('number'); // 'number' | 'alpha'
+  const [applyMode, setApplyMode] = useState('replaceUnlocked'); // 'replaceUnlocked' | 'append'
+
+  // 3단계 상태
+  const [previewGroups, setPreviewGroups] = useState([]);
+  const [swapOrigin, setSwapOrigin] = useState(null); // { groupIdx, playerName } | null
+
+  // 기존 리그 조 상태 분석 (진행 중/잠금된 조 선수는 중복 방지를 위해 보호)
+  const lockedSessions = useMemo(
+    () => (sessions || []).filter((s) => Array.isArray(s.matches) && s.matches.length > 0),
+    [sessions]
+  );
+  const lockedPlayerNorms = useMemo(() => {
+    const set = new Set();
+    lockedSessions.forEach((s) => (s.players || []).forEach((p) => set.add(normalizeName(p))));
+    return set;
+  }, [lockedSessions]);
+
+  const unlockedAssignedNorms = useMemo(() => {
+    const set = new Set();
+    (sessions || []).forEach((s) => {
+      if (!Array.isArray(s.matches) || s.matches.length === 0) {
+        (s.players || []).forEach((p) => set.add(normalizeName(p)));
+      }
+    });
+    return set;
+  }, [sessions]);
+
+  // 공용 선수 DB + 현재 대회 승인자 통합 목록 (공용 DB 레코드 우선으로 세부 부수 유지)
+  const allCandidatePlayers = useMemo(() => {
+    const map = new Map();
+    (globalPlayers || []).forEach((raw) => {
+      const rec = normalizePlayerRecord(raw);
+      if (rec.name) map.set(normalizeName(rec.name), rec);
+    });
+    const regs = Array.isArray(activeTournament?.registrations) ? activeTournament.registrations : [];
+    regs
+      .filter((r) => r && r.status === 'approved' && r.name)
+      .forEach((r) => {
+        const key = normalizeName(r.name);
+        if (!map.has(key)) {
+          map.set(
+            key,
+            normalizePlayerRecord({
+              name: r.name,
+              club: r.club || DEFAULT_CLUB_KEY,
+              teamName: r.teamName || '',
+              detailRating: '',
+              note: r.note || ''
+            })
+          );
+        }
+      });
+    return sortPlayers(Array.from(map.values()));
+  }, [globalPlayers, activeTournament?.registrations]);
+
+  const playerLookupMap = useMemo(() => {
+    const map = {};
+    allCandidatePlayers.forEach((p) => {
+      map[normalizeName(p.name)] = p;
+    });
+    return map;
+  }, [allCandidatePlayers]);
+
+  // 현재 대회 승인자 목록 (잠금 조 선수 제외)
+  const approvedSelectableNames = useMemo(() => {
+    const regs = Array.isArray(activeTournament?.registrations) ? activeTournament.registrations : [];
+    const seen = new Set();
+    const list = [];
+    regs
+      .filter((r) => r && r.status === 'approved' && r.name)
+      .forEach((r) => {
+        const norm = normalizeName(r.name);
+        if (!norm || seen.has(norm) || lockedPlayerNorms.has(norm)) return;
+        seen.add(norm);
+        const rec = playerLookupMap[norm];
+        list.push(rec ? rec.name : r.name.trim());
+      });
+    return sortPlayers(list);
+  }, [activeTournament?.registrations, lockedPlayerNorms, playerLookupMap]);
+
+  // 전체 미배정 선수 (잠금 조 + 미진행 조 모두 제외)
+  const unassignedSelectableNames = useMemo(() => {
+    return allCandidatePlayers
+      .filter((p) => {
+        const norm = normalizeName(p.name);
+        return !lockedPlayerNorms.has(norm) && !unlockedAssignedNorms.has(norm);
+      })
+      .map((p) => p.name);
+  }, [allCandidatePlayers, lockedPlayerNorms, unlockedAssignedNorms]);
+
+  // 잠금 조만 제외한 전체 선택 가능 선수
+  const allSelectableNames = useMemo(() => {
+    return allCandidatePlayers
+      .filter((p) => !lockedPlayerNorms.has(normalizeName(p.name)))
+      .map((p) => p.name);
+  }, [allCandidatePlayers, lockedPlayerNorms]);
+
+  const availableClubs = useMemo(() => {
+    const others = [...new Set(allCandidatePlayers.map((p) => p.club || DEFAULT_CLUB_KEY))]
+      .filter((c) => c !== DEFAULT_CLUB_KEY)
+      .sort((a, b) => a.localeCompare(b, 'ko'));
+    return [DEFAULT_CLUB_KEY, ...others];
+  }, [allCandidatePlayers]);
+
+  // 모달이 열릴 때 초기 상태 구성
+  useEffect(() => {
+    if (!visible) return;
+    setStep(1);
+    setClubFilter('ALL');
+    setSearchQuery('');
+    setSwapOrigin(null);
+    setPreviewGroups([]);
+
+    // 기본 선택 우선순위: 대회 승인자(3명 이상) > 미배정 선수(3명 이상) > 잠금 제외 전체 DB
+    let initial = [];
+    if (approvedSelectableNames.length >= 3) {
+      initial = approvedSelectableNames;
+    } else if (unassignedSelectableNames.length >= 3) {
+      initial = unassignedSelectableNames;
+    } else {
+      initial = allSelectableNames;
+    }
+    setSelectedNames(initial);
+
+    // 기본 조 개수 제안값 (4명 기준)
+    const suggestedCount = Math.max(1, Math.round(initial.length / 4) || 1);
+    setGroupCountInput(String(suggestedCount));
+    setGroupSizeInput('4');
+    setApplyMode(
+      (sessions || []).some((s) => (s.players || []).length === 0 && (s.matches || []).length === 0)
+        ? 'replaceUnlocked'
+        : 'append'
+    );
+  }, [visible]);
+
+  const selectedSet = useMemo(() => new Set(selectedNames), [selectedNames]);
+
+  const filteredCandidates = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return allCandidatePlayers.filter((p) => {
+      if (clubFilter !== 'ALL' && p.club !== clubFilter) return false;
+      if (!q) return true;
+      const clubLabel = getDisplayClubName(p.club, t).toLowerCase();
+      return (
+        p.name.toLowerCase().includes(q) ||
+        clubLabel.includes(q) ||
+        (p.detailRating && p.detailRating.toLowerCase().includes(q))
+      );
+    });
+  }, [allCandidatePlayers, clubFilter, searchQuery, t]);
+
+  const togglePlayer = (name) => {
+    if (lockedPlayerNorms.has(normalizeName(name))) return;
+    setSelectedNames((prev) =>
+      prev.includes(name) ? prev.filter((n) => n !== name) : sortPlayers([...prev, name])
+    );
+  };
+
+  const toggleFilteredClubSelect = () => {
+    const selectableInView = filteredCandidates
+      .filter((p) => !lockedPlayerNorms.has(normalizeName(p.name)))
+      .map((p) => p.name);
+    if (selectableInView.length === 0) return;
+    const allChecked = selectableInView.every((n) => selectedSet.has(n));
+    if (allChecked) {
+      const removeSet = new Set(selectableInView);
+      setSelectedNames((prev) => prev.filter((n) => !removeSet.has(n)));
+    } else {
+      setSelectedNames((prev) => sortPlayers(Array.from(new Set([...prev, ...selectableInView]))));
+    }
+  };
+
+  // 2단계: 실시간 분할 계획 계산
+  const splitPlan = useMemo(() => {
+    const rawVal = splitMode === 'byGroupCount' ? groupCountInput : groupSizeInput;
+    return calculateGroupSplitPlan(selectedNames.length, splitMode, rawVal, remainderMode);
+  }, [selectedNames.length, splitMode, groupCountInput, groupSizeInput, remainderMode]);
+
+  const hasSizeRemainder = useMemo(() => {
+    if (splitMode !== 'byGroupSize') return false;
+    const sz = parseInt(groupSizeInput, 10);
+    return sz >= 3 && selectedNames.length > sz && selectedNames.length % sz !== 0;
+  }, [splitMode, groupSizeInput, selectedNames.length]);
+
+  // 3단계 실행(생성 / 다시 추첨)
+  const runAutoGeneration = () => {
+    if (!splitPlan.valid) {
+      showNotice('편성 설정 확인', splitPlan.error);
+      return;
+    }
+    const selectedRecords = selectedNames.map(
+      (name) => playerLookupMap[normalizeName(name)] || normalizePlayerRecord(name)
+    );
+    const retainedSessions = applyMode === 'append' ? sessions || [] : lockedSessions;
+    const existingNames = retainedSessions.map((s) => s.name);
+    const startNumber = retainedSessions.length + 1;
+
+    const generated = autoGenerateLeagueGroups(selectedRecords, {
+      groupCount: splitPlan.groupCount,
+      sizes: splitPlan.sizes,
+      useDetailRating: balanceSkill && useDetailRating,
+      avoidSameClub,
+      balanceSkill,
+      namingStyle,
+      startNumber,
+      existingNames
+    });
+
+    setPreviewGroups(generated);
+    setSwapOrigin(null);
+    setStep(3);
+  };
+
+  // 3단계: 두 선수 원터치 맞교환
+  const handleTapPreviewPlayer = (groupIdx, playerName) => {
+    if (!swapOrigin) {
+      setSwapOrigin({ groupIdx, playerName });
+      return;
+    }
+    if (swapOrigin.groupIdx === groupIdx && swapOrigin.playerName === playerName) {
+      setSwapOrigin(null);
+      return;
+    }
+    if (swapOrigin.groupIdx === groupIdx) {
+      setSwapOrigin({ groupIdx, playerName });
+      return;
+    }
+
+    setPreviewGroups((prev) =>
+      prev.map((g, idx) => {
+        if (idx === swapOrigin.groupIdx) {
+          const replaced = g.players.map((p) => (p === swapOrigin.playerName ? playerName : p));
+          return { ...g, players: sortPlayers(replaced) };
+        }
+        if (idx === groupIdx) {
+          const replaced = g.players.map((p) => (p === playerName ? swapOrigin.playerName : p));
+          return { ...g, players: sortPlayers(replaced) };
+        }
+        return g;
+      })
+    );
+    setSwapOrigin(null);
+  };
+
+  // 미리보기 전체 통계 계산
+  const previewWithStats = useMemo(() => {
+    return previewGroups.map((g) => ({
+      ...g,
+      stats: computeGroupPreviewStats(g.players, playerLookupMap, useDetailRating)
+    }));
+  }, [previewGroups, playerLookupMap, useDetailRating]);
+
+  const totalPreviewConflicts = useMemo(
+    () => previewWithStats.reduce((acc, g) => acc + g.stats.conflictPairCount, 0),
+    [previewWithStats]
+  );
+
+  // 최종 확정 반영
+  const handleConfirmApply = () => {
+    if (previewGroups.length === 0) return;
+    const baseTs = Date.now();
+    const newSessions = previewGroups.map((g, idx) => ({
+      id: `auto_${baseTs}_${idx}`,
+      name: g.name,
+      players: g.players,
+      matches: [],
+      tieBreakers: {},
+      isLocked: false
+    }));
+
+    const retained = applyMode === 'append' ? sessions || [] : lockedSessions;
+    const finalSessions = [...retained, ...newSessions];
+    onApplyGroups(finalSessions, newSessions[0]?.id);
+    onClose();
+    showNotice(
+      '자동 조 편성 완료',
+      `총 ${newSessions.length}개 조(${selectedNames.length}명) 편성이 반영되었습니다.
+각 조에서 [대진표 생성 및 경기 시작]을 눌러 경기를 진행해 주세요.`
+    );
+  };
+
+  if (!visible) return null;
+
+  return (
+    <Modal visible={true} transparent animationType="slide" onRequestClose={onClose}>
+      <View style={styles.modalBg}>
+        <View style={[styles.modalBox, { maxWidth: 680, width: '95%', maxHeight: '92%', padding: 16 }]}>
+          {/* 상단 타이틀 및 단계 표시 */}
+          <View
+            style={{
+              flexDirection: 'row',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              borderBottomWidth: 1,
+              borderColor: '#eee',
+              paddingBottom: 10,
+              marginBottom: 10
+            }}
+          >
+            <View>
+              <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#4A148C' }}>
+                🪄 자동 조 편성 마법사
+              </Text>
+              <Text style={{ fontSize: 11, color: '#666', marginTop: 2 }}>
+                세부 부수 우선 반영 · 스네이크 균등 배정 · 같은 클럽 분산
+              </Text>
+            </View>
+            <TouchableOpacity onPress={onClose} style={{ padding: 6 }}>
+              <Text style={{ fontSize: 16, fontWeight: 'bold', color: '#888' }}>✕</Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* 3단계 스텝 인디케이터 */}
+          <View style={{ flexDirection: 'row', gap: 6, marginBottom: 12 }}>
+            {[
+              { num: 1, label: `1. 선수 선택 (${selectedNames.length}명)` },
+              { num: 2, label: '2. 조 분할 · 옵션' },
+              { num: 3, label: '3. 미리보기 · 확정' }
+            ].map((st) => {
+              const active = step === st.num;
+              const done = step > st.num;
+              return (
+                <TouchableOpacity
+                  key={st.num}
+                  disabled={st.num === 3 && previewGroups.length === 0}
+                  onPress={() => {
+                    if (st.num < 3 || previewGroups.length > 0) setStep(st.num);
+                  }}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 7,
+                    paddingHorizontal: 6,
+                    borderRadius: 8,
+                    backgroundColor: active ? '#6A1B9A' : done ? '#F3E5F5' : '#f5f5f5',
+                    borderWidth: 1,
+                    borderColor: active ? '#6A1B9A' : done ? '#CE93D8' : '#e0e0e0',
+                    alignItems: 'center'
+                  }}
+                >
+                  <Text
+                    numberOfLines={1}
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 'bold',
+                      color: active ? '#fff' : done ? '#6A1B9A' : '#777'
+                    }}
+                  >
+                    {st.label}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+          </View>
+
+          {/* =================================================== */}
+          {/* STEP 1: 참가 선수 일괄 선택 */}
+          {/* =================================================== */}
+          {step === 1 && (
+            <View style={{ flex: 1 }}>
+              {/* 원터치 선택 버튼 모음 */}
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
+                {approvedSelectableNames.length > 0 && (
+                  <TouchableOpacity
+                    style={{
+                      backgroundColor: '#E8F5E9',
+                      borderWidth: 1,
+                      borderColor: '#81C784',
+                      paddingVertical: 6,
+                      paddingHorizontal: 10,
+                      borderRadius: 16
+                    }}
+                    onPress={() => setSelectedNames(approvedSelectableNames)}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#2E7D32' }}>
+                      ✅ 대회 승인자 ({approvedSelectableNames.length}명)
+                    </Text>
+                  </TouchableOpacity>
+                )}
+
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#E8F0FE',
+                    borderWidth: 1,
+                    borderColor: '#90CAF9',
+                    paddingVertical: 6,
+                    paddingHorizontal: 10,
+                    borderRadius: 16
+                  }}
+                  onPress={() => setSelectedNames(unassignedSelectableNames)}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#1A73E8' }}>
+                    📋 미배정 전체 ({unassignedSelectableNames.length}명)
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#F3E5F5',
+                    borderWidth: 1,
+                    borderColor: '#CE93D8',
+                    paddingVertical: 6,
+                    paddingHorizontal: 10,
+                    borderRadius: 16
+                  }}
+                  onPress={() => setSelectedNames(allSelectableNames)}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#6A1B9A' }}>
+                    👥 DB 전체 ({allSelectableNames.length}명)
+                  </Text>
+                </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#f5f5f5',
+                    borderWidth: 1,
+                    borderColor: '#ddd',
+                    paddingVertical: 6,
+                    paddingHorizontal: 10,
+                    borderRadius: 16
+                  }}
+                  onPress={() => setSelectedNames([])}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#666' }}>✕ 전체 해제</Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* 검색창 + 현재 필터 일괄 토글 */}
+              <View style={{ flexDirection: 'row', gap: 6, marginBottom: 8 }}>
+                <TextInput
+                  style={{
+                    flex: 1,
+                    borderWidth: 1,
+                    borderColor: '#ddd',
+                    borderRadius: 8,
+                    paddingHorizontal: 10,
+                    paddingVertical: 7,
+                    fontSize: 13,
+                    backgroundColor: '#fff'
+                  }}
+                  placeholder="이름, 부수, 클럽 검색..."
+                  placeholderTextColor="#999"
+                  value={searchQuery}
+                  onChangeText={setSearchQuery}
+                />
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#eef4fd',
+                    borderWidth: 1,
+                    borderColor: '#c6dafc',
+                    borderRadius: 8,
+                    paddingHorizontal: 10,
+                    justifyContent: 'center'
+                  }}
+                  onPress={toggleFilteredClubSelect}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#1A73E8' }}>
+                    현재 목록 토글
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* 클럽 필터 탭 */}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={{ maxHeight: 38, marginBottom: 8 }}
+                contentContainerStyle={{ alignItems: 'center' }}
+              >
+                <TouchableOpacity
+                  style={[styles.clubTab, { paddingVertical: 5, paddingHorizontal: 12 }, clubFilter === 'ALL' && styles.clubTabActive]}
+                  onPress={() => setClubFilter('ALL')}
+                >
+                  <Text style={[styles.clubTabText, { fontSize: 12 }, clubFilter === 'ALL' && styles.clubTabTextActive]}>
+                    전체 ({allCandidatePlayers.length})
+                  </Text>
+                </TouchableOpacity>
+                {availableClubs.map((cKey) => {
+                  const cnt = allCandidatePlayers.filter((p) => p.club === cKey).length;
+                  const active = clubFilter === cKey;
+                  return (
+                    <TouchableOpacity
+                      key={cKey}
+                      style={[styles.clubTab, { paddingVertical: 5, paddingHorizontal: 12 }, active && styles.clubTabActive]}
+                      onPress={() => setClubFilter(cKey)}
+                    >
+                      <Text style={[styles.clubTabText, { fontSize: 12 }, active && styles.clubTabTextActive]}>
+                        {getDisplayClubName(cKey, t)} ({cnt})
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
+
+              {lockedPlayerNorms.size > 0 && (
+                <Text style={{ fontSize: 11, color: '#8D6E63', marginBottom: 6 }}>
+                  🔒 이미 경기가 시작(잠금)된 조의 선수 {lockedPlayerNorms.size}명은 중복 방지를 위해 선택에서 제외됩니다.
+                </Text>
+              )}
+
+              {/* 선수 체크 칩 그리드 */}
+              <ScrollView style={{ flex: 1, maxHeight: 320 }} contentContainerStyle={{ paddingBottom: 12 }}>
+                {filteredCandidates.length === 0 ? (
+                  <Text style={{ textAlign: 'center', color: '#888', paddingVertical: 24, fontSize: 13 }}>
+                    표시할 선수가 없습니다.
+                  </Text>
+                ) : (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {filteredCandidates.map((p) => {
+                      const norm = normalizeName(p.name);
+                      const isInLocked = lockedPlayerNorms.has(norm);
+                      const isSelected = selectedSet.has(p.name);
+                      const clubLabel =
+                        p.club && p.club !== DEFAULT_CLUB_KEY ? p.club : '';
+                      const effRating = getEffectiveSkillRating(p, true);
+
+                      return (
+                        <TouchableOpacity
+                          key={`wiz-p-${p.name}`}
+                          disabled={isInLocked}
+                          onPress={() => togglePlayer(p.name)}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            gap: 4,
+                            paddingVertical: 7,
+                            paddingHorizontal: 10,
+                            borderRadius: 18,
+                            borderWidth: 1.5,
+                            backgroundColor: isInLocked
+                              ? '#f5f5f5'
+                              : isSelected
+                              ? '#EDE7F6'
+                              : '#fff',
+                            borderColor: isInLocked
+                              ? '#e0e0e0'
+                              : isSelected
+                              ? '#6A1B9A'
+                              : '#d0d7de',
+                            opacity: isInLocked ? 0.55 : 1
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 12,
+                              fontWeight: 'bold',
+                              color: isInLocked ? '#999' : isSelected ? '#4A148C' : '#333'
+                            }}
+                          >
+                            {isInLocked ? '🔒' : isSelected ? '✓' : '+'} {p.name}
+                          </Text>
+                          {Boolean(clubLabel) && (
+                            <Text style={{ fontSize: 10, color: '#666' }}>({clubLabel})</Text>
+                          )}
+                          {Boolean(p.detailRating) ? (
+                            <View
+                              style={{
+                                backgroundColor: '#FFF3E0',
+                                paddingHorizontal: 4,
+                                paddingVertical: 1,
+                                borderRadius: 4
+                              }}
+                            >
+                              <Text style={{ fontSize: 10, fontWeight: 'bold', color: '#E65100' }}>
+                                {p.detailRating}
+                              </Text>
+                            </View>
+                          ) : effRating < 9000 ? (
+                            <Text style={{ fontSize: 10, color: '#888' }}>{effRating}</Text>
+                          ) : null}
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </View>
+                )}
+              </ScrollView>
+
+              {/* 하단 네비게이션 */}
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+                <TouchableOpacity
+                  style={[styles.genBtn, { flex: 1, backgroundColor: '#e0e0e0', paddingVertical: 12 }]}
+                  onPress={onClose}
+                >
+                  <Text style={[styles.genBtnText, { color: '#333', fontSize: 14 }]}>취소</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.genBtn,
+                    {
+                      flex: 2,
+                      backgroundColor: selectedNames.length >= 3 ? '#6A1B9A' : '#bbb',
+                      paddingVertical: 12
+                    }
+                  ]}
+                  onPress={() => {
+                    if (selectedNames.length < 3) {
+                      showNotice('인원 확인', '자동 조 편성은 최소 3명 이상 선택해야 합니다.');
+                      return;
+                    }
+                    const suggested = Math.max(1, Math.round(selectedNames.length / 4));
+                    if (!groupCountInput || parseInt(groupCountInput, 10) > Math.floor(selectedNames.length / 3)) {
+                      setGroupCountInput(String(Math.min(suggested, Math.floor(selectedNames.length / 3))));
+                    }
+                    setStep(2);
+                  }}
+                >
+                  <Text style={[styles.genBtnText, { fontSize: 14 }]}>
+                    다음: 조 분할 설정 ({selectedNames.length}명) →
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+
+          {/* =================================================== */}
+          {/* STEP 2: 조 분할 방식 및 배정 옵션 설정 */}
+          {/* =================================================== */}
+          {step === 2 && (
+            <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+              {/* 선택 인원 요약 배지 */}
+              <View
+                style={{
+                  backgroundColor: '#F3E5F5',
+                  padding: 10,
+                  borderRadius: 8,
+                  marginBottom: 14,
+                  flexDirection: 'row',
+                  justifyContent: 'space-between',
+                  alignItems: 'center'
+                }}
+              >
+                <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#4A148C' }}>
+                  선택된 참가 선수: 총 {selectedNames.length}명
+                </Text>
+                <TouchableOpacity onPress={() => setStep(1)}>
+                  <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#1A73E8' }}>
+                    선수 다시 선택
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* 1. 분할 기준 선택 */}
+              <Text style={styles.fieldLabel}>1. 조 분할 기준</Text>
+              <View style={styles.radioGroup}>
+                <TouchableOpacity
+                  style={[styles.radioBtn, splitMode === 'byGroupSize' && styles.radioBtnActive]}
+                  onPress={() => setSplitMode('byGroupSize')}
+                >
+                  <Text style={[styles.radioText, splitMode === 'byGroupSize' && styles.radioTextActive]}>
+                    조당 인원 기준 (예: 4명씩)
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.radioBtn, splitMode === 'byGroupCount' && styles.radioBtnActive]}
+                  onPress={() => setSplitMode('byGroupCount')}
+                >
+                  <Text style={[styles.radioText, splitMode === 'byGroupCount' && styles.radioTextActive]}>
+                    조 개수 기준 (예: 8개 조)
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* 2. 수치 입력 + 원터치 프리셋 */}
+              {splitMode === 'byGroupSize' ? (
+                <View style={{ marginBottom: 12 }}>
+                  <View style={styles.inputRowBox}>
+                    <Text style={{ flex: 1, alignSelf: 'center', fontSize: 14, fontWeight: '600' }}>
+                      한 조당 인원 수 (3~20명)
+                    </Text>
+                    <TextInput
+                      style={[styles.input, { flex: 0.4, textAlign: 'center', backgroundColor: '#fff' }]}
+                      keyboardType="numeric"
+                      maxLength={2}
+                      value={groupSizeInput}
+                      onChangeText={(v) => setGroupSizeInput(v.replace(/[^0-9]/g, ''))}
+                    />
+                  </View>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                    {['3', '4', '5', '6', '7', '8'].map((sz) => (
+                      <TouchableOpacity
+                        key={sz}
+                        style={[
+                          styles.smallTag,
+                          groupSizeInput === sz && { backgroundColor: '#1A73E8', borderColor: '#1A73E8' }
+                        ]}
+                        onPress={() => setGroupSizeInput(sz)}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: 'bold',
+                            color: groupSizeInput === sz ? '#fff' : '#333'
+                          }}
+                        >
+                          {sz}명씩
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+
+                  {hasSizeRemainder && (
+                    <View style={{ backgroundColor: '#f8f9fa', padding: 10, borderRadius: 8, borderWidth: 1, borderColor: '#e0e0e0' }}>
+                      <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#444', marginBottom: 6 }}>
+                        나머지 인원 배분 방식 ({selectedNames.length}명 ÷ {groupSizeInput}명)
+                      </Text>
+                      <View style={{ flexDirection: 'row', gap: 8 }}>
+                        <TouchableOpacity
+                          style={[
+                            styles.radioBtn,
+                            { marginHorizontal: 0, paddingVertical: 8 },
+                            remainderMode === 'expand' && styles.radioBtnActive
+                          ]}
+                          onPress={() => setRemainderMode('expand')}
+                        >
+                          <Text
+                            style={[
+                              styles.radioText,
+                              { fontSize: 12 },
+                              remainderMode === 'expand' && styles.radioTextActive
+                            ]}
+                          >
+                            인원 추가형 (일부 조 +1명)
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[
+                            styles.radioBtn,
+                            { marginHorizontal: 0, paddingVertical: 8 },
+                            remainderMode === 'newGroup' && styles.radioBtnActive
+                          ]}
+                          onPress={() => setRemainderMode('newGroup')}
+                        >
+                          <Text
+                            style={[
+                              styles.radioText,
+                              { fontSize: 12 },
+                              remainderMode === 'newGroup' && styles.radioTextActive
+                            ]}
+                          >
+                            조 추가형 (조 1개 늘림)
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  )}
+                </View>
+              ) : (
+                <View style={{ marginBottom: 12 }}>
+                  <View style={styles.inputRowBox}>
+                    <Text style={{ flex: 1, alignSelf: 'center', fontSize: 14, fontWeight: '600' }}>
+                      생성할 조 개수 (최대 {Math.max(1, Math.floor(selectedNames.length / 3))}개)
+                    </Text>
+                    <TextInput
+                      style={[styles.input, { flex: 0.4, textAlign: 'center', backgroundColor: '#fff' }]}
+                      keyboardType="numeric"
+                      maxLength={2}
+                      value={groupCountInput}
+                      onChangeText={(v) => setGroupCountInput(v.replace(/[^0-9]/g, ''))}
+                    />
+                  </View>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                    {['2', '3', '4', '6', '8', '10', '12', '16'].map((cnt) => (
+                      <TouchableOpacity
+                        key={cnt}
+                        style={[
+                          styles.smallTag,
+                          groupCountInput === cnt && { backgroundColor: '#1A73E8', borderColor: '#1A73E8' }
+                        ]}
+                        onPress={() => setGroupCountInput(cnt)}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: 'bold',
+                            color: groupCountInput === cnt ? '#fff' : '#333'
+                          }}
+                        >
+                          {cnt}개 조
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                </View>
+              )}
+
+              {/* 실시간 분할 결과 미리 안내 */}
+              <View
+                style={{
+                  backgroundColor: splitPlan.valid ? '#EAF3DE' : '#FDECEA',
+                  borderWidth: 1,
+                  borderColor: splitPlan.valid ? '#81C784' : '#F5C2C7',
+                  borderRadius: 8,
+                  padding: 10,
+                  marginBottom: 14
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 'bold',
+                    color: splitPlan.valid ? '#2E7D32' : '#D93025',
+                    textAlign: 'center'
+                  }}
+                >
+                  {splitPlan.valid ? `✅ ${splitPlan.summaryText}` : `⚠️ ${splitPlan.error}`}
+                </Text>
+              </View>
+
+              {/* 3. 편성 알고리즘 옵션 */}
+              <Text style={styles.fieldLabel}>2. 실력 균등 · 클럽 분산 옵션</Text>
+              <View style={{ gap: 8, marginBottom: 14 }}>
+                <TouchableOpacity
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: 11,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: balanceSkill ? '#1A73E8' : '#ddd',
+                    backgroundColor: balanceSkill ? '#eef4fd' : '#fff'
+                  }}
+                  onPress={() => setBalanceSkill((v) => !v)}
+                >
+                  <View style={{ flex: 1, paddingRight: 8 }}>
+                    <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#222' }}>
+                      ⚖️ 부수 균등 배정 (스네이크 + 동급 랜덤)
+                    </Text>
+                    <Text style={{ fontSize: 11, color: '#666', marginTop: 2 }}>
+                      켜면 부수별 스네이크로 실력을 균등 배분, 끄면 완전 랜덤 배정
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 13, fontWeight: 'bold', color: balanceSkill ? '#1A73E8' : '#999' }}>
+                    {balanceSkill ? 'ON' : 'OFF'}
+                  </Text>
+                </TouchableOpacity>
+
+                {balanceSkill && (
+                  <TouchableOpacity
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      padding: 11,
+                      borderRadius: 8,
+                      borderWidth: 1,
+                      borderColor: useDetailRating ? '#FB8C00' : '#ddd',
+                      backgroundColor: useDetailRating ? '#FFF8E1' : '#fff'
+                    }}
+                    onPress={() => setUseDetailRating((v) => !v)}
+                  >
+                    <View style={{ flex: 1, paddingRight: 8 }}>
+                      <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#E65100' }}>
+                        🔒 세부 부수 우선 반영 (낮을수록 상위 실력)
+                      </Text>
+                      <Text style={{ fontSize: 11, color: '#795548', marginTop: 2 }}>
+                        세부 부수(예: 7.2 &gt; 7.7) 우선, 미입력 시 이름 부수(&apos;+&apos;는 .2 상위 / 일반 .5) 적용
+                      </Text>
+                    </View>
+                    <Text style={{ fontSize: 13, fontWeight: 'bold', color: useDetailRating ? '#E65100' : '#999' }}>
+                      {useDetailRating ? 'ON' : 'OFF'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+
+                <TouchableOpacity
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: 11,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: avoidSameClub ? '#34A853' : '#ddd',
+                    backgroundColor: avoidSameClub ? '#EAF3DE' : '#fff'
+                  }}
+                  onPress={() => setAvoidSameClub((v) => !v)}
+                >
+                  <View style={{ flex: 1, paddingRight: 8 }}>
+                    <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#2E7D32' }}>
+                      🏢 같은 클럽 분산 배치 (기본클럽 제외)
+                    </Text>
+                    <Text style={{ fontSize: 11, color: '#555', marginTop: 2 }}>
+                      같은 소속 클럽 선수가 가급적 서로 다른 조에 배치되도록 자동 조정
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 13, fontWeight: 'bold', color: avoidSameClub ? '#2E7D32' : '#999' }}>
+                    {avoidSameClub ? 'ON' : 'OFF'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* 4. 조 이름 형식 및 반영 방식 */}
+              <Text style={styles.fieldLabel}>3. 조 이름 형식 및 반영 방식</Text>
+              <View style={[styles.radioGroup, { marginBottom: 10 }]}>
+                <TouchableOpacity
+                  style={[styles.radioBtn, { paddingVertical: 9 }, namingStyle === 'number' && styles.radioBtnActive]}
+                  onPress={() => setNamingStyle('number')}
+                >
+                  <Text style={[styles.radioText, { fontSize: 12 }, namingStyle === 'number' && styles.radioTextActive]}>
+                    숫자형 (1조, 2조...)
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.radioBtn, { paddingVertical: 9 }, namingStyle === 'alpha' && styles.radioBtnActive]}
+                  onPress={() => setNamingStyle('alpha')}
+                >
+                  <Text style={[styles.radioText, { fontSize: 12 }, namingStyle === 'alpha' && styles.radioTextActive]}>
+                    알파벳형 (A조, B조...)
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              <View style={[styles.radioGroup, { marginBottom: 14 }]}>
+                <TouchableOpacity
+                  style={[styles.radioBtn, { paddingVertical: 9 }, applyMode === 'replaceUnlocked' && styles.radioBtnActive]}
+                  onPress={() => setApplyMode('replaceUnlocked')}
+                >
+                  <Text style={[styles.radioText, { fontSize: 12 }, applyMode === 'replaceUnlocked' && styles.radioTextActive]}>
+                    미진행 조 교체 (잠금 조 유지)
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.radioBtn, { paddingVertical: 9 }, applyMode === 'append' && styles.radioBtnActive]}
+                  onPress={() => setApplyMode('append')}
+                >
+                  <Text style={[styles.radioText, { fontSize: 12 }, applyMode === 'append' && styles.radioTextActive]}>
+                    기존 조 뒤에 새로 추가
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* 하단 버튼 */}
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <TouchableOpacity
+                  style={[styles.genBtn, { flex: 1, backgroundColor: '#e0e0e0', paddingVertical: 12 }]}
+                  onPress={() => setStep(1)}
+                >
+                  <Text style={[styles.genBtnText, { color: '#333', fontSize: 14 }]}>← 이전</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.genBtn,
+                    { flex: 2, backgroundColor: splitPlan.valid ? '#6A1B9A' : '#bbb', paddingVertical: 12 }
+                  ]}
+                  onPress={runAutoGeneration}
+                >
+                  <Text style={[styles.genBtnText, { fontSize: 14 }]}>🎲 자동 편성 미리보기 →</Text>
+                </TouchableOpacity>
+              </View>
+            </ScrollView>
+          )}
+
+          {/* =================================================== */}
+          {/* STEP 3: 미리보기 · 다시 추첨 · 원터치 맞교환 · 확정 */}
+          {/* =================================================== */}
+          {step === 3 && (
+            <View style={{ flex: 1 }}>
+              {/* 상단 결과 요약 + 다시 추첨 버튼 */}
+              <View
+                style={{
+                  flexDirection: 'row',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  backgroundColor: '#f8f9fa',
+                  padding: 10,
+                  borderRadius: 8,
+                  borderWidth: 1,
+                  borderColor: '#e0e0e0',
+                  marginBottom: 8
+                }}
+              >
+                <View style={{ flex: 1, paddingRight: 8 }}>
+                  <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#222' }}>
+                    총 {previewGroups.length}개 조 · {selectedNames.length}명 편성됨
+                  </Text>
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 'bold',
+                      color: totalPreviewConflicts === 0 ? '#2E7D32' : '#E65100',
+                      marginTop: 2
+                    }}
+                  >
+                    {totalPreviewConflicts === 0
+                      ? '✓ 모든 조 클럽 중복 없음 (분산 완료)'
+                      : `⚠️ 불가피한 동클럽 중복 ${totalPreviewConflicts}쌍 (터치로 맞교환 가능)`}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#6A1B9A',
+                    paddingVertical: 8,
+                    paddingHorizontal: 12,
+                    borderRadius: 8
+                  }}
+                  onPress={runAutoGeneration}
+                >
+                  <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>🎲 다시 추첨</Text>
+                </TouchableOpacity>
+              </View>
+
+              <Text style={{ fontSize: 11, color: '#666', marginBottom: 8 }}>
+                {swapOrigin
+                  ? `🔄 [${previewGroups[swapOrigin.groupIdx]?.name}] ${swapOrigin.playerName} 선택됨 — 맞바꿀 다른 조 선수를 터치하세요. (다시 터치 시 취소)`
+                  : '※ 선수를 터치한 뒤 다른 조의 선수를 터치하면 자리를 즉시 맞교환할 수 있습니다.'}
+              </Text>
+
+              {/* 조별 미리보기 카드 목록 */}
+              <ScrollView style={{ flex: 1, maxHeight: 350 }} contentContainerStyle={{ paddingBottom: 10 }}>
+                {previewWithStats.map((g, gIdx) => (
+                  <View
+                    key={g.tempId}
+                    style={{
+                      backgroundColor: '#fff',
+                      borderWidth: 1,
+                      borderColor: g.stats.conflictPairCount > 0 ? '#FFB74D' : '#d2e3fc',
+                      borderRadius: 10,
+                      padding: 10,
+                      marginBottom: 8
+                    }}
+                  >
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        flexWrap: 'wrap',
+                        gap: 6,
+                        marginBottom: 8
+                      }}
+                    >
+                      <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#1A73E8' }}>
+                        📌 {g.name} ({g.players.length}명)
+                      </Text>
+
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                        {g.stats.avgRating !== null && (
+                          <View
+                            style={{
+                              backgroundColor: '#FFF8E1',
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 10,
+                              borderWidth: 1,
+                              borderColor: '#FFE082'
+                            }}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#E65100' }}>
+                              평균 {g.stats.avgRating}
+                            </Text>
+                          </View>
+                        )}
+                        {g.stats.clubConflicts.length > 0 ? (
+                          <View
+                            style={{
+                              backgroundColor: '#FBE9E7',
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 10,
+                              borderWidth: 1,
+                              borderColor: '#FFAB91'
+                            }}
+                          >
+                            <Text style={{ fontSize: 10, fontWeight: 'bold', color: '#D84315' }}>
+                              ⚠️ 동클럽: {g.stats.clubConflicts.map((c) => `${c.club}(${c.count})`).join(', ')}
+                            </Text>
+                          </View>
+                        ) : (
+                          <View
+                            style={{
+                              backgroundColor: '#EAF3DE',
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 10
+                            }}
+                          >
+                            <Text style={{ fontSize: 10, fontWeight: 'bold', color: '#2E7D32' }}>
+                              ✓ 클럽 분산
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                    </View>
+
+                    {/* 조 내 선수 칩 목록 */}
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      {g.players.map((pName) => {
+                        const rec = playerLookupMap[normalizeName(pName)] || normalizePlayerRecord(pName);
+                        const isPicked =
+                          swapOrigin &&
+                          swapOrigin.groupIdx === gIdx &&
+                          swapOrigin.playerName === pName;
+                        const clubLabel =
+                          rec.club && rec.club !== DEFAULT_CLUB_KEY ? rec.club : '';
+                        const eff = getEffectiveSkillRating(rec, useDetailRating);
+
+                        return (
+                          <TouchableOpacity
+                            key={`${g.tempId}-${pName}`}
+                            onPress={() => handleTapPreviewPlayer(gIdx, pName)}
+                            style={{
+                              flexDirection: 'row',
+                              alignItems: 'center',
+                              gap: 4,
+                              paddingVertical: 6,
+                              paddingHorizontal: 9,
+                              borderRadius: 14,
+                              borderWidth: isPicked ? 2 : 1,
+                              backgroundColor: isPicked ? '#FFF3E0' : '#f4f7fb',
+                              borderColor: isPicked ? '#FB8C00' : '#cfe0f5'
+                            }}
+                          >
+                            <Text
+                              style={{
+                                fontSize: 12,
+                                fontWeight: 'bold',
+                                color: isPicked ? '#E65100' : '#222'
+                              }}
+                            >
+                              {isPicked ? '🔄 ' : ''}
+                              {pName}
+                            </Text>
+                            {Boolean(clubLabel) && (
+                              <Text style={{ fontSize: 10, color: '#555' }}>[{clubLabel}]</Text>
+                            )}
+                            {eff < 9000 && (
+                              <Text style={{ fontSize: 10, color: '#888' }}>({eff})</Text>
+                            )}
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                ))}
+              </ScrollView>
+
+              {/* 하단 확정 버튼 */}
+              <View style={{ flexDirection: 'row', gap: 10, marginTop: 10 }}>
+                <TouchableOpacity
+                  style={[styles.genBtn, { flex: 1, backgroundColor: '#e0e0e0', paddingVertical: 12 }]}
+                  onPress={() => setStep(2)}
+                >
+                  <Text style={[styles.genBtnText, { color: '#333', fontSize: 14 }]}>← 설정 수정</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.genBtn, { flex: 2, backgroundColor: '#34A853', paddingVertical: 12 }]}
+                  onPress={handleConfirmApply}
+                >
+                  <Text style={[styles.genBtnText, { fontSize: 14 }]}>✅ 이대로 조 편성 확정</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
 export function LeagueScreen({ setScreen, onBack, goBack }) {
   const handleBack = onBack || goBack || (() => setScreen?.('Home'));
   const { t } = useContext(TranslationContext);
   const { isAdmin, isScorer, canScore } = useContext(AuthContext);
   const {
+    activeTournament,
     globalPlayers,
     leagueSessions: sessions,
     updateLeagueSessions: setSessions,
@@ -2549,6 +3771,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
   const [isColorMode, setIsColorMode] = useState(false);
   const [sessionNameInput, setSessionNameInput] = useState('');
   const [isAddSessionModal, setIsAddSessionModal] = useState(false);
+  const [isAutoWizardVisible, setIsAutoWizardVisible] = useState(false);
 
   const [isSummaryModal, setIsSummaryModal] = useState(false);
   const [isLeagueSaveModal, setIsLeagueSaveModal] = useState(false);
@@ -3536,6 +4759,23 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
           <TouchableOpacity style={styles.sessionTabAdd} onPress={() => setIsAddSessionModal(true)}>
             <Text style={styles.sessionTabAddText}>{t('addGroup')}</Text>
           </TouchableOpacity>
+          <TouchableOpacity
+            style={{
+              paddingVertical: 8,
+              paddingHorizontal: 14,
+              borderRadius: 20,
+              backgroundColor: '#F3E5F5',
+              borderWidth: 1,
+              borderColor: '#AB47BC',
+              marginLeft: 8,
+              justifyContent: 'center'
+            }}
+            onPress={() => setIsAutoWizardVisible(true)}
+          >
+            <Text style={{ color: '#6A1B9A', fontWeight: 'bold', fontSize: 13 }}>
+              {t('autoGroupBtn')}
+            </Text>
+          </TouchableOpacity>
           <TouchableOpacity style={styles.summaryBtn} onPress={() => setIsSummaryModal(true)}>
             <Text style={styles.summaryBtnText}>{t('summaryBtn')}</Text>
           </TouchableOpacity>
@@ -3551,6 +4791,42 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
               </Text>
             </View>
           )}
+
+          {/* 대규모 인원 일괄 편성용 자동 조 편성 마법사 배너 버튼 */}
+          <TouchableOpacity
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              backgroundColor: '#F3E5F5',
+              borderWidth: 1,
+              borderColor: '#CE93D8',
+              borderRadius: 10,
+              paddingVertical: 11,
+              paddingHorizontal: 14,
+              marginBottom: 14
+            }}
+            onPress={() => setIsAutoWizardVisible(true)}
+          >
+            <View style={{ flex: 1, paddingRight: 8 }}>
+              <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#4A148C' }}>
+                🪄 자동 조 편성 마법사 (클럽 분산 · 부수 균등)
+              </Text>
+              <Text style={{ fontSize: 11, color: '#6A1B9A', marginTop: 2 }}>
+                참가자 일괄 선택 후 조 개수/인원에 맞춰 세부 부수 기준 자동 랜덤 편성
+              </Text>
+            </View>
+            <View
+              style={{
+                backgroundColor: '#6A1B9A',
+                paddingVertical: 6,
+                paddingHorizontal: 11,
+                borderRadius: 8
+              }}
+            >
+              <Text style={{ color: '#fff', fontSize: 12, fontWeight: 'bold' }}>열기 →</Text>
+            </View>
+          </TouchableOpacity>
 
           <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
             <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>📌 [{activeSession?.name}] 명단 설정</Text>
@@ -3694,6 +4970,24 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
       </ScrollView>
 
       {renderSummaryModal()}
+
+      {/* 클럽 분산 & 부수 균등 자동 조 편성 마법사 모달 */}
+      <AutoGroupWizardModal
+        visible={isAutoWizardVisible}
+        onClose={() => setIsAutoWizardVisible(false)}
+        globalPlayers={globalPlayers}
+        activeTournament={activeTournament}
+        sessions={sessions}
+        onApplyGroups={(nextSessions, firstNewId) => {
+          setSessions(nextSessions);
+          if (firstNewId) {
+            setActiveSessionId(firstNewId);
+          } else if (nextSessions.length > 0) {
+            setActiveSessionId(nextSessions[0].id);
+          }
+          setViewMode('setup');
+        }}
+      />
 
       {/* 조 추가 모달 */}
       {isAddSessionModal && (

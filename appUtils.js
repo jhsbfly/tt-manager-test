@@ -68,13 +68,8 @@ export async function shareTextSafe(message, title = '') {
   }
 }
 
-// 웹 환경 이미지 자동 리사이즈·압축 헬퍼 (고해상도·긴 세로 포스터도 안전 용량까지 자동 축소)
-export async function compressImageOnWeb(
-  sourceUri,
-  maxWidth = 1200,
-  quality = 0.78,
-  maxDataUrlLength = 480000
-) {
+// 웹 환경 이미지 자동 리사이즈·압축 헬퍼 (Firestore 1MB 문서 한도 보호)
+export async function compressImageOnWeb(sourceUri, maxWidth = 1200, quality = 0.72) {
   if (Platform.OS !== 'web' || !sourceUri) return sourceUri;
   return new Promise((resolve, reject) => {
     const img = new window.Image();
@@ -83,46 +78,25 @@ export async function compressImageOnWeb(
       try {
         let w = img.naturalWidth || img.width;
         let h = img.naturalHeight || img.height;
-        const maxHeight = 2400;
-
         if (w > maxWidth) {
           h = Math.round((h * maxWidth) / w);
           w = maxWidth;
         }
-        if (h > maxHeight) {
-          w = Math.round((w * maxHeight) / h);
-          h = maxHeight;
-        }
-
-        const renderToJpeg = (width, height, q) => {
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(width));
-          canvas.height = Math.max(1, Math.round(height));
-          const ctx = canvas.getContext('2d');
-          ctx.fillStyle = '#ffffff';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          return canvas.toDataURL('image/jpeg', q);
-        };
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, w);
+        canvas.height = Math.max(1, h);
+        const ctx = canvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 
         let q = quality;
-        let dataUrl = renderToJpeg(w, h, q);
-
-        // 1단계: 화질을 점진적으로 낮춰 용량 축소
-        while (dataUrl.length > maxDataUrlLength && q > 0.42) {
-          q = Math.max(0.4, q - 0.1);
-          dataUrl = renderToJpeg(w, h, q);
+        let dataUrl = canvas.toDataURL('image/jpeg', q);
+        // base64 용량이 650KB를 넘으면 품질을 단계적으로 낮춰 안전 저장
+        while (dataUrl.length > 680000 && q > 0.3) {
+          q = Math.max(0.25, q - 0.12);
+          dataUrl = canvas.toDataURL('image/jpeg', q);
         }
-
-        // 2단계: 여전히 크면(고해상도·긴 세로 요강) 해상도를 단계적으로 축소
-        let scalePasses = 0;
-        while (dataUrl.length > maxDataUrlLength && scalePasses < 6 && Math.max(w, h) > 400) {
-          w = Math.max(300, Math.round(w * 0.8));
-          h = Math.max(300, Math.round(h * 0.8));
-          dataUrl = renderToJpeg(w, h, q);
-          scalePasses++;
-        }
-
         resolve(dataUrl);
       } catch (err) {
         reject(err);
@@ -471,6 +445,316 @@ export function sortPlayers(list) {
     const numB = extractNumber(nameB);
     if (numA !== numB) return numA - numB;
     return nameA.localeCompare(nameB, 'ko');
+  });
+}
+
+// ==========================================
+// 자동 조 편성 마법사 알고리즘 (부수 균등 · 클럽 분산 · 동급 랜덤)
+// ==========================================
+
+// 선수의 유효 실력 점수 산정 (숫자가 낮을수록 상위 실력)
+// 1순위: 운영자 전용 세부 부수(detailRating: .0 최상위 ~ .9 하위, 예: 7.2가 7.7보다 상위)
+// 2순위: 이름 속 부수 숫자 + 기호 보정 ('9+' -> 9.2 상위, '9' -> 9.5 보통, '9-' -> 9.8 하위)
+export function getEffectiveSkillRating(item, useDetailRating = true) {
+  const isObj = item && typeof item === 'object';
+  const rawDetail = isObj ? item.detailRating : '';
+  if (useDetailRating && rawDetail !== undefined && rawDetail !== null && String(rawDetail).trim() !== '') {
+    const parsed = parseFloat(String(rawDetail).trim());
+    if (!Number.isNaN(parsed) && parsed >= 0) {
+      return parsed;
+    }
+  }
+  const name = isObj ? String(item.name || '') : String(item || '');
+  const match = name.match(/([+-])?\s*(\d+)\s*([+-])?/);
+  if (!match) return 9999;
+  const base = parseInt(match[2], 10);
+  const sign = match[3] || match[1];
+  if (sign === '+') return base + 0.2;
+  if (sign === '-') return base + 0.8;
+  return base + 0.5;
+}
+
+// 조 편성 분할 계획 계산 (조 개수 기준 또는 조당 인원 기준)
+export function calculateGroupSplitPlan(totalPlayers, splitMode, inputValue, remainderMode = 'expand') {
+  const total = parseInt(totalPlayers, 10) || 0;
+  if (total < 3) {
+    return { valid: false, error: '자동 조 편성은 최소 3명 이상 선택해야 합니다.', groupCount: 0, sizes: [], summaryText: '' };
+  }
+
+  const val = parseInt(String(inputValue || '').replace(/[^0-9]/g, ''), 10);
+  let groupCount = 1;
+
+  if (splitMode === 'byGroupCount') {
+    if (!val || val < 1) {
+      return { valid: false, error: '조 개수는 1 이상 입력해 주세요.', groupCount: 0, sizes: [], summaryText: '' };
+    }
+    groupCount = val;
+  } else {
+    if (!val || val < 3 || val > 20) {
+      return { valid: false, error: '조당 인원은 3~20명 사이로 입력해 주세요.', groupCount: 0, sizes: [], summaryText: '' };
+    }
+    if (total <= val) {
+      groupCount = 1;
+    } else {
+      const rem = total % val;
+      if (rem === 0) {
+        groupCount = total / val;
+      } else if (remainderMode === 'newGroup') {
+        groupCount = Math.ceil(total / val);
+      } else {
+        groupCount = Math.max(1, Math.floor(total / val));
+      }
+    }
+  }
+
+  const base = Math.floor(total / groupCount);
+  const rem = total % groupCount;
+  const sizes = Array.from({ length: groupCount }, (_, i) => base + (i < rem ? 1 : 0));
+  const minSize = Math.min(...sizes);
+  const maxSize = Math.max(...sizes);
+
+  if (minSize < 3) {
+    return {
+      valid: false,
+      error:
+        splitMode === 'byGroupCount'
+          ? `한 조당 최소 3명 이상이어야 합니다. (최대 ${Math.floor(total / 3)}개 조 가능)`
+          : '조 추가 시 3명 미만인 조가 생깁니다. [인원 추가형]을 선택하거나 조당 인원을 조정해 주세요.',
+      groupCount,
+      sizes,
+      summaryText: ''
+    };
+  }
+  if (maxSize > 20) {
+    return {
+      valid: false,
+      error: `리그전은 한 조당 최대 20명까지 권장합니다. (최소 ${Math.ceil(total / 20)}개 조 필요)`,
+      groupCount,
+      sizes,
+      summaryText: ''
+    };
+  }
+
+  const countBySize = {};
+  sizes.forEach((sz) => {
+    countBySize[sz] = (countBySize[sz] || 0) + 1;
+  });
+  const breakdown = Object.entries(countBySize)
+    .sort((a, b) => Number(a[0]) - Number(b[0]))
+    .map(([sz, cnt]) => `${sz}명 × ${cnt}조`)
+    .join(', ');
+
+  return {
+    valid: true,
+    error: '',
+    groupCount,
+    sizes,
+    summaryText: `총 ${groupCount}개 조 생성 (${breakdown})`
+  };
+}
+
+// 단일 조의 평균 부수 및 클럽 중복 현황 계산 (미리보기 및 수동 맞교환 시 실시간 재계산용)
+export function computeGroupPreviewStats(playerNames, playerLookupMap, useDetailRating = true) {
+  const names = Array.isArray(playerNames) ? playerNames : [];
+  let sum = 0;
+  let ratedCount = 0;
+  const clubCounts = {};
+
+  names.forEach((name) => {
+    const rec = playerLookupMap?.[normalizeName(name)] || { name, club: DEFAULT_CLUB_KEY, detailRating: '' };
+    const r = getEffectiveSkillRating(rec, useDetailRating);
+    if (r < 9000) {
+      sum += r;
+      ratedCount += 1;
+    }
+    const club = (rec.club || '').trim() || DEFAULT_CLUB_KEY;
+    if (club !== DEFAULT_CLUB_KEY) {
+      clubCounts[club] = (clubCounts[club] || 0) + 1;
+    }
+  });
+
+  const clubConflicts = Object.entries(clubCounts)
+    .filter(([, cnt]) => cnt > 1)
+    .map(([club, count]) => ({ club, count }))
+    .sort((a, b) => b.count - a.count);
+
+  const conflictPairCount = clubConflicts.reduce((acc, item) => acc + (item.count * (item.count - 1)) / 2, 0);
+
+  return {
+    avgRating: ratedCount > 0 ? (sum / ratedCount).toFixed(2) : null,
+    ratedCount,
+    clubConflicts,
+    conflictPairCount
+  };
+}
+
+// 클럽 분산 + 부수 균등 스네이크 + 동급 랜덤 자동 조 편성 실행
+export function autoGenerateLeagueGroups(selectedPlayerRecords, options = {}) {
+  const {
+    groupCount = 1,
+    sizes = null,
+    useDetailRating = true,
+    avoidSameClub = true,
+    balanceSkill = true,
+    namingStyle = 'number', // 'number' (1조, 2조...) | 'alpha' (A조, B조...)
+    groupPrefix = '',
+    startNumber = 1,
+    existingNames = []
+  } = options;
+
+  const normalized = (selectedPlayerRecords || []).map(normalizePlayerRecord).filter((p) => p.name);
+  const n = normalized.length;
+  const k = Math.max(1, Math.min(groupCount, n));
+  if (n === 0) return [];
+
+  let targetSizes;
+  if (Array.isArray(sizes) && sizes.length === k && sizes.reduce((a, b) => a + b, 0) === n) {
+    targetSizes = [...sizes];
+  } else {
+    const base = Math.floor(n / k);
+    const rem = n % k;
+    targetSizes = Array.from({ length: k }, (_, i) => base + (i < rem ? 1 : 0));
+  }
+
+  const enriched = normalized.map((p) => ({
+    ...p,
+    _rating: getEffectiveSkillRating(p, useDetailRating)
+  }));
+
+  let ordered;
+  if (balanceSkill) {
+    // 동일 실력 점수끼리 무작위 셔플 후 상위 실력(낮은 숫자)부터 정렬
+    const buckets = {};
+    enriched.forEach((p) => {
+      const key = p._rating.toFixed(2);
+      if (!buckets[key]) buckets[key] = [];
+      buckets[key].push(p);
+    });
+    ordered = [];
+    Object.keys(buckets)
+      .sort((a, b) => parseFloat(a) - parseFloat(b))
+      .forEach((key) => {
+        ordered.push(...shuffleArray(buckets[key]));
+      });
+  } else {
+    ordered = shuffleArray(enriched);
+  }
+
+  // 스네이크(지그재그) 배정
+  const groups = Array.from({ length: k }, () => []);
+  let idx = 0;
+  let pot = 0;
+  while (idx < n) {
+    const active = [];
+    for (let g = 0; g < k; g++) {
+      if (groups[g].length < targetSizes[g]) active.push(g);
+    }
+    if (active.length === 0) break;
+    if (pot % 2 === 1) active.reverse();
+    for (let a = 0; a < active.length && idx < n; a++) {
+      groups[active[a]].push(ordered[idx++]);
+    }
+    pot++;
+  }
+
+  // 같은 클럽 분산 최적화 (기본클럽 제외, 실력 균형을 해치지 않는 범위에서 최적 맞교환)
+  const calcGroupConflict = (arr) => {
+    const counts = {};
+    for (let i = 0; i < arr.length; i++) {
+      const c = arr[i].club || DEFAULT_CLUB_KEY;
+      if (c === DEFAULT_CLUB_KEY) continue;
+      counts[c] = (counts[c] || 0) + 1;
+    }
+    let pairs = 0;
+    Object.values(counts).forEach((cnt) => {
+      if (cnt > 1) pairs += (cnt * (cnt - 1)) / 2;
+    });
+    return pairs;
+  };
+
+  if (avoidSameClub && k > 1) {
+    const maxAllowedDiff = balanceSkill ? 1.2 : 100000;
+    for (let iter = 0; iter < 250; iter++) {
+      let totalConf = 0;
+      const groupConfs = groups.map((g) => {
+        const c = calcGroupConflict(g);
+        totalConf += c;
+        return c;
+      });
+      if (totalConf === 0) break;
+
+      let bestSwap = null;
+      let bestGain = 0;
+      let bestDiff = Infinity;
+
+      for (let g1 = 0; g1 < k; g1++) {
+        for (let g2 = g1 + 1; g2 < k; g2++) {
+          if (groupConfs[g1] === 0 && groupConfs[g2] === 0) continue;
+          const beforePair = groupConfs[g1] + groupConfs[g2];
+
+          for (let i1 = 0; i1 < groups[g1].length; i1++) {
+            const p1 = groups[g1][i1];
+            for (let i2 = 0; i2 < groups[g2].length; i2++) {
+              const p2 = groups[g2][i2];
+              if (p1.club === p2.club) continue;
+              const diff = Math.abs(p1._rating - p2._rating);
+              if (diff > maxAllowedDiff) continue;
+
+              // 임시 맞교환 평가
+              groups[g1][i1] = p2;
+              groups[g2][i2] = p1;
+              const afterPair = calcGroupConflict(groups[g1]) + calcGroupConflict(groups[g2]);
+              groups[g1][i1] = p1;
+              groups[g2][i2] = p2;
+
+              const gain = beforePair - afterPair;
+              if (gain > 0) {
+                if (gain > bestGain || (gain === bestGain && diff < bestDiff)) {
+                  bestGain = gain;
+                  bestDiff = diff;
+                  bestSwap = { g1, i1, g2, i2 };
+                }
+              }
+            }
+          }
+        }
+      }
+
+      if (!bestSwap) break;
+      const { g1, i1, g2, i2 } = bestSwap;
+      const tmp = groups[g1][i1];
+      groups[g1][i1] = groups[g2][i2];
+      groups[g2][i2] = tmp;
+    }
+  }
+
+  // 조 이름 생성 (기존 유지 조 이름과 중복 방지)
+  const usedNames = new Set((existingNames || []).map((x) => String(x || '').trim()));
+  const formatAlphaLabel = (num) => {
+    let nVal = num;
+    let label = '';
+    while (nVal > 0) {
+      const rem = (nVal - 1) % 26;
+      label = String.fromCharCode(65 + rem) + label;
+      nVal = Math.floor((nVal - 1) / 26);
+    }
+    return `${groupPrefix}${label}조`;
+  };
+
+  let cursor = Math.max(1, parseInt(startNumber, 10) || 1);
+  return groups.map((g, gIdx) => {
+    let candidate = namingStyle === 'alpha' ? formatAlphaLabel(cursor) : `${groupPrefix}${cursor}조`;
+    while (usedNames.has(candidate)) {
+      cursor += 1;
+      candidate = namingStyle === 'alpha' ? formatAlphaLabel(cursor) : `${groupPrefix}${cursor}조`;
+    }
+    usedNames.add(candidate);
+    cursor += 1;
+    return {
+      tempId: `auto_prev_${gIdx}`,
+      name: candidate,
+      players: sortPlayers(g).map((p) => p.name)
+    };
   });
 }
 
@@ -846,7 +1130,9 @@ export const translations = {
     playerTeamLabel: '팀명 (단체전 구분)',
     playerTeamPlaceholder: '예: 청마산성 A팀 (개인전 전용이면 비워둠)',
     playerDetailRatingLabel: '세부 부수 조정 (부수.0 ~ 부수.9 · 운영자 전용 열람)',
-    playerDetailRatingPlaceholder: '예: 7.5 (조편성 시 실력 균등 배정용)',
+    playerDetailRatingPlaceholder: '예: 7.2 (숫자가 낮을수록 상위 실력)',
+    playerDetailRatingGuide: '※ 숫자가 낮을수록 상위 실력입니다. (.0 최상위 · .5 보통 · .9 하위 / 예: 7.2부가 7.7부보다 실력이 높으며, 이름의 "+" 표기는 해당 부수 상위 .2로 자동 반영됩니다.)',
+    autoGroupBtn: '🪄 자동 조 편성',
     playerNoteLabel: '비고',
     playerNotePlaceholder: '특이사항 메모 (예: 전형, 연락처 등)',
     saveChanges: '수정 완료',
@@ -1070,7 +1356,9 @@ export const translations = {
     playerTeamLabel: 'Team Name (For Team Events)',
     playerTeamPlaceholder: 'e.g., Team A (Optional)',
     playerDetailRatingLabel: 'Detail Rating (0.0 ~ 9.9 · Admin Only)',
-    playerDetailRatingPlaceholder: 'e.g., 7.5 (For balanced group seeding)',
+    playerDetailRatingPlaceholder: 'e.g., 7.2 (Lower number = higher skill)',
+    playerDetailRatingGuide: '※ Lower number means higher skill (.0 top · .5 average · .9 lower / e.g., 7.2 is stronger than 7.7; "+" in name counts as upper .2).',
+    autoGroupBtn: '🪄 Auto Group',
     playerNoteLabel: 'Note',
     playerNotePlaceholder: 'Additional notes',
     saveChanges: 'Save Changes',
