@@ -67,7 +67,8 @@ import {
   TournamentFormModal,
   TournamentOverviewScreen,
   TournamentRegistrationScreen,
-  TournamentBracketOverviewScreen
+  TournamentBracketOverviewScreen,
+  TournamentResultsScreen
 } from './tournamentInfoScreens';
 
 export default function App() {
@@ -351,6 +352,8 @@ export default function App() {
     [tournaments, selectedTournamentId]
   );
 
+  const isTournamentClosed = Boolean(activeTournament?.isClosed);
+
   const allowLeagueSelfScore =
     activeTournament?.details?.allowLeagueSelfScore ??
     (activeTournament?.details?.allowPlayerSelfScore !== false);
@@ -367,6 +370,7 @@ export default function App() {
           isAdmin,
           isStaffScorer,
           playerScorer,
+          isTournamentClosed,
           activeTourneyId: activeTournament?.id || null,
           activeTournamentAllowSelfScore,
           allowLeagueSelfScore,
@@ -378,6 +382,7 @@ export default function App() {
       isAdmin,
       isStaffScorer,
       playerScorer,
+      isTournamentClosed,
       activeTournament?.id,
       activeTournamentAllowSelfScore,
       allowLeagueSelfScore,
@@ -409,6 +414,7 @@ export default function App() {
       }
 
       for (const tourney of tournaments) {
+        if (tourney.isClosed) continue;
         let changed = false;
 
         const updatedLeague = (tourney.leagueSessions || []).map((g) => {
@@ -568,6 +574,10 @@ export default function App() {
 
   const handleDeleteTournament = (tourney) => {
     if (!isAdmin) return;
+    if (tourney?.isClosed && !isSuperAdmin) {
+      showNotice(t('notice'), t('tourneyClosedNotice'));
+      return;
+    }
     confirmAction(
       t('deleteTourneyTitle'),
       t('deleteTourneyMsg', { name: tourney.name }),
@@ -600,6 +610,10 @@ export default function App() {
 
   const handleUpdateTournamentInfo = async ({ name, details }) => {
     if (!activeTournament || !isAdmin) return false;
+    if (activeTournament.isClosed) {
+      showNotice(t('notice'), t('tourneyClosedNotice'));
+      return false;
+    }
     setSyncStatus('saving');
     try {
       await updateDoc(doc(db, 'tournaments', activeTournament.id), {
@@ -621,6 +635,10 @@ export default function App() {
 
   const handleUpdateRegistrations = async (nextRegistrationsOrUpdater) => {
     if (!activeTournament) return false;
+    if (activeTournament.isClosed) {
+      showNotice(t('notice'), t('tourneyClosedNotice'));
+      return false;
+    }
     setSyncStatus('saving');
     try {
       const tourneyRef = doc(db, 'tournaments', activeTournament.id);
@@ -628,7 +646,7 @@ export default function App() {
         let aborted = false;
         await runTransaction(db, async (tx) => {
           const snap = await tx.get(tourneyRef);
-          if (!snap.exists()) {
+          if (!snap.exists() || snap.data()?.isClosed) {
             aborted = true;
             return;
           }
@@ -662,7 +680,7 @@ export default function App() {
 
   const handleUpdateLeagueSessions = useCallback(
     async (updater) => {
-      if (!activeTournament) return;
+      if (!activeTournament || activeTournament.isClosed) return;
       const current = activeTournament.leagueSessions || createDefaultLeagueSessions();
       const next = typeof updater === 'function' ? updater(current) : updater;
       setSyncStatus('saving');
@@ -681,7 +699,7 @@ export default function App() {
 
   const handleUpdateTourneySessions = useCallback(
     async (updater) => {
-      if (!activeTournament) return;
+      if (!activeTournament || activeTournament.isClosed) return;
       const current = activeTournament.tourneySessions || createDefaultTourneySessions(t);
       const next = typeof updater === 'function' ? updater(current) : updater;
       setSyncStatus('saving');
@@ -700,7 +718,7 @@ export default function App() {
 
   const handleUpdateRankingSystem = useCallback(
     async (nextSystem) => {
-      if (!activeTournament) return;
+      if (!activeTournament || activeTournament.isClosed) return;
       try {
         await updateDoc(doc(db, 'tournaments', activeTournament.id), {
           rankingSystem: nextSystem,
@@ -713,7 +731,7 @@ export default function App() {
 
   const handleUpdateSavedBrackets = useCallback(
     async (updater) => {
-      if (!activeTournament) return;
+      if (!activeTournament || activeTournament.isClosed) return;
       const current = activeTournament.savedBrackets || [];
       const next = typeof updater === 'function' ? updater(current) : updater;
       try {
@@ -729,7 +747,7 @@ export default function App() {
   // 운영자 전용: 리그전/토너먼트 참가자 전체 본인 경기 진행자 권한 ON/OFF 실시간 토글
   const handleToggleSelfScorePermission = useCallback(
     async (stage) => {
-      if (!isAdmin || !activeTournament?.id) return;
+      if (!isAdmin || !activeTournament?.id || activeTournament.isClosed) return;
       const d = {
         ...createDefaultTourneyDetails(),
         ...(activeTournament.details || {})
@@ -760,11 +778,51 @@ export default function App() {
     [isAdmin, activeTournament, t]
   );
 
+  // 운영자 이상 전용: 최종 대회 종료 및 영구 잠금
+  const handleCloseTournament = useCallback(async () => {
+    if (!isAdmin || !activeTournament?.id || activeTournament.isClosed) return false;
+    setSyncStatus('saving');
+    try {
+      await updateDoc(doc(db, 'tournaments', activeTournament.id), {
+        isClosed: true,
+        closedAt: Date.now(),
+        closedBy: userProfileName || currentUser?.email || t('roleAdminShort'),
+        updatedAt: Date.now()
+      });
+      setSyncStatus('saved');
+      return true;
+    } catch (e) {
+      setSyncStatus('error');
+      showNotice(t('error'), t('closeTourneyErr', { msg: e?.message || '' }));
+      return false;
+    }
+  }, [isAdmin, activeTournament, userProfileName, currentUser?.email, t]);
+
+  // 최고 관리자 전용: 종료된 대회 잠금 해제
+  const handleReopenTournament = useCallback(async () => {
+    if (!isSuperAdmin || !activeTournament?.id || !activeTournament.isClosed) return false;
+    setSyncStatus('saving');
+    try {
+      await updateDoc(doc(db, 'tournaments', activeTournament.id), {
+        isClosed: false,
+        reopenedAt: Date.now(),
+        reopenedBy: userProfileName || currentUser?.email || t('superAdminName'),
+        updatedAt: Date.now()
+      });
+      setSyncStatus('saved');
+      return true;
+    } catch (e) {
+      setSyncStatus('error');
+      showNotice(t('error'), t('closeTourneyErr', { msg: e?.message || '' }));
+      return false;
+    }
+  }, [isSuperAdmin, activeTournament, userProfileName, currentUser?.email, t]);
+
   // 리그 개별 경기 점수 원자적 업데이트 (Firestore 트랜잭션 + 경기별 권한 검증 + 입력자 기록)
   const handleUpdateLeagueMatchScore = useCallback(
     async (sessionId, matchId, s1, s2) => {
       const tourneyId = activeTournament?.id;
-      if (!tourneyId) return;
+      if (!tourneyId || activeTournament?.isClosed) return;
       setSyncStatus('saving');
       try {
         const tourneyRef = doc(db, 'tournaments', tourneyId);
@@ -773,6 +831,10 @@ export default function App() {
           const snap = await tx.get(tourneyRef);
           if (!snap.exists()) return;
           const data = snap.data();
+          if (data.isClosed) {
+            denied = true;
+            return;
+          }
           const current = Array.isArray(data.leagueSessions) ? data.leagueSessions : [];
           const next = current.map((session) => {
             if (session.id !== sessionId) return session;
@@ -1018,8 +1080,9 @@ export default function App() {
       isPlayerScorer,
       isScorer,
       playerScorer,
-      canScore: isAdmin || isScorer,
+      canScore: !isTournamentClosed && (isAdmin || isScorer),
       canScoreMatch,
+      isTournamentClosed,
       allowLeagueSelfScore,
       allowTourneySelfScore,
       scorerDisplayName,
@@ -1036,6 +1099,7 @@ export default function App() {
       isPlayerScorer,
       isScorer,
       playerScorer,
+      isTournamentClosed,
       canScoreMatch,
       allowLeagueSelfScore,
       allowTourneySelfScore,
@@ -1050,6 +1114,9 @@ export default function App() {
     () => ({
       activeTournament,
       tournament: activeTournament,
+      isTournamentClosed,
+      onCloseTournament: handleCloseTournament,
+      onReopenTournament: handleReopenTournament,
       globalPlayers,
       setGlobalPlayers: saveGlobalPlayers,
       globalClubs,
@@ -1076,6 +1143,9 @@ export default function App() {
     }),
     [
       activeTournament,
+      isTournamentClosed,
+      handleCloseTournament,
+      handleReopenTournament,
       globalPlayers,
       saveGlobalPlayers,
       globalClubs,
@@ -1410,18 +1480,26 @@ export default function App() {
                           setPlaySubView('hub');
                         }}
                       >
-                        {/* 1. 대회명 */}
-                        <Text
-                          style={{
-                            fontSize: 17,
-                            fontWeight: '700',
-                            color: '#0F172A',
-                            letterSpacing: -0.2,
-                            marginBottom: 8
-                          }}
-                        >
-                          {item.name}
-                        </Text>
+                        {/* 1. 대회명 및 종료 배지 */}
+                        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                          <Text
+                            style={{
+                              fontSize: 17,
+                              fontWeight: '700',
+                              color: '#0F172A',
+                              letterSpacing: -0.2
+                            }}
+                          >
+                            {item.name}
+                          </Text>
+                          {Boolean(item.isClosed) && (
+                            <View style={styles.statusBadgeClosed}>
+                              <Text style={{ fontSize: 11, fontWeight: '700', color: '#FFFFFF' }}>
+                                {t('closedBadge')}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
 
                         {/* 2. 날짜 · 장소 · 참가 인원 메타 칩 */}
                         <View
@@ -1486,7 +1564,7 @@ export default function App() {
 
                       {/* 우측 액션 (삭제 또는 이동 화살표) */}
                       <View style={{ alignItems: 'flex-end', gap: 8 }}>
-                        {isAdmin ? (
+                        {isAdmin && (!item.isClosed || isSuperAdmin) ? (
                           <TouchableOpacity
                             style={{
                               paddingVertical: 5,
@@ -1607,6 +1685,19 @@ export default function App() {
       );
     }
 
+    // 메뉴 5: 대회 결과 (토너먼트 조별 1위·2위·공동 3위 최종 결과 & 최종 종료 잠금)
+    if (activeTourneyTab === 'results') {
+      return (
+        <TournamentResultsScreen
+          tournament={activeTournament}
+          onSelectTab={handleSelectTopTab}
+          onBackToList={handleBackToTournamentList}
+          onCloseTournament={handleCloseTournament}
+          onReopenTournament={handleReopenTournament}
+        />
+      );
+    }
+
     // 메뉴 4: 대회보기 (실시간 리그전 / 토너먼트 / 선수 DB / 사용설명서)
     const pendingCount = (activeTournament.registrations || []).filter(
       (r) => r.status === 'pending'
@@ -1680,12 +1771,16 @@ export default function App() {
     }
 
     // '대회보기(play)' 기본 허브 화면
-    const leagueBtnLabel = isAdmin
+    const leagueBtnLabel = isTournamentClosed
+      ? t('leagueSpectateBtn')
+      : isAdmin
       ? t('leagueBtn')
       : isScorer
       ? t('leagueScoreBtn')
       : t('leagueSpectateBtn');
-    const tourneyBtnLabel = isAdmin
+    const tourneyBtnLabel = isTournamentClosed
+      ? t('tournamentSpectateBtn')
+      : isAdmin
       ? t('tournamentBtn')
       : isScorer
       ? t('tournamentScoreBtn')
@@ -1719,9 +1814,21 @@ export default function App() {
             {activeTournament.name}
           </Text>
 
-          <View style={styles.dashboardLockSummaryPill}>
-            <Text style={styles.dashboardLockSummaryText}>
-              {isAdmin
+          <View
+            style={[
+              styles.dashboardLockSummaryPill,
+              isTournamentClosed && { backgroundColor: '#1E293B', borderColor: '#0F172A' }
+            ]}
+          >
+            <Text
+              style={[
+                styles.dashboardLockSummaryText,
+                isTournamentClosed && { color: '#FFFFFF' }
+              ]}
+            >
+              {isTournamentClosed
+                ? t('tourneyClosedBanner')
+                : isAdmin
                 ? t('playModeAdminPill')
                 : isPlayerScorer
                 ? playerScorer.scope === 'all'

@@ -422,6 +422,7 @@ export function isPlayerInMatch(match, playerName) {
 // 개별 경기 점수/승자 입력 권한 판별 (운영자 · 스태프 진행자 · 선수 DB 지정 진행자 · 참가 선수 본인)
 export function canPlayerScoreMatch(match, authState, stage = 'any') {
   if (!match || !authState) return false;
+  if (authState.isTournamentClosed) return false;
   if (authState.isAdmin || authState.isStaffScorer) return true;
   const ps = authState.playerScorer;
   if (!ps || !ps.name) return false;
@@ -1104,6 +1105,83 @@ export function getStandardBracketOrder(size) {
   return order;
 }
 
+// 토너먼트 부서(조)별 1위(우승)·2위(준우승)·공동 3위 자동 추출 헬퍼
+export function extractTournamentDivisionRanking(session) {
+  if (!session) {
+    return {
+      id: '',
+      name: '',
+      size: 0,
+      status: 'waiting',
+      winner: null,
+      runnerUp: null,
+      thirds: [],
+      finalScore: ''
+    };
+  }
+  const rounds = deserializeRoundsFromFirestore(session.rounds, session.roundsMap);
+  const size = session.size || (rounds[0] ? rounds[0].length * 2 : 0);
+  if (!Array.isArray(rounds) || rounds.length === 0) {
+    return {
+      id: session.id || '',
+      name: session.name || '',
+      size,
+      status: 'waiting',
+      winner: null,
+      runnerUp: null,
+      thirds: [],
+      finalScore: ''
+    };
+  }
+
+  const isRealPlayer = (p) => Boolean(p && p !== 'BYE' && p !== 'WAITING');
+  const finalMatch = rounds[rounds.length - 1]?.[0] || null;
+  const semiRound = rounds.length >= 2 ? rounds[rounds.length - 2] : null;
+
+  const thirds = [];
+  if (Array.isArray(semiRound)) {
+    semiRound.forEach((m) => {
+      if (m && isRealPlayer(m.winner)) {
+        const loser = m.p1 === m.winner ? m.p2 : m.p1;
+        if (isRealPlayer(loser) && !thirds.includes(loser)) {
+          thirds.push(loser);
+        }
+      }
+    });
+  }
+
+  let winner = null;
+  let runnerUp = null;
+  let finalScore = '';
+  let status = 'in_progress';
+
+  if (finalMatch && isRealPlayer(finalMatch.winner)) {
+    winner = finalMatch.winner;
+    const rawRunnerUp = finalMatch.p1 === winner ? finalMatch.p2 : finalMatch.p1;
+    runnerUp = isRealPlayer(rawRunnerUp) ? rawRunnerUp : null;
+    status = 'completed';
+
+    const s1 = finalMatch.s1 !== undefined && finalMatch.s1 !== null ? String(finalMatch.s1).trim() : '';
+    const s2 = finalMatch.s2 !== undefined && finalMatch.s2 !== null ? String(finalMatch.s2).trim() : '';
+    if (s1 !== '' || s2 !== '') {
+      const wScore = finalMatch.p1 === winner ? (s1 || '0') : (s2 || '0');
+      const lScore = finalMatch.p1 === winner ? (s2 || '0') : (s1 || '0');
+      finalScore = `${wScore} : ${lScore}`;
+    }
+  }
+
+  return {
+    id: session.id || '',
+    name: session.name || '',
+    size,
+    status,
+    winner,
+    runnerUp,
+    thirds,
+    finalScore
+  };
+}
+
 export function createDefaultLeagueSessions() {
   return [{ id: 'g1', name: '1조', players: [], matches: [], tieBreakers: {} }];
 }
@@ -1474,6 +1552,7 @@ export const translations = {
     navRegistrationPending: '신청/조회/수정 ({count})',
     navBracketOverview: '전체 대진표 현황',
     navPlay: '대회보기',
+    navResults: '대회 결과',
     tourneyDetailDefault: '대회 상세',
     formEditTitle: '✏️ 대회 현황 정보 수정',
     formCreateTitle: '🏆 새 대회 개설 및 현황 등록',
@@ -1804,7 +1883,42 @@ export const translations = {
     selfScoreToggleSubOn: 'ON: 참가 선수가 휴대폰 뒷 4자리(또는 PIN)로 로그인해 본인 출전 경기만 입력 가능',
     selfScoreToggleSubOff: 'OFF: 운영자·지정 진행자만 입력 가능 (일반 참가자 점수 입력 제한)',
     leagueSelfScorePausedBanner: '🔒 현재 리그전은 운영자에 의해 참가 선수 본인 점수 입력이 OFF 상태입니다.',
-    tourneySelfScorePausedBanner: '🔒 현재 토너먼트는 운영자에 의해 참가 선수 본인 승자 입력이 OFF 상태입니다.'
+    tourneySelfScorePausedBanner: '🔒 현재 토너먼트는 운영자에 의해 참가 선수 본인 승자 입력이 OFF 상태입니다.',
+    tourneySummaryBtn: '🏆 전체 조 순위',
+    tourneySummaryTitle: '🏆 토너먼트 조(부서)별 순위표',
+    tourneyResultsPageTitle: '🏆 대회 최종 결과',
+    tourneyResultsPageSub: '토너먼트 조(부서)별 1위 · 2위 · 공동 3위 최종 입상 현황',
+    rank1Label: '1위 (우승)',
+    rank2Label: '2위 (준우승)',
+    rank3Label: '3위 (공동)',
+    divStatusCompleted: '✅ 경기 완료',
+    divStatusInProgress: '⏳ 경기 진행 중',
+    divStatusWaiting: '대진 미편성',
+    noTourneyDivisions: '등록된 토너먼트 조(부서)가 없습니다.',
+    finalScoreLabel: '결승 {score}',
+    allResultsShareTitle: '🏆 [{name}] 최종 대회 결과',
+    allResultsCopied: '전체 대회 결과가 클립보드에 복사되었습니다.',
+    closedBadge: '🔒 대회 종료',
+    ongoingBadge: '🟢 진행 중',
+    closedTag: '(종료)',
+    tourneyClosedBanner: '🔒 최종 종료된 대회입니다 — 모든 기록이 잠금 처리되어 수정할 수 없습니다.',
+    tourneyClosedNotice: '최종 종료된 대회는 수정할 수 없습니다.',
+    tourneyClosedRegNotice: '🔒 대회가 최종 종료되어 신규 신청 및 수정·승인이 마감되었습니다.',
+    closeTourneySectionTitle: '🔒 최종 대회 종료 및 잠금 관리 (운영자 이상)',
+    closeTourneyDesc: '모든 경기를 마친 뒤 대회를 종료하면 현황·참가신청·리그전·토너먼트의 모든 수정과 점수 변경이 차단되어 최종 결과가 영구 보존됩니다.',
+    closeTourneyBtn: '🔒 대회 최종 종료 및 잠금',
+    closeTourneyConfirmTitle: '최종 대회 종료 및 잠금',
+    closeTourneyConfirmMsg: '[{name}] 대회를 최종 종료하고 수정 불가 상태로 잠그시겠습니까?\n종료 후에는 모든 경기 점수, 대진표, 참가 신청, 대회 현황을 수정할 수 없습니다.',
+    closeTourneyDoneTitle: '대회 종료 완료',
+    closeTourneyDoneMsg: '[{name}] 대회가 최종 종료되어 수정 불가 상태로 잠금 처리되었습니다.',
+    closeTourneyMeta: '종료 일시: {date} · 처리자: {by}',
+    closeTourneyErr: '대회 종료 처리 중 오류가 발생했습니다: {msg}',
+    reopenTourneyBtn: '🔓 종료 잠금 해제 (최고관리자 전용)',
+    reopenTourneyConfirmTitle: '대회 종료 잠금 해제',
+    reopenTourneyConfirmMsg: '[{name}] 대회의 종료 잠금을 해제하고 다시 수정 가능 상태로 전환하시겠습니까?',
+    reopenTourneyDoneTitle: '잠금 해제 완료',
+    reopenTourneyDoneMsg: '[{name}] 대회가 다시 수정 가능한 상태로 전환되었습니다.',
+    goToResultsBtn: '🏆 대회 결과 보기'
   },
   en: {
     appName: 'Table Tennis Live Manager',
@@ -2110,6 +2224,7 @@ export const translations = {
     navRegistrationPending: 'Register / Check ({count})',
     navBracketOverview: 'All Brackets',
     navPlay: 'Live Play',
+    navResults: 'Results',
     tourneyDetailDefault: 'Tournament Details',
     formEditTitle: '✏️ Edit Tournament Info',
     formCreateTitle: '🏆 Create New Tournament',
@@ -2440,7 +2555,42 @@ export const translations = {
     selfScoreToggleSubOn: 'ON: Players can log in with phone last 4 digits (or PIN) to score their own matches only',
     selfScoreToggleSubOff: 'OFF: Operators & designated scorers only (general player scoring locked)',
     leagueSelfScorePausedBanner: '🔒 Player self-scoring is currently turned OFF for League by the operator.',
-    tourneySelfScorePausedBanner: '🔒 Player self-scoring is currently turned OFF for Tournament by the operator.'
+    tourneySelfScorePausedBanner: '🔒 Player self-scoring is currently turned OFF for Tournament by the operator.',
+    tourneySummaryBtn: '🏆 Division Ranks',
+    tourneySummaryTitle: '🏆 Tournament Division Standings',
+    tourneyResultsPageTitle: '🏆 Final Tournament Results',
+    tourneyResultsPageSub: '1st, 2nd, and Joint 3rd Place Standings by Division',
+    rank1Label: '1st (Champion)',
+    rank2Label: '2nd (Runner-up)',
+    rank3Label: '3rd (Joint)',
+    divStatusCompleted: '✅ Completed',
+    divStatusInProgress: '⏳ In Progress',
+    divStatusWaiting: 'Not Started',
+    noTourneyDivisions: 'No tournament divisions registered.',
+    finalScoreLabel: 'Final {score}',
+    allResultsShareTitle: '🏆 [{name}] Final Tournament Results',
+    allResultsCopied: 'Final tournament results copied to clipboard.',
+    closedBadge: '🔒 Closed',
+    ongoingBadge: '🟢 Ongoing',
+    closedTag: '(Closed)',
+    tourneyClosedBanner: '🔒 Tournament Closed — All records are locked and cannot be modified.',
+    tourneyClosedNotice: 'This tournament is closed and cannot be modified.',
+    tourneyClosedRegNotice: '🔒 Tournament is closed. Registration and editing are locked.',
+    closeTourneySectionTitle: '🔒 Finalize & Lock Tournament (Operators)',
+    closeTourneyDesc: 'Closing the tournament locks all info, registrations, league scores, and knockout brackets so final records are permanently preserved.',
+    closeTourneyBtn: '🔒 Close & Lock Tournament',
+    closeTourneyConfirmTitle: 'Close & Lock Tournament',
+    closeTourneyConfirmMsg: 'Close and lock [{name}]?\nOnce closed, no scores, brackets, registrations, or tournament details can be edited.',
+    closeTourneyDoneTitle: 'Tournament Closed',
+    closeTourneyDoneMsg: '[{name}] has been closed and locked as read-only.',
+    closeTourneyMeta: 'Closed at: {date} · By: {by}',
+    closeTourneyErr: 'Failed to close tournament: {msg}',
+    reopenTourneyBtn: '🔓 Unlock Tournament (Super Admin Only)',
+    reopenTourneyConfirmTitle: 'Unlock Closed Tournament',
+    reopenTourneyConfirmMsg: 'Unlock [{name}] and allow editing again?',
+    reopenTourneyDoneTitle: 'Tournament Unlocked',
+    reopenTourneyDoneMsg: '[{name}] is now open for editing again.',
+    goToResultsBtn: '🏆 View Results'
   }
 };
 
@@ -2837,6 +2987,32 @@ export const styles = StyleSheet.create({
     paddingHorizontal: 9,
     paddingVertical: 3,
     borderRadius: 999
+  },
+  statusBadgeClosed: {
+    backgroundColor: '#1E293B',
+    borderColor: '#0F172A',
+    borderWidth: 1,
+    paddingHorizontal: 10,
+    paddingVertical: 3,
+    borderRadius: 999
+  },
+  closedBannerBar: {
+    backgroundColor: '#1E293B',
+    paddingVertical: 7,
+    paddingHorizontal: 14,
+    alignItems: 'center',
+    justifyContent: 'center'
+  },
+  podiumRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+    marginBottom: 8
   },
 
   // --- 버튼 · 태그 · 라디오 ---

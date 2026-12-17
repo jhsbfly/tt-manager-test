@@ -52,6 +52,7 @@ import {
   getColorForPlayer,
   calculateStandingsData,
   getStandardBracketOrder,
+  extractTournamentDivisionRanking,
   TranslationContext,
   AuthContext,
   TournamentContext,
@@ -1406,11 +1407,14 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     playerScorer,
     canScore,
     canScoreMatch,
+    isTournamentClosed,
     allowTourneySelfScore,
     scorerDisplayName,
     activeTourneyId
   } = useContext(AuthContext);
-  const canFullSync = isAdmin || isStaffScorer || (isPlayerScorer && playerScorer?.scope === 'all');
+  const isClosed = Boolean(isTournamentClosed);
+  const canEditTourney = isAdmin && !isClosed;
+  const canFullSync = !isClosed && (isAdmin || isStaffScorer || (isPlayerScorer && playerScorer?.scope === 'all'));
   const {
     globalPlayers,
     leagueSessions,
@@ -1429,15 +1433,17 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
   const [showAddDivModal, setShowAddDivModal] = useState(false);
   const [newDivName, setNewDivName] = useState('');
 
-  // 승자 선택 · 세트 점수 입력 및 1:1 기록지 모달
+  // 승자 선택 · 세트 점수 입력 · 전체 조 순위표 및 1:1 기록지 모달
   const [selectedMatchInfo, setSelectedMatchInfo] = useState(null);
   const [modalScore1, setModalScore1] = useState('');
   const [modalScore2, setModalScore2] = useState('');
   const [modalPickedWinner, setModalPickedWinner] = useState(null);
   const [isTourneySaveModal, setIsTourneySaveModal] = useState(false);
+  const [isTourneySummaryModal, setIsTourneySummaryModal] = useState(false);
 
   const bracketCaptureRef = useRef(null);
   const scorecardCaptureRef = useRef(null);
+  const tourneySummaryCaptureRef = useRef(null);
 
   const sessions = Array.isArray(tourneySessions) ? tourneySessions : [];
   const baseActiveSession = useMemo(() => {
@@ -1521,13 +1527,13 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
   const hasBracket = activeRounds.length > 0;
   const isLocked = Boolean(activeSession?.isLocked || hasBracket);
 
-  // 실제 표시 화면 결정 (비관리자 또는 대진표 생성 완료 시 기본적으로 대진표 화면 표시)
+  // 실제 표시 화면 결정 (종료된 대회·비관리자 또는 대진표 생성 완료 시 기본적으로 대진표 화면 표시)
   const effectiveView = useMemo(() => {
-    if (!isAdmin) return 'bracket';
+    if (!canEditTourney) return 'bracket';
     if (viewMode === 'setup') return 'setup';
     if (viewMode === 'bracket') return 'bracket';
     return hasBracket ? 'bracket' : 'setup';
-  }, [isAdmin, viewMode, hasBracket]);
+  }, [canEditTourney, viewMode, hasBracket]);
 
   const allPlayerNames = useMemo(() => {
     return sortPlayers(globalPlayers || []).map((p) => (typeof p === 'string' ? p : p.name));
@@ -1536,7 +1542,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
   // Firestore 이중 자동 저장 헬퍼 (tournaments/{id} + tournaments/{id}/brackets/{safeDivision})
   const saveTournamentBracket = useCallback(
     async (nextAllSessions, targetSession) => {
-      if (!canScore || !activeTourneyId || !targetSession) return;
+      if (isClosed || !canScore || !activeTourneyId || !targetSession) return;
       setSyncStatus('saving');
       try {
         const division = targetSession.name;
@@ -1603,7 +1609,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
 
   // 새 부서(토너먼트 탭) 추가
   const handleAddDivision = () => {
-    if (!isAdmin) return;
+    if (!canEditTourney) return;
     const trimmed = newDivName.trim();
     if (!trimmed) {
       showNotice(t('notice'), t('enterName'));
@@ -1638,7 +1644,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
 
   // 부서 삭제 (서브컬렉션 brackets/{division} 포함 정리)
   const handleDeleteDivision = (targetSession) => {
-    if (!isAdmin || !targetSession || sessions.length <= 1) return;
+    if (!canEditTourney || !targetSession || sessions.length <= 1) return;
     if (
       targetSession.isLocked ||
       deserializeRoundsFromFirestore(targetSession.rounds, targetSession.roundsMap).length > 0
@@ -1674,7 +1680,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
 
   // 리그전 예선 결과 자동 불러오기
   const handleImportFromLeague = () => {
-    if (!isAdmin || !activeSession) return;
+    if (!canEditTourney || !activeSession) return;
     if (isLocked) {
       showNotice(t('bracketLockedAlertTitle'), t('bracketLockedAlertDesc'));
       return;
@@ -1766,7 +1772,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
 
   // 대진표 생성 실행 (생성 후 즉시 Firestore 자동 저장 + 잠금 보호)
   const handleGenerateBracket = () => {
-    if (!isAdmin || !activeSession) return;
+    if (!canEditTourney || !activeSession) return;
     if (isLocked) {
       showNotice(t('bracketLockedAlertTitle'), t('bracketLockedAlertDesc'));
       return;
@@ -1910,7 +1916,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
 
   // 승자 선택 · 세트 점수 저장 및 번복 (최고 관리자·운영자·진행자·본인 출전 선수 가능 + 트랜잭션 동시성 보호)
   const handleSelectWinner = (winnerName, rawS1 = '', rawS2 = '') => {
-    if (!activeSession || !selectedMatchInfo) return;
+    if (isClosed || !activeSession || !selectedMatchInfo) return;
     if (!winnerName || winnerName === 'WAITING' || winnerName === 'BYE') {
       showNotice(t('notice'), t('tourneySelectWinnerRequired'));
       return;
@@ -1955,7 +1961,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
 
         await runTransaction(db, async (tx) => {
           const snap = await tx.get(tourneyRef);
-          if (!snap.exists()) return;
+          if (!snap.exists() || snap.data()?.isClosed) return;
           const serverSessions = deserializeTourneySessionsFromFirestore(snap.data().tourneySessions);
           const nextSessions = serverSessions.map((s) => {
             if (s.id !== activeSession.id) return s;
@@ -2075,7 +2081,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
 
   // 대진표 초기화 (운영자 전용 - 초기화 시에만 잠금 해제)
   const handleResetBracket = () => {
-    if (!isAdmin || !activeSession) return;
+    if (!canEditTourney || !activeSession) return;
     const doReset = () => {
       updateSingleTourneySession(
         activeSession.id,
@@ -2172,6 +2178,152 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     }
   };
 
+  // 토너먼트 전체 조(부서)별 순위표 모달 (우승·준우승·공동 3위)
+  const renderTourneySummaryModal = () =>
+    isTourneySummaryModal && (
+      <Modal
+        visible={true}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setIsTourneySummaryModal(false)}
+      >
+        <View style={styles.modalBg}>
+          <View style={[styles.modalBox, { maxWidth: 520, maxHeight: '84%', padding: 0, overflow: 'hidden' }]}>
+            <View style={{ backgroundColor: '#2563EB', paddingVertical: 16, paddingHorizontal: 18 }}>
+              <Text style={{ color: '#FFFFFF', fontSize: 16, fontWeight: '800', textAlign: 'center' }}>
+                {t('tourneySummaryTitle')}
+              </Text>
+            </View>
+            <ScrollView style={{ flex: 1 }}>
+              <View ref={tourneySummaryCaptureRef} collapsable={false} style={{ padding: 16, backgroundColor: '#FFFFFF' }}>
+                {sessions.length === 0 ? (
+                  <Text style={{ color: '#64748B', fontSize: 13, textAlign: 'center', paddingVertical: 20 }}>
+                    {t('noTourneyDivisions')}
+                  </Text>
+                ) : (
+                  sessions.map((s) => {
+                    const div = extractTournamentDivisionRanking(s);
+                    const isCompleted = div.status === 'completed';
+                    const isWaiting = div.status === 'waiting';
+                    const showThirdRow = div.size >= 4 || div.thirds.length > 0;
+                    return (
+                      <View
+                        key={`tsum-${s.id}`}
+                        style={{
+                          marginBottom: 14,
+                          backgroundColor: '#F8FAFC',
+                          borderRadius: 12,
+                          padding: 14,
+                          borderWidth: 1,
+                          borderColor: '#E2E8F0'
+                        }}
+                      >
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            marginBottom: 10,
+                            gap: 8
+                          }}
+                        >
+                          <Text style={{ fontSize: 15, fontWeight: '800', color: '#1D4ED8' }}>
+                            📌 {div.name}{div.size > 0 && !isWaiting ? ` (${t('roundOf', { size: div.size })})` : ''}
+                          </Text>
+                          <View
+                            style={
+                              isCompleted
+                                ? styles.statusBadgeApproved
+                                : isWaiting
+                                ? {
+                                    backgroundColor: '#F1F5F9',
+                                    borderWidth: 1,
+                                    borderColor: '#CBD5E1',
+                                    paddingHorizontal: 8,
+                                    paddingVertical: 2,
+                                    borderRadius: 999
+                                  }
+                                : styles.statusBadgePending
+                            }
+                          >
+                            <Text
+                              style={{
+                                fontSize: 10,
+                                fontWeight: '700',
+                                color: isCompleted ? '#047857' : isWaiting ? '#64748B' : '#B45309'
+                              }}
+                            >
+                              {isCompleted
+                                ? t('divStatusCompleted')
+                                : isWaiting
+                                ? t('divStatusWaiting')
+                                : t('divStatusInProgress')}
+                            </Text>
+                          </View>
+                        </View>
+
+                        {isWaiting ? (
+                          <Text style={{ color: '#94A3B8', fontSize: 13 }}>{t('bracketOvTourneyWaiting')}</Text>
+                        ) : (
+                          <View style={{ gap: 6 }}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                              <Text style={{ width: 92, fontSize: 12, fontWeight: '800', color: '#B45309' }}>
+                                🥇 {t('rank1Label')}
+                              </Text>
+                              <Text style={{ flex: 1, fontSize: 14, fontWeight: '800', color: '#0F172A' }}>
+                                {div.winner || t('divStatusInProgress')}
+                              </Text>
+                              {Boolean(div.finalScore) && (
+                                <Text style={{ fontSize: 11, fontWeight: '700', color: '#2563EB' }}>
+                                  ({div.finalScore})
+                                </Text>
+                              )}
+                            </View>
+                            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                              <Text style={{ width: 92, fontSize: 12, fontWeight: '700', color: '#475569' }}>
+                                🥈 {t('rank2Label')}
+                              </Text>
+                              <Text style={{ flex: 1, fontSize: 13, fontWeight: '700', color: '#334155' }}>
+                                {div.runnerUp || t('divStatusInProgress')}
+                              </Text>
+                            </View>
+                            {showThirdRow && (
+                              <View style={{ flexDirection: 'row', alignItems: 'flex-start' }}>
+                                <Text style={{ width: 92, fontSize: 12, fontWeight: '700', color: '#9A3412' }}>
+                                  🥉 {t('rank3Label')}
+                                </Text>
+                                <Text style={{ flex: 1, fontSize: 13, fontWeight: '600', color: '#475569', lineHeight: 19 }}>
+                                  {div.thirds.length > 0 ? div.thirds.join(', ') : t('divStatusInProgress')}
+                                </Text>
+                              </View>
+                            )}
+                          </View>
+                        )}
+                      </View>
+                    );
+                  })
+                )}
+              </View>
+            </ScrollView>
+            <View style={{ flexDirection: 'row', borderTopWidth: 1, borderColor: '#E2E8F0' }}>
+              <TouchableOpacity
+                style={{ flex: 1, padding: 14, backgroundColor: '#F8FAFC', alignItems: 'center' }}
+                onPress={() => setIsTourneySummaryModal(false)}
+              >
+                <Text style={{ fontWeight: '700', color: '#475569' }}>{t('close')}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={{ flex: 1, padding: 14, backgroundColor: '#2563EB', alignItems: 'center' }}
+                onPress={() => captureAndSaveImage(tourneySummaryCaptureRef, false, '토너먼트_전체순위')}
+              >
+                <Text style={{ fontWeight: '700', color: '#FFFFFF' }}>{t('saveImage')}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    );
+
   // ==========================================
   // 1) 대진표 실시간 보드 화면 (관전자·진행자·생성 완료된 운영자)
   // ==========================================
@@ -2179,7 +2331,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     return (
       <View style={styles.screenContainer}>
         <View style={[styles.header, { flexWrap: 'wrap', gap: 6 }]}>
-          {isAdmin ? (
+          {canEditTourney ? (
             <TouchableOpacity onPress={() => setViewMode('setup')}>
               <Text style={styles.backBtn}>{t('backToSetup')}</Text>
             </TouchableOpacity>
@@ -2191,7 +2343,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
 
           <Text style={[styles.headerTitle, { flexShrink: 1 }]} numberOfLines={1}>
             {t('bracketBoard', { groupName: activeSession?.name || '' })}{' '}
-            {isScorer ? t('scorerTag') : !isAdmin ? t('spectatorTag') : ''}
+            {isClosed ? t('closedTag') : isScorer ? t('scorerTag') : !isAdmin ? t('spectatorTag') : ''}
           </Text>
 
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
@@ -2223,7 +2375,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
               </TouchableOpacity>
             )}
 
-            {isAdmin && hasBracket && (
+            {canEditTourney && hasBracket && (
               <TouchableOpacity onPress={handleResetBracket}>
                 <Text style={[styles.backBtn, { color: '#EA4335' }]}>{t('reset')}</Text>
               </TouchableOpacity>
@@ -2231,7 +2383,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
           </View>
         </View>
 
-        {/* 상단 부서 전환 탭 */}
+        {/* 상단 부서 전환 탭 + 🏆 전체 조 순위 버튼 */}
         <View style={styles.sessionTabContainer}>
           <ScrollView
             horizontal
@@ -2252,10 +2404,13 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
                 </Text>
               </TouchableOpacity>
             ))}
+            <TouchableOpacity style={styles.summaryBtn} onPress={() => setIsTourneySummaryModal(true)}>
+              <Text style={styles.summaryBtnText}>{t('tourneySummaryBtn')}</Text>
+            </TouchableOpacity>
           </ScrollView>
         </View>
 
-        {isAdmin && (
+        {canEditTourney && (
           <View style={styles.operatorControlStrip}>
             <TouchableOpacity
               style={{
@@ -2695,6 +2850,8 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
           </Modal>
         )}
 
+        {renderTourneySummaryModal()}
+
         {/* 숨겨진 1:1 기록지 캡처 뷰 */}
         <View pointerEvents="none" style={{ position: 'absolute', top: -10000, left: 0, opacity: 0 }}>
           <View ref={scorecardCaptureRef} collapsable={false} style={{ width: 400, backgroundColor: '#fff', padding: 20 }}>
@@ -2782,6 +2939,9 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
           ))}
           <TouchableOpacity style={styles.sessionTabAdd} onPress={() => setShowAddDivModal(true)}>
             <Text style={styles.sessionTabAddText}>{t('addGroup')}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity style={styles.summaryBtn} onPress={() => setIsTourneySummaryModal(true)}>
+            <Text style={styles.summaryBtnText}>{t('tourneySummaryBtn')}</Text>
           </TouchableOpacity>
         </ScrollView>
       </View>
@@ -3030,6 +3190,8 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
           </TouchableOpacity>
         )}
       </ScrollView>
+
+      {renderTourneySummaryModal()}
 
       {/* 새 부서 추가 모달 */}
       {showAddDivModal && (
@@ -4497,8 +4659,11 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
     playerScorer,
     canScore,
     canScoreMatch,
+    isTournamentClosed,
     allowLeagueSelfScore
   } = useContext(AuthContext);
+  const isClosed = Boolean(isTournamentClosed);
+  const canEditLeague = isAdmin && !isClosed;
   const {
     activeTournament,
     globalPlayers,
@@ -4556,11 +4721,11 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
   const isBracketLocked = matches.length > 0;
 
   const effectiveView = useMemo(() => {
-    if (!isAdmin) return 'board';
+    if (!canEditLeague) return 'board';
     if (viewMode === 'setup') return 'setup';
     if (viewMode === 'board') return 'board';
     return matches.length > 0 ? 'board' : 'setup';
-  }, [isAdmin, viewMode, matches.length]);
+  }, [canEditLeague, viewMode, matches.length]);
 
   const clubs = useMemo(() => {
     const others = [...new Set(globalPlayers.map((p) => p.club || DEFAULT_CLUB_KEY))]
@@ -4769,7 +4934,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
   // 경기 점수 원자적 업데이트 (개별 경기 권한 검증)
   const handleScoreChange = useCallback(
     (mId, s1, s2) => {
-      if (!activeSession) return;
+      if (isClosed || !activeSession) return;
       const targetMatch = (activeSession.matches || []).find((m) => m.id === mId);
       if (!targetMatch || !canScoreMatch(targetMatch, 'league')) return;
       if (typeof updateLeagueMatchScore === 'function') {
@@ -4780,7 +4945,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
   );
 
   const updateTieBreaker = (playerName, priorityValue) => {
-    if (!isAdmin || !activeSession) return;
+    if (!canEditLeague || !activeSession) return;
     const updated = sessions.map((s) => {
       if (s.id === activeSession.id) {
         return { ...s, tieBreakers: { ...s.tieBreakers, [playerName]: parseInt(priorityValue, 10) || 0 } };
@@ -5115,7 +5280,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
     return (
       <View style={styles.screenContainer}>
         <View style={styles.header}>
-          {isAdmin ? (
+          {canEditLeague ? (
             <TouchableOpacity onPress={() => setViewMode('setup')}>
               <Text style={styles.backBtn}>{t('backToSetup')}</Text>
             </TouchableOpacity>
@@ -5126,9 +5291,9 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
           )}
           <Text style={styles.headerTitle}>
             {t('prelimBoard', { groupName: activeSession?.name || '' })}{' '}
-            {isScorer ? t('scorerTag') : !isAdmin ? t('spectatorTag') : ''}
+            {isClosed ? t('closedTag') : isScorer ? t('scorerTag') : !isAdmin ? t('spectatorTag') : ''}
           </Text>
-          {canScore ? (
+          {canScore && !isClosed ? (
             <TouchableOpacity onPress={handleSaveProgress}>
               <Text style={[styles.backBtn, { color: '#34A853' }]}>{t('saveProgress')}</Text>
             </TouchableOpacity>
@@ -5171,7 +5336,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
         </View>
 
         {/* 운영자 통합 컨트롤 바 (참가자 본인 입력 ON/OFF + 순위 기준을 한 줄로 정리) */}
-        {isAdmin && (
+        {canEditLeague && (
           <View style={styles.operatorControlStrip}>
             <TouchableOpacity
               style={{
@@ -5321,7 +5486,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
             >
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
                 <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>{t('detailedStandings')}</Text>
-                {isAdmin && hasTies && (
+                {canEditLeague && hasTies && (
                   <TouchableOpacity style={styles.summaryBtn} onPress={() => setIsTieBreakerModal(true)}>
                     <Text style={styles.summaryBtnText}>{t('tieBreakerBtn')}</Text>
                   </TouchableOpacity>
