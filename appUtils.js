@@ -923,8 +923,21 @@ export function deserializeTourneySessionsFromFirestore(rawSessions) {
   return rawSessions.map((s) => {
     const roundsArr = deserializeRoundsFromFirestore(s.rounds, s.roundsMap);
     const hasRounds = roundsArr.length > 0;
+    const hasCustomManualSeeds = Object.values(s.seeds || {}).some(
+      (v) => v && v !== 'UNSELECTED'
+    );
+    // 명시적으로 '직접 인원/시드 설정'을 선택한 경우가 아니면 '리그전 결과 불러오기'를 기본 선택
+    const resolvedImportMode =
+      s.manualModeExplicit === true
+        ? false
+        : s.importMode === true
+        ? true
+        : hasRounds || hasCustomManualSeeds
+        ? Boolean(s.importMode)
+        : true;
     return {
       ...s,
+      importMode: resolvedImportMode,
       rounds: roundsArr,
       isActive: hasRounds ? true : Boolean(s.isActive),
       isLocked: hasRounds ? true : Boolean(s.isLocked)
@@ -1103,7 +1116,8 @@ export function createDefaultTourneySessions(t) {
       name: tr('integrated'),
       isActive: false,
       isLocked: false,
-      importMode: false,
+      importMode: true,
+      manualModeExplicit: false,
       rankStart: '1',
       rankEnd: '2',
       importedPlayers: null,
@@ -1119,7 +1133,8 @@ export function createDefaultTourneySessions(t) {
       name: tr('upperBracket'),
       isActive: false,
       isLocked: false,
-      importMode: false,
+      importMode: true,
+      manualModeExplicit: false,
       rankStart: '1',
       rankEnd: '2',
       importedPlayers: null,
@@ -1135,7 +1150,8 @@ export function createDefaultTourneySessions(t) {
       name: tr('lowerBracket'),
       isActive: false,
       isLocked: false,
-      importMode: false,
+      importMode: true,
+      manualModeExplicit: false,
       rankStart: '3',
       rankEnd: '4',
       importedPlayers: null,
@@ -1306,6 +1322,7 @@ export const translations = {
     upperBracket: '상위부',
     lowerBracket: '하위부',
     noImportData: '가져올 리그전 데이터가 없거나 해당 순위 선수가 없습니다.',
+    importRequiredFirst: '먼저 [리그전 순위 자동 불러오기] 버튼을 눌러 본선 진출 명단을 불러와 주세요.',
     importSuccess: '리그전 순위를 반영하여 총 {count}명의 시드를 자동 배정했습니다.',
     maxPlayersReq: '최대 256명까지 가능합니다.',
     notFinished: '아직 결승전이 완료되지 않았습니다.',
@@ -1317,6 +1334,11 @@ export const translations = {
     roundOf: '{size}강',
     saveFullImage: '전체 대진표 이미지 저장',
     selectWinner: '승자 선택',
+    tourneyMatchModalTitle: '경기 결과 · 세트 점수 입력',
+    tourneySetScoreLabel: '세트 점수 입력',
+    tourneyWinnerLabel: '승자 선택 (세트 점수 입력 시 자동 선택)',
+    tourneySaveResultBtn: '결과 저장',
+    tourneySelectWinnerRequired: '세트 점수를 입력하거나 승자를 선택해 주세요.',
     matchScorecardTitle: '{groupName} 경기 기록지',
     matchRefAndTable: '심판: {ref} | 코트: ____',
     finalWinner: '최종 승자: ______________________ (서명)',
@@ -1936,6 +1958,7 @@ export const translations = {
     upperBracket: 'Upper',
     lowerBracket: 'Lower',
     noImportData: 'No league data or matching players found.',
+    importRequiredFirst: 'Please tap [Auto-Import League Standings] first to load participants.',
     importSuccess: 'Auto-seeded {count} players from league standings.',
     maxPlayersReq: 'Maximum 256 players allowed.',
     notFinished: 'Finals not yet completed.',
@@ -1947,6 +1970,11 @@ export const translations = {
     roundOf: 'Round of {size}',
     saveFullImage: 'Save Full Bracket Image',
     selectWinner: 'Select Winner',
+    tourneyMatchModalTitle: 'Match Result & Set Score',
+    tourneySetScoreLabel: 'Set Score',
+    tourneyWinnerLabel: 'Winner (Auto-selected by score)',
+    tourneySaveResultBtn: 'Save Result',
+    tourneySelectWinnerRequired: 'Please enter set scores or select a winner.',
     matchScorecardTitle: '{groupName} Match Card',
     matchRefAndTable: 'Ref: {ref} | Table: ____',
     finalWinner: 'Winner: ______________________ (Sign)',
@@ -2967,14 +2995,31 @@ export const styles = StyleSheet.create({
     elevation: 2
   },
   playerSlot: {
-    paddingVertical: 9,
-    paddingHorizontal: 8,
+    flexDirection: 'row',
+    paddingVertical: 8,
+    paddingHorizontal: 9,
     alignItems: 'center',
+    justifyContent: 'space-between',
     backgroundColor: '#FFFFFF'
   },
   winnerSlot: { backgroundColor: '#059669' },
   treeDivider: { height: 1, backgroundColor: '#E2E8F0', width: '100%' },
-  treePlayerText: { fontSize: 13, color: '#0F172A', fontWeight: '500' },
+  treePlayerText: { flex: 1, fontSize: 13, color: '#0F172A', fontWeight: '500', textAlign: 'center' },
+  treeScoreBadge: {
+    minWidth: 20,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 6,
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 6
+  },
+  treeScoreBadgeWinner: {
+    backgroundColor: 'rgba(255, 255, 255, 0.24)'
+  },
+  treeScoreText: { fontSize: 11, fontWeight: '800', color: '#475569' },
+  treeScoreTextWinner: { color: '#FFFFFF' },
   connectorLine: { height: 2, width: 36, backgroundColor: '#CBD5E1', position: 'absolute', right: -36 },
 
   // --- 리그전 현황판 & 순위표 & 경기 카드 ---

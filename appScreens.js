@@ -1333,34 +1333,61 @@ const TournamentMatchCard = React.memo(({ m, rIdx, mIdx, isFinal, canScore, isMy
   const p1Display = m.p1 === 'WAITING' ? t('waiting') : m.p1 === 'BYE' ? t('bye') : m.p1;
   const p2Display = m.p2 === 'WAITING' ? t('waiting') : m.p2 === 'BYE' ? t('bye') : m.p2;
   const isDisabled = !canScore || m.p1 === 'WAITING' || m.p2 === 'WAITING' || m.p1 === 'BYE' || m.p2 === 'BYE';
+  const s1Str = m.s1 !== undefined && m.s1 !== null ? String(m.s1).trim() : '';
+  const s2Str = m.s2 !== undefined && m.s2 !== null ? String(m.s2).trim() : '';
+  const hasScore = s1Str !== '' || s2Str !== '';
+  const p1Win = m.winner === m.p1;
+  const p2Win = m.winner === m.p2;
 
   return (
     <View style={styles.matchWrapper}>
       <TouchableOpacity
         style={[
           styles.treeMatchCard,
-          m.winner && { borderColor: '#34A853' },
-          isMyMatch && { borderColor: '#1A73E8', borderWidth: 2 }
+          m.winner && { borderColor: '#059669' },
+          isMyMatch && { borderColor: '#2563EB', borderWidth: 2 }
         ]}
         disabled={isDisabled}
         onPress={() => onSelect(rIdx, mIdx, m)}
       >
-        <View style={[styles.playerSlot, m.winner === m.p1 && styles.winnerSlot]}>
+        <View style={[styles.playerSlot, p1Win && styles.winnerSlot]}>
           <Text
             numberOfLines={1}
-            style={[styles.treePlayerText, m.winner === m.p1 && { color: '#fff', fontWeight: 'bold' }]}
+            style={[
+              styles.treePlayerText,
+              hasScore && { textAlign: 'left' },
+              p1Win && { color: '#FFFFFF', fontWeight: '700' }
+            ]}
           >
             {p1Display}
           </Text>
+          {hasScore && m.p1 !== 'WAITING' && m.p1 !== 'BYE' && (
+            <View style={[styles.treeScoreBadge, p1Win && styles.treeScoreBadgeWinner]}>
+              <Text style={[styles.treeScoreText, p1Win && styles.treeScoreTextWinner]}>
+                {s1Str || '0'}
+              </Text>
+            </View>
+          )}
         </View>
         <View style={styles.treeDivider} />
-        <View style={[styles.playerSlot, m.winner === m.p2 && styles.winnerSlot]}>
+        <View style={[styles.playerSlot, p2Win && styles.winnerSlot]}>
           <Text
             numberOfLines={1}
-            style={[styles.treePlayerText, m.winner === m.p2 && { color: '#fff', fontWeight: 'bold' }]}
+            style={[
+              styles.treePlayerText,
+              hasScore && { textAlign: 'left' },
+              p2Win && { color: '#FFFFFF', fontWeight: '700' }
+            ]}
           >
             {p2Display}
           </Text>
+          {hasScore && m.p2 !== 'WAITING' && m.p2 !== 'BYE' && (
+            <View style={[styles.treeScoreBadge, p2Win && styles.treeScoreBadgeWinner]}>
+              <Text style={[styles.treeScoreText, p2Win && styles.treeScoreTextWinner]}>
+                {s2Str || '0'}
+              </Text>
+            </View>
+          )}
         </View>
       </TouchableOpacity>
       {!isFinal && <View style={styles.connectorLine} />}
@@ -1402,8 +1429,11 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
   const [showAddDivModal, setShowAddDivModal] = useState(false);
   const [newDivName, setNewDivName] = useState('');
 
-  // 승자 선택 및 1:1 기록지 모달
+  // 승자 선택 · 세트 점수 입력 및 1:1 기록지 모달
   const [selectedMatchInfo, setSelectedMatchInfo] = useState(null);
+  const [modalScore1, setModalScore1] = useState('');
+  const [modalScore2, setModalScore2] = useState('');
+  const [modalPickedWinner, setModalPickedWinner] = useState(null);
   const [isTourneySaveModal, setIsTourneySaveModal] = useState(false);
 
   const bracketCaptureRef = useRef(null);
@@ -1811,9 +1841,9 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
           if (p1 === 'BYE' && p2 === 'BYE') winner = 'BYE';
           else if (p1 !== 'BYE' && p2 === 'BYE') winner = p1;
           else if (p2 !== 'BYE' && p1 === 'BYE') winner = p2;
-          roundMatches.push({ id: `R${currentRoundSize}-M${i}`, p1, p2, winner });
+          roundMatches.push({ id: `R${currentRoundSize}-M${i}`, p1, p2, s1: '', s2: '', winner });
         } else {
-          roundMatches.push({ id: `R${currentRoundSize}-M${i}`, p1: 'WAITING', p2: 'WAITING', winner: null });
+          roundMatches.push({ id: `R${currentRoundSize}-M${i}`, p1: 'WAITING', p2: 'WAITING', s1: '', s2: '', winner: null });
         }
       }
       initialRounds.push(roundMatches);
@@ -1846,12 +1876,54 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     setViewMode('bracket');
   };
 
-  // 승자 선택 및 번복 (최고 관리자·운영자·진행자·본인 출전 선수 가능 + 트랜잭션 동시성 보호)
-  const handleSelectWinner = (winnerName) => {
-    if (!activeSession || !selectedMatchInfo || !winnerName || winnerName === 'WAITING' || winnerName === 'BYE') return;
+  // 토너먼트 모달 세트 점수 입력/증감 및 자동 승자 반영 헬퍼
+  const syncTourneyModalScores = (nextS1, nextS2) => {
+    setModalScore1(nextS1);
+    setModalScore2(nextS2);
+    if (!selectedMatchInfo) return;
+    const hasAny = nextS1 !== '' || nextS2 !== '';
+    if (!hasAny) return;
+    const n1 = parseInt(nextS1 || '0', 10);
+    const n2 = parseInt(nextS2 || '0', 10);
+    if (n1 > n2) {
+      setModalPickedWinner(selectedMatchInfo.p1);
+    } else if (n2 > n1) {
+      setModalPickedWinner(selectedMatchInfo.p2);
+    } else {
+      setModalPickedWinner(null);
+    }
+  };
+
+  const adjustTourneyModalScore = (slot, delta) => {
+    if (slot === 1) {
+      const cur = parseInt(modalScore1 || '0', 10);
+      const next1 = Math.max(0, cur + delta).toString();
+      const next2 = modalScore2 === '' ? '0' : modalScore2;
+      syncTourneyModalScores(next1, next2);
+    } else {
+      const cur = parseInt(modalScore2 || '0', 10);
+      const next2 = Math.max(0, cur + delta).toString();
+      const next1 = modalScore1 === '' ? '0' : modalScore1;
+      syncTourneyModalScores(next1, next2);
+    }
+  };
+
+  // 승자 선택 · 세트 점수 저장 및 번복 (최고 관리자·운영자·진행자·본인 출전 선수 가능 + 트랜잭션 동시성 보호)
+  const handleSelectWinner = (winnerName, rawS1 = '', rawS2 = '') => {
+    if (!activeSession || !selectedMatchInfo) return;
+    if (!winnerName || winnerName === 'WAITING' || winnerName === 'BYE') {
+      showNotice(t('notice'), t('tourneySelectWinnerRequired'));
+      return;
+    }
     const { rIdx, mIdx } = selectedMatchInfo;
     const targetMatch = activeRounds[rIdx]?.[mIdx];
     if (!canScoreMatch(targetMatch, 'tournament')) return;
+
+    const cleanS1 = String(rawS1 ?? '').replace(/[^0-9]/g, '');
+    const cleanS2 = String(rawS2 ?? '').replace(/[^0-9]/g, '');
+    const hasScoreInput = cleanS1 !== '' || cleanS2 !== '';
+    const finalS1 = hasScoreInput ? (cleanS1 === '' ? '0' : cleanS1) : '';
+    const finalS2 = hasScoreInput ? (cleanS2 === '' ? '0' : cleanS2) : '';
 
     const oldWinner = targetMatch?.winner;
     let isDownstreamPlayed = false;
@@ -1892,9 +1964,13 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
               return s;
             }
 
-            const processWin = (currentName, currentRIdx, currentMIdx) => {
+            const processWin = (currentName, currentRIdx, currentMIdx, scorePair = null) => {
               const prevWinner = freshRounds[currentRIdx][currentMIdx].winner;
               freshRounds[currentRIdx][currentMIdx].winner = currentName;
+              if (scorePair) {
+                freshRounds[currentRIdx][currentMIdx].s1 = scorePair.s1;
+                freshRounds[currentRIdx][currentMIdx].s2 = scorePair.s2;
+              }
               freshRounds[currentRIdx][currentMIdx].lastScoredBy = scorerDisplayName || '';
               freshRounds[currentRIdx][currentMIdx].lastScoredAt = Date.now();
 
@@ -1907,6 +1983,8 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
                     freshRounds[tempR][tempM][tempPos] = 'WAITING';
                     if (freshRounds[tempR][tempM].winner === prevWinner) {
                       freshRounds[tempR][tempM].winner = null;
+                      freshRounds[tempR][tempM].s1 = '';
+                      freshRounds[tempR][tempM].s2 = '';
                     }
                     tempPos = tempM % 2 === 0 ? 'p1' : 'p2';
                     tempM = Math.floor(tempM / 2);
@@ -1931,7 +2009,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
               }
             };
 
-            processWin(winnerName, rIdx, mIdx);
+            processWin(winnerName, rIdx, mIdx, { s1: finalS1, s2: finalS2 });
             committedSession = {
               ...s,
               rounds: freshRounds,
@@ -2311,6 +2389,13 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
                                     p1: matchObj.p1,
                                     p2: matchObj.p2
                                   });
+                                  setModalScore1(
+                                    matchObj.s1 !== undefined && matchObj.s1 !== null ? String(matchObj.s1) : ''
+                                  );
+                                  setModalScore2(
+                                    matchObj.s2 !== undefined && matchObj.s2 !== null ? String(matchObj.s2) : ''
+                                  );
+                                  setModalPickedWinner(matchObj.winner || null);
                                 }}
                               />
                             ))}
@@ -2397,31 +2482,214 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
           </Modal>
         )}
 
-        {/* 승자 선택 및 1:1 경기 기록지 모달 */}
+        {/* 승자 선택 · 세트 점수 입력 및 1:1 경기 기록지 모달 */}
         {canScore && Boolean(selectedMatchInfo) && (
-          <Modal visible={true} transparent animationType="none" onRequestClose={() => setSelectedMatchInfo(null)}>
+          <Modal visible={true} transparent animationType="fade" onRequestClose={() => setSelectedMatchInfo(null)}>
             <View style={styles.modalBg}>
-              <View style={styles.modalBox}>
-                <Text style={{ fontSize: 18, fontWeight: 'bold', marginBottom: 18, textAlign: 'center' }}>
-                  {t('selectWinner')}
+              <View style={[styles.modalBox, { maxWidth: 440 }]}>
+                <Text style={{ fontSize: 17, fontWeight: '800', color: '#0F172A', marginBottom: 14, textAlign: 'center' }}>
+                  {t('tourneyMatchModalTitle')}
                 </Text>
-                <View style={{ flexDirection: 'row', justifyContent: 'space-around', width: '100%' }}>
-                  <TouchableOpacity style={styles.winnerBtn} onPress={() => handleSelectWinner(selectedMatchInfo.p1)}>
-                    <Text style={styles.winnerBtnText}>{selectedMatchInfo.p1}</Text>
+
+                {/* 세트 점수 입력 영역 (+/- 및 직접 입력) */}
+                <View
+                  style={{
+                    backgroundColor: '#F8FAFC',
+                    borderRadius: 14,
+                    borderWidth: 1,
+                    borderColor: '#E2E8F0',
+                    padding: 14,
+                    marginBottom: 16
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569', marginBottom: 10 }}>
+                    🏓 {t('tourneySetScoreLabel')}
+                  </Text>
+
+                  {/* 선수 1 세트 점수 */}
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      marginBottom: 10
+                    }}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={{
+                        flex: 1,
+                        fontSize: 15,
+                        fontWeight: '700',
+                        color: modalPickedWinner === selectedMatchInfo.p1 ? '#059669' : '#0F172A',
+                        paddingRight: 10
+                      }}
+                    >
+                      {modalPickedWinner === selectedMatchInfo.p1 ? '🏆 ' : ''}
+                      {selectedMatchInfo.p1}
+                    </Text>
+                    <View style={styles.scoreControl}>
+                      <TouchableOpacity
+                        style={styles.scoreBtn}
+                        onPress={() => adjustTourneyModalScore(1, -1)}
+                      >
+                        <Text style={styles.scoreBtnText}>-</Text>
+                      </TouchableOpacity>
+                      <TextInput
+                        style={styles.scoreInput}
+                        keyboardType="numeric"
+                        maxLength={2}
+                        placeholder="0"
+                        placeholderTextColor="#CBD5E1"
+                        value={modalScore1}
+                        onChangeText={(v) => {
+                          const cleaned = v.replace(/[^0-9]/g, '');
+                          syncTourneyModalScores(cleaned, modalScore2);
+                        }}
+                      />
+                      <TouchableOpacity
+                        style={[styles.scoreBtn, { backgroundColor: '#EFF6FF', borderColor: '#93C5FD' }]}
+                        onPress={() => adjustTourneyModalScore(1, 1)}
+                      >
+                        <Text style={[styles.scoreBtnText, { color: '#2563EB' }]}>+</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+
+                  {/* 선수 2 세트 점수 */}
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      justifyContent: 'space-between'
+                    }}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={{
+                        flex: 1,
+                        fontSize: 15,
+                        fontWeight: '700',
+                        color: modalPickedWinner === selectedMatchInfo.p2 ? '#059669' : '#0F172A',
+                        paddingRight: 10
+                      }}
+                    >
+                      {modalPickedWinner === selectedMatchInfo.p2 ? '🏆 ' : ''}
+                      {selectedMatchInfo.p2}
+                    </Text>
+                    <View style={styles.scoreControl}>
+                      <TouchableOpacity
+                        style={styles.scoreBtn}
+                        onPress={() => adjustTourneyModalScore(2, -1)}
+                      >
+                        <Text style={styles.scoreBtnText}>-</Text>
+                      </TouchableOpacity>
+                      <TextInput
+                        style={styles.scoreInput}
+                        keyboardType="numeric"
+                        maxLength={2}
+                        placeholder="0"
+                        placeholderTextColor="#CBD5E1"
+                        value={modalScore2}
+                        onChangeText={(v) => {
+                          const cleaned = v.replace(/[^0-9]/g, '');
+                          syncTourneyModalScores(modalScore1, cleaned);
+                        }}
+                      />
+                      <TouchableOpacity
+                        style={[styles.scoreBtn, { backgroundColor: '#EFF6FF', borderColor: '#93C5FD' }]}
+                        onPress={() => adjustTourneyModalScore(2, 1)}
+                      >
+                        <Text style={[styles.scoreBtnText, { color: '#2563EB' }]}>+</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                </View>
+
+                {/* 승자 선택 버튼 (점수 입력 시 자동 선택, 점수 없이도 직접 선택 가능) */}
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569', marginBottom: 8 }}>
+                  {t('tourneyWinnerLabel')}
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 8, marginBottom: 16 }}>
+                  <TouchableOpacity
+                    style={[
+                      styles.radioBtn,
+                      { paddingVertical: 13 },
+                      modalPickedWinner === selectedMatchInfo.p1 && {
+                        backgroundColor: '#059669',
+                        borderColor: '#059669'
+                      }
+                    ]}
+                    onPress={() => setModalPickedWinner(selectedMatchInfo.p1)}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={{
+                        fontSize: 15,
+                        fontWeight: '700',
+                        color: modalPickedWinner === selectedMatchInfo.p1 ? '#FFFFFF' : '#0F172A'
+                      }}
+                    >
+                      {modalPickedWinner === selectedMatchInfo.p1 ? '✓ ' : ''}
+                      {selectedMatchInfo.p1}
+                    </Text>
                   </TouchableOpacity>
-                  <TouchableOpacity style={styles.winnerBtn} onPress={() => handleSelectWinner(selectedMatchInfo.p2)}>
-                    <Text style={styles.winnerBtnText}>{selectedMatchInfo.p2}</Text>
+                  <TouchableOpacity
+                    style={[
+                      styles.radioBtn,
+                      { paddingVertical: 13 },
+                      modalPickedWinner === selectedMatchInfo.p2 && {
+                        backgroundColor: '#059669',
+                        borderColor: '#059669'
+                      }
+                    ]}
+                    onPress={() => setModalPickedWinner(selectedMatchInfo.p2)}
+                  >
+                    <Text
+                      numberOfLines={1}
+                      style={{
+                        fontSize: 15,
+                        fontWeight: '700',
+                        color: modalPickedWinner === selectedMatchInfo.p2 ? '#FFFFFF' : '#0F172A'
+                      }}
+                    >
+                      {modalPickedWinner === selectedMatchInfo.p2 ? '✓ ' : ''}
+                      {selectedMatchInfo.p2}
+                    </Text>
                   </TouchableOpacity>
                 </View>
 
-                <View style={{ flexDirection: 'row', marginTop: 26, justifyContent: 'center', alignItems: 'center', gap: 28 }}>
-                  <TouchableOpacity onPress={() => setSelectedMatchInfo(null)}>
-                    <Text style={{ color: '#888', fontSize: 15, fontWeight: 'bold' }}>{t('cancel')}</Text>
+                {/* 저장 / 취소 버튼 */}
+                <View style={{ flexDirection: 'row', gap: 10 }}>
+                  <TouchableOpacity
+                    style={[styles.genBtn, { flex: 1, backgroundColor: '#E2E8F0', paddingVertical: 12, shadowOpacity: 0, elevation: 0 }]}
+                    onPress={() => setSelectedMatchInfo(null)}
+                  >
+                    <Text style={[styles.genBtnText, { color: '#334155', fontSize: 14 }]}>{t('cancel')}</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity onPress={() => captureAndSaveImage(scorecardCaptureRef, false, '토너먼트_기록지')}>
-                    <Text style={{ color: '#1A73E8', fontSize: 15, fontWeight: 'bold' }}>{t('saveScorecardBtn')}</Text>
+                  <TouchableOpacity
+                    style={[
+                      styles.genBtn,
+                      {
+                        flex: 2,
+                        paddingVertical: 12,
+                        backgroundColor: modalPickedWinner ? '#2563EB' : '#94A3B8'
+                      }
+                    ]}
+                    onPress={() => handleSelectWinner(modalPickedWinner, modalScore1, modalScore2)}
+                  >
+                    <Text style={[styles.genBtnText, { fontSize: 15 }]}>{t('tourneySaveResultBtn')}</Text>
                   </TouchableOpacity>
                 </View>
+
+                <TouchableOpacity
+                  style={{ marginTop: 14, alignItems: 'center', paddingVertical: 4 }}
+                  onPress={() => captureAndSaveImage(scorecardCaptureRef, false, '토너먼트_기록지')}
+                >
+                  <Text style={{ color: '#2563EB', fontSize: 13, fontWeight: '600' }}>
+                    🖨️ {t('saveScorecardBtn')}
+                  </Text>
+                </TouchableOpacity>
               </View>
             </View>
           </Modal>
