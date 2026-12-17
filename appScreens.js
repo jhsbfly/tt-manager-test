@@ -1585,7 +1585,8 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
       name: trimmed,
       isActive: false,
       isLocked: false,
-      importMode: false,
+      importMode: true,
+      manualModeExplicit: false,
       rankStart: '1',
       rankEnd: '2',
       importedPlayers: null,
@@ -1703,6 +1704,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
       activeSession.id,
       {
         importMode: true,
+        manualModeExplicit: false,
         importedPlayers: imported,
         numPlayers: String(imported.length),
         numGroups: String(Math.max(1, groupRankedLists.length)),
@@ -1741,11 +1743,11 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     }
 
     let participants = [];
-    if (
-      activeSession.importMode &&
-      Array.isArray(activeSession.importedPlayers) &&
-      activeSession.importedPlayers.length >= 2
-    ) {
+    if (activeSession.importMode) {
+      if (!Array.isArray(activeSession.importedPlayers) || activeSession.importedPlayers.length < 2) {
+        showNotice(t('notice'), t('importRequiredFirst'));
+        return;
+      }
       participants = [...activeSession.importedPlayers];
     } else {
       const count = parseInt(activeSession.numPlayers || '0', 10);
@@ -2581,7 +2583,10 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
           <TouchableOpacity
             disabled={isLocked || !activeSession}
             style={[styles.radioBtn, activeSession?.importMode && styles.radioBtnActive]}
-            onPress={() => activeSession && updateSingleTourneySession(activeSession.id, { importMode: true }, false)}
+            onPress={() =>
+              activeSession &&
+              updateSingleTourneySession(activeSession.id, { importMode: true, manualModeExplicit: false }, false)
+            }
           >
             <Text style={[styles.radioText, activeSession?.importMode && styles.radioTextActive]}>
               {t('importLeague')}
@@ -2592,7 +2597,11 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
             style={[styles.radioBtn, !activeSession?.importMode && styles.radioBtnActive]}
             onPress={() =>
               activeSession &&
-              updateSingleTourneySession(activeSession.id, { importMode: false, importedPlayers: null, seeds: {} }, false)
+              updateSingleTourneySession(
+                activeSession.id,
+                { importMode: false, manualModeExplicit: true, importedPlayers: null, seeds: {} },
+                false
+              )
             }
           >
             <Text style={[styles.radioText, !activeSession?.importMode && styles.radioTextActive]}>
