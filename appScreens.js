@@ -4683,7 +4683,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
     standings.forEach((s) => {
       statsMap[s.name] = s;
     });
-    const gridWidth = 90 + leaguePlayers.length * 65 + 50 + 70;
+    const gridWidth = 90 + leaguePlayers.length * 66 + 68 + 54 + 70;
 
     return (
       <View style={[styles.cardBox, { padding: 12, marginBottom: 14 }]}>
@@ -4709,16 +4709,21 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                     </Text>
                   </View>
                 ))}
-                <View style={[styles.cell, styles.headerCell, { width: 50, backgroundColor: '#eef2f6' }]}>
-                  <Text style={[styles.headerText, { color: '#1A73E8' }]}>{t('totalPoints')}</Text>
+                <View style={[styles.cell, styles.headerCell, { width: 68, backgroundColor: '#ECFDF5' }]}>
+                  <Text style={[styles.headerText, { color: '#047857' }]}>{t('winLoss')}</Text>
                 </View>
-                <View style={[styles.cell, styles.headerCell, { width: 70, backgroundColor: '#eef2f6' }]}>
-                  <Text style={[styles.headerText, { color: '#555' }]}>{t('remarksCol')}</Text>
+                <View style={[styles.cell, styles.headerCell, { width: 54, backgroundColor: '#EFF6FF' }]}>
+                  <Text style={[styles.headerText, { color: '#1D4ED8' }]}>{t('totalPoints')}</Text>
+                </View>
+                <View style={[styles.cell, styles.headerCell, { width: 70, backgroundColor: '#F8FAFC' }]}>
+                  <Text style={[styles.headerText, { color: '#475569' }]}>{t('remarksCol')}</Text>
                 </View>
               </View>
 
               {leaguePlayers.map((rowPlayer, r) => {
                 const playerStats = statsMap[rowPlayer];
+                const wins = playerStats ? playerStats.win : 0;
+                const losses = playerStats ? playerStats.lose : 0;
                 const totalScore = playerStats ? playerStats.scoreSum : 0;
                 return (
                   <View key={`r-${r}`} style={styles.row}>
@@ -4735,22 +4740,27 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                         displayScore = match.p1 === rowPlayer ? match.s1 || '0' : match.s2 || '0';
                       }
                       return (
-                        <View key={`c-${c}`} style={[styles.cell, isSelf && { backgroundColor: '#eee' }]}>
+                        <View key={`c-${c}`} style={[styles.cell, isSelf && { backgroundColor: '#E2E8F0' }]}>
                           {!isSelf && match?.completed && <Text style={styles.gridScore}>{displayScore}</Text>}
                         </View>
                       );
                     })}
-                    <View style={[styles.cell, { width: 50, backgroundColor: '#f8f9fa' }]}>
-                      <Text style={[styles.gridScore, { color: '#333' }]}>{totalScore}</Text>
+                    <View style={[styles.cell, { width: 68, backgroundColor: '#F8FAFC' }]}>
+                      <Text style={[styles.gridScore, { fontSize: 12, color: '#0F172A' }]}>
+                        {t('winLossFormat', { win: wins, lose: losses })}
+                      </Text>
                     </View>
-                    <View style={[styles.cell, { width: 70, backgroundColor: '#fff' }]} />
+                    <View style={[styles.cell, { width: 54, backgroundColor: '#F8FAFC' }]}>
+                      <Text style={[styles.gridScore, { color: '#2563EB' }]}>{totalScore}</Text>
+                    </View>
+                    <View style={[styles.cell, { width: 70, backgroundColor: '#FFFFFF' }]} />
                   </View>
                 );
               })}
             </View>
 
             <View style={{ width: gridWidth, marginTop: 15, paddingHorizontal: 5 }}>
-              <Text style={{ fontSize: 11, color: '#666', lineHeight: 18 }}>
+              <Text style={{ fontSize: 11, color: '#64748B', lineHeight: 18 }}>
                 <Text style={{ fontWeight: 'bold' }}>{t('matchOrder')}</Text> {matchSequenceText}
               </Text>
             </View>
