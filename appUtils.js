@@ -420,16 +420,18 @@ export function isPlayerInMatch(match, playerName) {
 }
 
 // 개별 경기 점수/승자 입력 권한 판별 (운영자 · 스태프 진행자 · 선수 DB 지정 진행자 · 참가 선수 본인)
-export function canPlayerScoreMatch(match, authState) {
+export function canPlayerScoreMatch(match, authState, stage = 'any') {
   if (!match || !authState) return false;
   if (authState.isAdmin || authState.isStaffScorer) return true;
   const ps = authState.playerScorer;
   if (!ps || !ps.name) return false;
   // 선수 관리 DB에서 '전체 경기 진행자(all)'로 지정된 경우
   if (ps.scope === 'all') return true;
-  // '본인 출전 경기만(own)' 권한인 경우
-  if (ps.source !== 'playerDb' && authState.activeTournamentAllowSelfScore === false) {
-    return false;
+  // '본인 출전 경기만(own)' 권한인 경우 (일반 참가 선수는 리그/토너먼트 ON/OFF 스위치 준수)
+  if (ps.source !== 'playerDb') {
+    if (stage === 'league' && authState.allowLeagueSelfScore === false) return false;
+    if (stage === 'tournament' && authState.allowTourneySelfScore === false) return false;
+    if (stage === 'any' && authState.activeTournamentAllowSelfScore === false) return false;
   }
   if (ps.tournamentId && authState.activeTourneyId && ps.tournamentId !== authState.activeTourneyId) {
     return false;
@@ -437,7 +439,7 @@ export function canPlayerScoreMatch(match, authState) {
   return isPlayerInMatch(match, ps.name);
 }
 
-// 확장된 선수 DB 객체 정규화 (기존 { name, club } 데이터와 100% 하위 호환)
+// 확장된 선수 DB 객체 정규화 (기존 { name, club } 데이터와 100% 하위 호환 · 진행자 기본 범위는 본인 출전 경기만)
 export function normalizePlayerRecord(item) {
   if (typeof item === 'string') {
     return {
@@ -448,7 +450,7 @@ export function normalizePlayerRecord(item) {
       note: '',
       phone: '',
       isScorer: false,
-      scorerScope: 'all',
+      scorerScope: 'own',
       scorerPin: ''
     };
   }
@@ -463,7 +465,7 @@ export function normalizePlayerRecord(item) {
     note: (item?.note || '').trim(),
     phone: (item?.phone || '').trim(),
     isScorer: Boolean(item?.isScorer),
-    scorerScope: item?.scorerScope === 'own' ? 'own' : 'all',
+    scorerScope: item?.scorerScope === 'all' ? 'all' : 'own',
     scorerPin: String(item?.scorerPin || '').replace(/[^0-9]/g, '').slice(0, 4)
   };
 }
@@ -835,9 +837,11 @@ export function createDefaultTourneyDetails() {
     matchFormat: '',     // 경기 방식
     eligibility: '',     // 참가자격
     awards: '',          // 시상
-    posterImage: '',           // 대회 요강/포스터 이미지 Data URL
-    attachmentNote: '',        // 추가 파일·안내 메모
-    allowPlayerSelfScore: true // 참가 선수 본인 출전 경기 점수 입력 허용 (간편 PIN)
+    posterImage: '',            // 대회 요강/포스터 이미지 Data URL
+    attachmentNote: '',         // 추가 파일·안내 메모
+    allowPlayerSelfScore: true, // 참가 선수 본인 출전 경기 점수 입력 허용 (전체 기본값)
+    allowLeagueSelfScore: true, // 리그전 참가자 전체 본인 출전 경기 진행자 권한 ON/OFF
+    allowTourneySelfScore: true // 토너먼트 참가자 전체 본인 출전 경기 진행자 권한 ON/OFF
   };
 }
 
@@ -1368,11 +1372,13 @@ export const translations = {
     manualS3B4Desc: '승리한 선수를 터치하면 다음 라운드로 자동 진출하며, 잘못 입력 시 언제든 수정할 수 있습니다.',
     manualSec4Title: '👑 4. 등급별 권한 안내',
     manualS4B1Title: '최고 관리자:',
-    manualS4B1Desc: '대회 생성/삭제 및 운영자·진행자 계정을 발급하거나 권한을 부여·해제할 수 있습니다.',
+    manualS4B1Desc: '대회 생성/삭제 및 운영자·진행자 계정(이름·전화번호·이메일)을 발급하거나 권한을 부여·해제할 수 있습니다.',
     manualS4B2Title: '운영자:',
-    manualS4B2Desc: '대회 개설 및 현황 입력, 참가자 승인, 공용 선수 DB 관리, 조 편성, 점수 및 승자 입력 등 모든 경기 운영 기능을 수행합니다.',
-    manualS4ScorerTitle: '진행자:',
-    manualS4ScorerDesc: '선수 DB 및 조 편성 설정 화면은 볼 수 없으며, 리그전 점수 입력·수정과 토너먼트 승자 입력·수정만 수행할 수 있습니다.',
+    manualS4B2Desc: '대회 개설·현황 관리, 참가자 승인, 공용 선수 DB 관리(지정 진행자·PIN 설정), 조 편성, 리그전·토너먼트 참가자 본인 경기 진행자 권한 ON/OFF 제어 등 모든 경기 운영 기능을 수행합니다.',
+    manualS4ScorerTitle: '진행자 (스태프 · 선수 DB 지정):',
+    manualS4ScorerDesc: '이메일로 발급받은 스태프 진행자 또는 선수 DB에서 권한을 부여받은 지정 진행자(전체 경기 또는 본인 출전 경기)가 대진 설정 화면 없이 리그 점수 및 토너먼트 승자를 안전하게 입력·수정합니다.',
+    manualS4PlayerTitle: '참가 선수 (참가선수 로그인):',
+    manualS4PlayerDesc: '참가 신청 시 등록한 4자리 PIN 또는 휴대폰 번호 뒷 4자리로 [참가선수 로그인]을 하면, 운영자가 리그전·토너먼트에서 본인 입력 권한을 ON으로 허용한 경우 본인이 출전한 경기의 점수·승자만 직접 입력할 수 있습니다.',
     manualS4B3Title: '일반 관전자:',
     manualS4B3Desc: '별도 로그인 없이 대회 현황 열람, 참가 신청/조회/수정 및 실시간 현황판·대진표를 관전할 수 있습니다.',
     // --- 확장 다국어 키 (로비 · 인증 · 권한 · 대회 현황 · 신청 · 대진표 · 자동 조 편성) ---
@@ -1408,6 +1414,8 @@ export const translations = {
     newStaffSectionTitle: '➕ 새 운영자 / 진행자 계정 발급',
     staffNameLabel: '이름 / 직책 표시',
     staffNamePlaceholder: '예: 홍길동 운영위원',
+    staffPhoneLabel: '전화번호 (연락처)',
+    staffPhonePlaceholder: '예: 010-1234-5678',
     staffEmailLabel: '로그인 이메일 *',
     staffPasswordLabel: '초기 비밀번호 (6자 이상) *',
     staffPasswordPlaceholder: '6자리 이상 입력',
@@ -1619,7 +1627,7 @@ export const translations = {
     bracketOvGoPlayBtn: '🏓 대회보기 (실시간 점수 · 대진표 이동)',
 
     // 선수 DB · 토너먼트 · 리그전 잔여 UI
-    manualCreator: '만든이: 대한민국 충청남도 부여군 부여굿뜨래탁구동호회',
+    manualCreator: '만든이: 대한민국 충청남도 부여군 부여굿뜨래탁구동호회 청마산성',
     deletePlayerConfirm: '[{club}] {name} 선수를 DB에서 삭제하시겠습니까?',
     clipboardCopyErr: '클립보드 복사에 실패했습니다: {msg}',
     detailBadge: '세부 {val}',
@@ -1727,14 +1735,14 @@ export const translations = {
     // --- 선수 간편 PIN 인증 · 선수 DB 지정 진행자 · 본인 경기 입력 ---
     playerScorerAllBanner: '✍️ 지정 진행자 모드 ({name}) — 전체 경기 점수·승자 입력 가능',
     playerScorerOwnBanner: '🎯 선수 본인 입력 모드 ({name}) — 본인이 출전한 경기만 입력 가능',
-    playerQuickLoginBtn: '🎯 선수 점수입력',
-    playerLoginTab: '🎯 선수 간편인증 (PIN)',
+    playerQuickLoginBtn: '🎯 참가선수 로그인',
+    playerLoginTab: '🎯 참가선수 로그인 (PIN)',
     staffLoginTab: '🛡️ 운영자 · 스태프',
-    playerLoginDesc: '참가 신청 시 등록한 이름(부수 포함)과 4자리 PIN 번호(또는 휴대폰 뒷 4자리)로 인증합니다.',
-    playerLoginNameLabel: '선수 이름과 부수 (예: 홍길동6)',
+    playerLoginDesc: '참가 신청 시 등록한 이름(부수 포함)과 4자리 PIN 번호(또는 등록된 휴대폰 뒷 4자리)로 로그인하여 본인 출전 경기의 점수를 입력할 수 있습니다.',
+    playerLoginNameLabel: '참가선수 이름과 부수 (예: 홍길동6)',
     playerLoginPinLabel: '4자리 PIN 번호 (또는 휴대폰 뒷 4자리)',
     playerLoginPinPlaceholder: '숫자 4자리 입력',
-    playerLoginSubmitBtn: '간편 인증하기',
+    playerLoginSubmitBtn: '참가선수 로그인',
     playerLoginEnterBoth: '이름(부수 포함)과 4자리 숫자 PIN 번호를 모두 입력해 주세요.',
     playerLoginPendingMsg: '[{name}] 님은 아직 운영자 승인 대기 상태입니다. 승인 후 점수 입력이 가능합니다.',
     playerLoginDisabledMsg: '현재 이 대회는 참가 선수 본인 경기 점수 입력이 비활성화되어 있습니다.',
@@ -1768,7 +1776,13 @@ export const translations = {
     overviewSelfScoreOn: '🎯 선수 본인 점수입력 허용',
     overviewSelfScoreOff: '🔒 운영진 전용 점수입력',
     regPinLabelEnhanced: '간편인증 PIN (숫자 4자리 · 조회/수정 및 본인 경기 점수 입력용) *',
-    regPinAutoHint: '※ 휴대폰 번호를 입력하면 [휴대폰 뒷 4자리 적용] 버튼으로 간편하게 설정할 수 있습니다.'
+    regPinAutoHint: '※ 휴대폰 번호를 입력하면 [휴대폰 뒷 4자리 적용] 버튼으로 간편하게 설정할 수 있습니다.',
+    leagueSelfScoreToggleTitle: '🎯 참가자 전체 본인 경기 진행자 권한 (리그전)',
+    tourneySelfScoreToggleTitle: '🎯 참가자 전체 본인 경기 진행자 권한 (토너먼트)',
+    selfScoreToggleSubOn: 'ON: 참가 선수가 휴대폰 뒷 4자리(또는 PIN)로 로그인해 본인 출전 경기만 입력 가능',
+    selfScoreToggleSubOff: 'OFF: 운영자·지정 진행자만 입력 가능 (일반 참가자 점수 입력 제한)',
+    leagueSelfScorePausedBanner: '🔒 현재 리그전은 운영자에 의해 참가 선수 본인 점수 입력이 OFF 상태입니다.',
+    tourneySelfScorePausedBanner: '🔒 현재 토너먼트는 운영자에 의해 참가 선수 본인 승자 입력이 OFF 상태입니다.'
   },
   en: {
     appName: 'Table Tennis Live Manager',
@@ -1988,11 +2002,13 @@ export const translations = {
     manualS3B4Desc: 'Tap winner to advance or modify results anytime.',
     manualSec4Title: '👑 4. Role & Permission System',
     manualS4B1Title: 'Super Admin:',
-    manualS4B1Desc: 'Can create/delete tournaments and create or manage operator/scorer permissions.',
+    manualS4B1Desc: 'Can create/delete tournaments and issue or manage operator/scorer accounts (name, phone, email).',
     manualS4B2Title: 'Operator (Admin):',
-    manualS4B2Desc: 'Can create tournaments, approve registrations, and manage players, groups, scores, and brackets.',
-    manualS4ScorerTitle: 'Scorer:',
-    manualS4ScorerDesc: 'Cannot view Player DB or bracket setup screens; can only enter and modify match scores and winners.',
+    manualS4B2Desc: 'Can create tournaments, approve entries, manage Global Player DB (designated scorers & PINs), form groups, and toggle player self-scoring ON/OFF in League and Tournament screens.',
+    manualS4ScorerTitle: 'Scorer (Staff · DB Designated):',
+    manualS4ScorerDesc: 'Staff scorers (email) or players designated in Player DB (All Matches or Own Matches) can enter and update scores/winners without access to setup screens.',
+    manualS4PlayerTitle: 'Participant (Player Login):',
+    manualS4PlayerDesc: 'Approved players can log in via [Player Login] using their 4-digit PIN or last 4 digits of their registered phone number to enter scores/winners for their own matches only when enabled by an operator.',
     manualS4B3Title: 'Spectator (Guest):',
     manualS4B3Desc: 'Can view tournament details, register/check entries, and watch live boards and brackets.',
     // --- Extended i18n keys (Lobby · Auth · Roles · Overview · Registration · Brackets · Auto Group Wizard) ---
@@ -2028,6 +2044,8 @@ export const translations = {
     newStaffSectionTitle: '➕ Create New Operator / Scorer Account',
     staffNameLabel: 'Name / Title',
     staffNamePlaceholder: 'e.g., Hong Staff',
+    staffPhoneLabel: 'Phone Number',
+    staffPhonePlaceholder: 'e.g., 010-1234-5678',
     staffEmailLabel: 'Login Email *',
     staffPasswordLabel: 'Initial Password (6+ chars) *',
     staffPasswordPlaceholder: 'Enter 6+ characters',
@@ -2239,7 +2257,7 @@ export const translations = {
     bracketOvGoPlayBtn: '🏓 Go to Live Play (Scores & Brackets)',
 
     // Player DB · Tournament · League Remaining UI
-    manualCreator: 'Created by: Buyeo Goodtrae TT Club, Buyeo-gun, South Korea',
+    manualCreator: 'Created by: Buyeo Goodtrae TT Club (Cheongmasanseong), Buyeo-gun, South Korea',
     deletePlayerConfirm: 'Delete [{club}] {name} from the Player DB?',
     clipboardCopyErr: 'Failed to copy to clipboard: {msg}',
     detailBadge: 'Rating {val}',
@@ -2347,14 +2365,14 @@ export const translations = {
     // --- Player Quick PIN Auth · DB Designated Scorer · Own Match Scoring ---
     playerScorerAllBanner: '✍️ Designated Scorer ({name}) — Can score all matches',
     playerScorerOwnBanner: '🎯 Player Self-Score ({name}) — Own matches only',
-    playerQuickLoginBtn: '🎯 Player Score Login',
-    playerLoginTab: '🎯 Player PIN',
+    playerQuickLoginBtn: '🎯 Player Login',
+    playerLoginTab: '🎯 Player Login (PIN)',
     staffLoginTab: '🛡️ Staff Login',
-    playerLoginDesc: 'Enter your registered name (with division) and 4-digit PIN (or last 4 digits of phone).',
-    playerLoginNameLabel: 'Name & Division (e.g., Hong6)',
+    playerLoginDesc: 'Log in with your registered name (with division) and 4-digit PIN (or last 4 digits of your phone) to score your own matches.',
+    playerLoginNameLabel: 'Player Name & Division (e.g., Hong6)',
     playerLoginPinLabel: '4-Digit PIN (or Phone Last 4)',
     playerLoginPinPlaceholder: '4 digits',
-    playerLoginSubmitBtn: 'Verify & Enter',
+    playerLoginSubmitBtn: 'Player Login',
     playerLoginEnterBoth: 'Please enter both name (with division) and a 4-digit PIN.',
     playerLoginPendingMsg: '[{name}] is still pending operator approval.',
     playerLoginDisabledMsg: 'Player self-scoring is currently disabled for this tournament.',
@@ -2388,7 +2406,13 @@ export const translations = {
     overviewSelfScoreOn: '🎯 Self-Scoring ON',
     overviewSelfScoreOff: '🔒 Staff Scoring Only',
     regPinLabelEnhanced: '4-Digit PIN (For Lookup/Edit & Own Match Scoring) *',
-    regPinAutoHint: '※ Enter your phone number and tap [Use Phone Last 4] for quick setup.'
+    regPinAutoHint: '※ Enter your phone number and tap [Use Phone Last 4] for quick setup.',
+    leagueSelfScoreToggleTitle: '🎯 All Players Own-Match Scorer Permission (League)',
+    tourneySelfScoreToggleTitle: '🎯 All Players Own-Match Scorer Permission (Tournament)',
+    selfScoreToggleSubOn: 'ON: Players can log in with phone last 4 digits (or PIN) to score their own matches only',
+    selfScoreToggleSubOff: 'OFF: Operators & designated scorers only (general player scoring locked)',
+    leagueSelfScorePausedBanner: '🔒 Player self-scoring is currently turned OFF for League by the operator.',
+    tourneySelfScorePausedBanner: '🔒 Player self-scoring is currently turned OFF for Tournament by the operator.'
   }
 };
 

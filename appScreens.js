@@ -143,6 +143,10 @@ export function ManualScreen({ setScreen, onBack, goBack }) {
               {t('manualS4ScorerDesc')}
             </Text>
             <Text style={styles.manualText}>
+              - <Text style={[styles.boldText, { color: '#1A73E8' }]}>{t('manualS4PlayerTitle')}</Text>{' '}
+              {t('manualS4PlayerDesc')}
+            </Text>
+            <Text style={styles.manualText}>
               - <Text style={styles.boldText}>{t('manualS4B3Title')}</Text> {t('manualS4B3Desc')}
             </Text>
             <Text style={styles.manualText}>
@@ -221,7 +225,7 @@ export function PlayerManagerScreen(props) {
   const [inputNote, setInputNote] = useState('');
   const [inputPhone, setInputPhone] = useState('');
   const [inputIsScorer, setInputIsScorer] = useState(false);
-  const [inputScorerScope, setInputScorerScope] = useState('all'); // 'all' | 'own'
+  const [inputScorerScope, setInputScorerScope] = useState('own'); // 'own' (기본값) | 'all'
   const [inputScorerPin, setInputScorerPin] = useState('');
 
   // 클럽 추가 / 일괄 추가 / 내보내기 모달 상태
@@ -267,7 +271,7 @@ export function PlayerManagerScreen(props) {
     setInputNote('');
     setInputPhone('');
     setInputIsScorer(false);
-    setInputScorerScope('all');
+    setInputScorerScope('own');
     setInputScorerPin('');
     setPlayerModalVisible(true);
   };
@@ -283,7 +287,7 @@ export function PlayerManagerScreen(props) {
     setInputNote(player.note || '');
     setInputPhone(player.phone || '');
     setInputIsScorer(Boolean(player.isScorer));
-    setInputScorerScope(player.scorerScope === 'own' ? 'own' : 'all');
+    setInputScorerScope(player.scorerScope === 'all' ? 'all' : 'own');
     setInputScorerPin(player.scorerPin || '');
     setPlayerModalVisible(true);
   };
@@ -304,7 +308,7 @@ export function PlayerManagerScreen(props) {
     const finalNote = inputNote.trim();
     const finalPhone = inputPhone.trim();
     const finalIsScorer = canManage ? Boolean(inputIsScorer) : Boolean(editingTarget?.isScorer);
-    const finalScorerScope = inputScorerScope === 'own' ? 'own' : 'all';
+    const finalScorerScope = inputScorerScope === 'all' ? 'all' : 'own';
     const rawPin = inputScorerPin.replace(/[^0-9]/g, '').slice(0, 4);
     const finalScorerPin = rawPin || extractPhoneLast4(finalPhone);
 
@@ -1367,6 +1371,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     playerScorer,
     canScore,
     canScoreMatch,
+    allowTourneySelfScore,
     scorerDisplayName,
     activeTourneyId
   } = useContext(AuthContext);
@@ -1376,7 +1381,8 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     leagueSessions,
     tourneySessions,
     updateTourneySessions,
-    rankingSystem
+    rankingSystem,
+    toggleSelfScorePermission
   } = useContext(TournamentContext);
 
   const [activeSessionId, setActiveSessionId] = useState('t1');
@@ -1835,7 +1841,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     if (!activeSession || !selectedMatchInfo || !winnerName || winnerName === 'WAITING' || winnerName === 'BYE') return;
     const { rIdx, mIdx } = selectedMatchInfo;
     const targetMatch = activeRounds[rIdx]?.[mIdx];
-    if (!canScoreMatch(targetMatch)) return;
+    if (!canScoreMatch(targetMatch, 'tournament')) return;
 
     const oldWinner = targetMatch?.winner;
     let isDownstreamPlayed = false;
@@ -1872,7 +1878,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
           const nextSessions = serverSessions.map((s) => {
             if (s.id !== activeSession.id) return s;
             const freshRounds = JSON.parse(JSON.stringify(s.rounds || []));
-            if (!freshRounds[rIdx]?.[mIdx] || !canScoreMatch(freshRounds[rIdx][mIdx])) {
+            if (!freshRounds[rIdx]?.[mIdx] || !canScoreMatch(freshRounds[rIdx][mIdx], 'tournament')) {
               return s;
             }
 
@@ -2169,11 +2175,79 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
           </View>
         )}
 
+        {isAdmin && (
+          <TouchableOpacity
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              backgroundColor: allowTourneySelfScore ? '#E8F5E9' : '#f5f5f5',
+              paddingVertical: 8,
+              paddingHorizontal: 14,
+              borderBottomWidth: 1,
+              borderColor: allowTourneySelfScore ? '#A5D6A7' : '#e0e0e0'
+            }}
+            onPress={() => toggleSelfScorePermission?.('tournament')}
+          >
+            <View style={{ flex: 1, paddingRight: 8 }}>
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: 'bold',
+                  color: allowTourneySelfScore ? '#2E7D32' : '#555'
+                }}
+              >
+                {t('tourneySelfScoreToggleTitle')}
+              </Text>
+              <Text style={{ fontSize: 10, color: '#666', marginTop: 2 }}>
+                {allowTourneySelfScore ? t('selfScoreToggleSubOn') : t('selfScoreToggleSubOff')}
+              </Text>
+            </View>
+            <View
+              style={{
+                backgroundColor: allowTourneySelfScore ? '#2E7D32' : '#9e9e9e',
+                paddingVertical: 4,
+                paddingHorizontal: 12,
+                borderRadius: 14
+              }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#fff' }}>
+                {allowTourneySelfScore ? 'ON' : 'OFF'}
+              </Text>
+            </View>
+          </TouchableOpacity>
+        )}
+
         {isPlayerScorer && (
-          <View style={{ backgroundColor: '#E8F5E9', paddingVertical: 7, paddingHorizontal: 14, borderBottomWidth: 1, borderColor: '#A5D6A7' }}>
-            <Text style={{ fontSize: 12, color: '#2E7D32', fontWeight: 'bold' }}>
+          <View
+            style={{
+              backgroundColor:
+                playerScorer.scope === 'own' && playerScorer.source !== 'playerDb' && !allowTourneySelfScore
+                  ? '#FFF3E0'
+                  : '#E8F5E9',
+              paddingVertical: 7,
+              paddingHorizontal: 14,
+              borderBottomWidth: 1,
+              borderColor:
+                playerScorer.scope === 'own' && playerScorer.source !== 'playerDb' && !allowTourneySelfScore
+                  ? '#FFCC80'
+                  : '#A5D6A7'
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 12,
+                color:
+                  playerScorer.scope === 'own' && playerScorer.source !== 'playerDb' && !allowTourneySelfScore
+                    ? '#E65100'
+                    : '#2E7D32',
+                fontWeight: 'bold'
+              }}
+            >
               {playerScorer.scope === 'all'
                 ? t('playerScorerAllBanner', { name: playerScorer.name })
+                : playerScorer.source !== 'playerDb' && !allowTourneySelfScore
+                ? t('tourneySelfScorePausedBanner')
                 : t('playerScorerOwnBanner', { name: playerScorer.name })}
             </Text>
           </View>
@@ -2210,10 +2284,10 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
                                 rIdx={rIdx}
                                 mIdx={mIdx}
                                 isFinal={isFinal}
-                                canScore={canScoreMatch(m)}
+                                canScore={canScoreMatch(m, 'tournament')}
                                 isMyMatch={Boolean(playerScorer?.name) && isPlayerInMatch(m, playerScorer.name)}
                                 onSelect={(r, mId, matchObj) => {
-                                  if (!canScoreMatch(matchObj)) return;
+                                  if (!canScoreMatch(matchObj, 'tournament')) return;
                                   setSelectedMatchInfo({
                                     rIdx: r,
                                     mIdx: mId,
@@ -2423,6 +2497,49 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
       </View>
 
       <ScrollView contentContainerStyle={{ padding: 20, paddingBottom: 100 }} keyboardShouldPersistTaps="always">
+        <TouchableOpacity
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            backgroundColor: allowTourneySelfScore ? '#E8F5E9' : '#f5f5f5',
+            borderWidth: 1,
+            borderColor: allowTourneySelfScore ? '#81C784' : '#ddd',
+            borderRadius: 10,
+            paddingVertical: 10,
+            paddingHorizontal: 12,
+            marginBottom: 14
+          }}
+          onPress={() => toggleSelfScorePermission?.('tournament')}
+        >
+          <View style={{ flex: 1, paddingRight: 8 }}>
+            <Text
+              style={{
+                fontSize: 13,
+                fontWeight: 'bold',
+                color: allowTourneySelfScore ? '#2E7D32' : '#555'
+              }}
+            >
+              {t('tourneySelfScoreToggleTitle')}
+            </Text>
+            <Text style={{ fontSize: 11, color: '#666', marginTop: 2 }}>
+              {allowTourneySelfScore ? t('selfScoreToggleSubOn') : t('selfScoreToggleSubOff')}
+            </Text>
+          </View>
+          <View
+            style={{
+              backgroundColor: allowTourneySelfScore ? '#2E7D32' : '#9e9e9e',
+              paddingVertical: 5,
+              paddingHorizontal: 12,
+              borderRadius: 14
+            }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#fff' }}>
+              {allowTourneySelfScore ? 'ON' : 'OFF'}
+            </Text>
+          </View>
+        </TouchableOpacity>
+
         {isLocked && (
           <View style={{ backgroundColor: '#FFF8E1', padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#FFE082', marginBottom: 16 }}>
             <Text style={{ fontSize: 12, color: '#795548', fontWeight: 'bold', lineHeight: 18 }}>
@@ -4065,7 +4182,15 @@ function AutoGroupWizardModal({
 export function LeagueScreen({ setScreen, onBack, goBack }) {
   const handleBack = onBack || goBack || (() => setScreen?.('Home'));
   const { t } = useContext(TranslationContext);
-  const { isAdmin, isScorer, isPlayerScorer, playerScorer, canScore, canScoreMatch } = useContext(AuthContext);
+  const {
+    isAdmin,
+    isScorer,
+    isPlayerScorer,
+    playerScorer,
+    canScore,
+    canScoreMatch,
+    allowLeagueSelfScore
+  } = useContext(AuthContext);
   const {
     activeTournament,
     globalPlayers,
@@ -4075,7 +4200,8 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
     rankingSystem,
     updateRankingSystem: setRankingSystem,
     savedTemplates,
-    updateSavedTemplates: setSavedTemplates
+    updateSavedTemplates: setSavedTemplates,
+    toggleSelfScorePermission
   } = useContext(TournamentContext);
 
   const [activeSessionId, setActiveSessionId] = useState(sessions[0]?.id || null);
@@ -4337,7 +4463,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
     (mId, s1, s2) => {
       if (!activeSession) return;
       const targetMatch = (activeSession.matches || []).find((m) => m.id === mId);
-      if (!targetMatch || !canScoreMatch(targetMatch)) return;
+      if (!targetMatch || !canScoreMatch(targetMatch, 'league')) return;
       if (typeof updateLeagueMatchScore === 'function') {
         updateLeagueMatchScore(activeSession.id, mId, s1, s2);
       }
@@ -4726,19 +4852,79 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
           </ScrollView>
         </View>
 
+        {isAdmin && (
+          <TouchableOpacity
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              backgroundColor: allowLeagueSelfScore ? '#E8F5E9' : '#f5f5f5',
+              paddingVertical: 8,
+              paddingHorizontal: 14,
+              borderBottomWidth: 1,
+              borderColor: allowLeagueSelfScore ? '#A5D6A7' : '#e0e0e0'
+            }}
+            onPress={() => toggleSelfScorePermission?.('league')}
+          >
+            <View style={{ flex: 1, paddingRight: 8 }}>
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: 'bold',
+                  color: allowLeagueSelfScore ? '#2E7D32' : '#555'
+                }}
+              >
+                {t('leagueSelfScoreToggleTitle')}
+              </Text>
+              <Text style={{ fontSize: 10, color: '#666', marginTop: 2 }}>
+                {allowLeagueSelfScore ? t('selfScoreToggleSubOn') : t('selfScoreToggleSubOff')}
+              </Text>
+            </View>
+            <View
+              style={{
+                backgroundColor: allowLeagueSelfScore ? '#2E7D32' : '#9e9e9e',
+                paddingVertical: 4,
+                paddingHorizontal: 12,
+                borderRadius: 14
+              }}
+            >
+              <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#fff' }}>
+                {allowLeagueSelfScore ? 'ON' : 'OFF'}
+              </Text>
+            </View>
+          </TouchableOpacity>
+        )}
+
         {isPlayerScorer && (
           <View
             style={{
-              backgroundColor: '#E8F5E9',
+              backgroundColor:
+                playerScorer.scope === 'own' && playerScorer.source !== 'playerDb' && !allowLeagueSelfScore
+                  ? '#FFF3E0'
+                  : '#E8F5E9',
               paddingVertical: 7,
               paddingHorizontal: 14,
               borderBottomWidth: 1,
-              borderColor: '#A5D6A7'
+              borderColor:
+                playerScorer.scope === 'own' && playerScorer.source !== 'playerDb' && !allowLeagueSelfScore
+                  ? '#FFCC80'
+                  : '#A5D6A7'
             }}
           >
-            <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#2E7D32' }}>
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: 'bold',
+                color:
+                  playerScorer.scope === 'own' && playerScorer.source !== 'playerDb' && !allowLeagueSelfScore
+                    ? '#E65100'
+                    : '#2E7D32'
+              }}
+            >
               {playerScorer.scope === 'all'
                 ? t('playerScorerAllBanner', { name: playerScorer.name })
+                : playerScorer.source !== 'playerDb' && !allowLeagueSelfScore
+                ? t('leagueSelfScorePausedBanner')
                 : t('playerScorerOwnBanner', { name: playerScorer.name })}
             </Text>
           </View>
@@ -4912,7 +5098,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                   idx={m.orgIdx ?? i}
                   updateScore={handleScoreChange}
                   isColorMode={isColorMode}
-                  canScore={canScoreMatch(m)}
+                  canScore={canScoreMatch(m, 'league')}
                   isMyMatch={Boolean(playerScorer?.name) && isPlayerInMatch(m, playerScorer.name)}
                 />
               ))}
@@ -5157,6 +5343,49 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={{ paddingBottom: 60 }} keyboardShouldPersistTaps="always">
         <View style={styles.leagueSection}>
+          <TouchableOpacity
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              backgroundColor: allowLeagueSelfScore ? '#E8F5E9' : '#f5f5f5',
+              borderWidth: 1,
+              borderColor: allowLeagueSelfScore ? '#81C784' : '#ddd',
+              borderRadius: 10,
+              paddingVertical: 10,
+              paddingHorizontal: 12,
+              marginBottom: 14
+            }}
+            onPress={() => toggleSelfScorePermission?.('league')}
+          >
+            <View style={{ flex: 1, paddingRight: 8 }}>
+              <Text
+                style={{
+                  fontSize: 13,
+                  fontWeight: 'bold',
+                  color: allowLeagueSelfScore ? '#2E7D32' : '#555'
+                }}
+              >
+                {t('leagueSelfScoreToggleTitle')}
+              </Text>
+              <Text style={{ fontSize: 11, color: '#666', marginTop: 2 }}>
+                {allowLeagueSelfScore ? t('selfScoreToggleSubOn') : t('selfScoreToggleSubOff')}
+              </Text>
+            </View>
+            <View
+              style={{
+                backgroundColor: allowLeagueSelfScore ? '#2E7D32' : '#9e9e9e',
+                paddingVertical: 5,
+                paddingHorizontal: 12,
+                borderRadius: 14
+              }}
+            >
+              <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#fff' }}>
+                {allowLeagueSelfScore ? 'ON' : 'OFF'}
+              </Text>
+            </View>
+          </TouchableOpacity>
+
           {isBracketLocked && (
             <View style={{ backgroundColor: '#FFF8E1', padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#FFE082', marginBottom: 14 }}>
               <Text style={{ fontSize: 12, color: '#795548', fontWeight: 'bold', lineHeight: 18 }}>

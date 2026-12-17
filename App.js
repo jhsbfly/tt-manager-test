@@ -113,6 +113,7 @@ export default function App() {
   const [newStaffEmail, setNewStaffEmail] = useState('');
   const [newStaffPassword, setNewStaffPassword] = useState('');
   const [newStaffName, setNewStaffName] = useState('');
+  const [newStaffPhone, setNewStaffPhone] = useState('');
   const [newStaffRole, setNewStaffRole] = useState('admin'); // 'admin' | 'scorer'
   const [creatingStaff, setCreatingStaff] = useState(false);
 
@@ -350,19 +351,38 @@ export default function App() {
     [tournaments, selectedTournamentId]
   );
 
-  const activeTournamentAllowSelfScore =
-    activeTournament?.details?.allowPlayerSelfScore !== false;
+  const allowLeagueSelfScore =
+    activeTournament?.details?.allowLeagueSelfScore ??
+    (activeTournament?.details?.allowPlayerSelfScore !== false);
+  const allowTourneySelfScore =
+    activeTournament?.details?.allowTourneySelfScore ??
+    (activeTournament?.details?.allowPlayerSelfScore !== false);
+  const activeTournamentAllowSelfScore = allowLeagueSelfScore || allowTourneySelfScore;
 
   const canScoreMatch = useCallback(
-    (match) =>
-      canPlayerScoreMatch(match, {
-        isAdmin,
-        isStaffScorer,
-        playerScorer,
-        activeTourneyId: activeTournament?.id || null,
-        activeTournamentAllowSelfScore
-      }),
-    [isAdmin, isStaffScorer, playerScorer, activeTournament?.id, activeTournamentAllowSelfScore]
+    (match, stage = 'any') =>
+      canPlayerScoreMatch(
+        match,
+        {
+          isAdmin,
+          isStaffScorer,
+          playerScorer,
+          activeTourneyId: activeTournament?.id || null,
+          activeTournamentAllowSelfScore,
+          allowLeagueSelfScore,
+          allowTourneySelfScore
+        },
+        stage
+      ),
+    [
+      isAdmin,
+      isStaffScorer,
+      playerScorer,
+      activeTournament?.id,
+      activeTournamentAllowSelfScore,
+      allowLeagueSelfScore,
+      allowTourneySelfScore
+    ]
   );
 
   const scorerDisplayName = useMemo(() => {
@@ -706,6 +726,40 @@ export default function App() {
     [activeTournament]
   );
 
+  // 운영자 전용: 리그전/토너먼트 참가자 전체 본인 경기 진행자 권한 ON/OFF 실시간 토글
+  const handleToggleSelfScorePermission = useCallback(
+    async (stage) => {
+      if (!isAdmin || !activeTournament?.id) return;
+      const d = {
+        ...createDefaultTourneyDetails(),
+        ...(activeTournament.details || {})
+      };
+      const curLeague = d.allowLeagueSelfScore ?? (d.allowPlayerSelfScore !== false);
+      const curTourney = d.allowTourneySelfScore ?? (d.allowPlayerSelfScore !== false);
+      const nextLeague = stage === 'league' ? !curLeague : curLeague;
+      const nextTourney = stage === 'tournament' ? !curTourney : curTourney;
+      const nextOverall = nextLeague || nextTourney;
+
+      setSyncStatus('saving');
+      try {
+        await updateDoc(doc(db, 'tournaments', activeTournament.id), {
+          details: {
+            ...d,
+            allowLeagueSelfScore: nextLeague,
+            allowTourneySelfScore: nextTourney,
+            allowPlayerSelfScore: nextOverall
+          },
+          updatedAt: Date.now()
+        });
+        setSyncStatus('saved');
+      } catch (e) {
+        setSyncStatus('error');
+        showNotice(t('error'), t('tourneyInfoSaveErr', { msg: e?.message || '' }));
+      }
+    },
+    [isAdmin, activeTournament, t]
+  );
+
   // 리그 개별 경기 점수 원자적 업데이트 (Firestore 트랜잭션 + 경기별 권한 검증 + 입력자 기록)
   const handleUpdateLeagueMatchScore = useCallback(
     async (sessionId, matchId, s1, s2) => {
@@ -724,7 +778,7 @@ export default function App() {
             if (session.id !== sessionId) return session;
             const nextMatches = (session.matches || []).map((m) => {
               if (m.id !== matchId) return m;
-              if (!canScoreMatch(m)) {
+              if (!canScoreMatch(m, 'league')) {
                 denied = true;
                 return m;
               }
@@ -794,7 +848,7 @@ export default function App() {
     if (dbPlayer && dbPlayer.isScorer) {
       const dbPin = dbPlayer.scorerPin || extractPhoneLast4(dbPlayer.phone);
       if (dbPin && dbPin === pin) {
-        const scope = dbPlayer.scorerScope === 'own' ? 'own' : 'all';
+        const scope = dbPlayer.scorerScope === 'all' ? 'all' : 'own';
         setPlayerScorer({
           name: dbPlayer.name,
           scope,
@@ -832,7 +886,11 @@ export default function App() {
         foundPendingName = matched.name;
         continue;
       }
-      if (tourney.details?.allowPlayerSelfScore === false) {
+      const tLeagueAllow =
+        tourney.details?.allowLeagueSelfScore ?? (tourney.details?.allowPlayerSelfScore !== false);
+      const tTourneyAllow =
+        tourney.details?.allowTourneySelfScore ?? (tourney.details?.allowPlayerSelfScore !== false);
+      if (!tLeagueAllow && !tTourneyAllow) {
         showNotice(t('notice'), t('playerLoginDisabledMsg'));
         return;
       }
@@ -865,7 +923,7 @@ export default function App() {
         (dbPlayer.scorerPin && dbPlayer.scorerPin === pin) ||
         (phoneLast4 && phoneLast4 === pin);
       if (pinMatches) {
-        if (activeTournament && activeTournament.details?.allowPlayerSelfScore === false) {
+        if (activeTournament && !allowLeagueSelfScore && !allowTourneySelfScore) {
           showNotice(t('notice'), t('playerLoginDisabledMsg'));
           return;
         }
@@ -918,6 +976,7 @@ export default function App() {
       await setDoc(doc(db, 'users', cred.user.uid), {
         email,
         displayName: newStaffName.trim() || email.split('@')[0],
+        phone: newStaffPhone.trim(),
         role: newStaffRole,
         createdAt: Date.now()
       });
@@ -925,6 +984,7 @@ export default function App() {
       setNewStaffEmail('');
       setNewStaffPassword('');
       setNewStaffName('');
+      setNewStaffPhone('');
       showNotice(
         t('staffCreatedTitle'),
         t('staffCreatedMsg', { email, role: newStaffRole === 'admin' ? t('roleAdminShort') : t('roleScorerShort') })
@@ -960,6 +1020,8 @@ export default function App() {
       playerScorer,
       canScore: isAdmin || isScorer,
       canScoreMatch,
+      allowLeagueSelfScore,
+      allowTourneySelfScore,
       scorerDisplayName,
       openLoginModal,
       logoutPlayerScorer: handlePlayerScorerLogout,
@@ -975,6 +1037,8 @@ export default function App() {
       isScorer,
       playerScorer,
       canScoreMatch,
+      allowLeagueSelfScore,
+      allowTourneySelfScore,
       scorerDisplayName,
       openLoginModal,
       handlePlayerScorerLogout,
@@ -1005,6 +1069,9 @@ export default function App() {
       setSavedBrackets: handleUpdateSavedBrackets,
       savedTemplates: activeTournament?.savedBrackets || [],
       updateSavedTemplates: handleUpdateSavedBrackets,
+      allowLeagueSelfScore,
+      allowTourneySelfScore,
+      toggleSelfScorePermission: handleToggleSelfScorePermission,
       syncStatus
     }),
     [
@@ -1019,6 +1086,9 @@ export default function App() {
       handleUpdateTourneySessions,
       handleUpdateRankingSystem,
       handleUpdateSavedBrackets,
+      allowLeagueSelfScore,
+      allowTourneySelfScore,
+      handleToggleSelfScorePermission,
       syncStatus
     ]
   );
@@ -1804,6 +1874,15 @@ export default function App() {
                         onChangeText={setNewStaffName}
                       />
 
+                      <Text style={styles.fieldLabel}>{t('staffPhoneLabel')}</Text>
+                      <TextInput
+                        style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
+                        placeholder={t('staffPhonePlaceholder')}
+                        keyboardType="phone-pad"
+                        value={newStaffPhone}
+                        onChangeText={setNewStaffPhone}
+                      />
+
                       <Text style={styles.fieldLabel}>{t('staffEmailLabel')}</Text>
                       <TextInput
                         style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
@@ -1896,6 +1975,11 @@ export default function App() {
                               <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#222' }}>
                                 {u.displayName || u.email} ({u.email})
                               </Text>
+                              {Boolean(u.phone) && (
+                                <Text style={{ fontSize: 12, color: '#555', marginTop: 2 }}>
+                                  📞 {u.phone}
+                                </Text>
+                              )}
                               {isRoot ? (
                                 <Text style={{ fontSize: 12, color: '#E65100', marginTop: 4 }}>
                                   {t('superAdminFixed')}

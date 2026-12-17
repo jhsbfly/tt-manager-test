@@ -270,7 +270,9 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
         awards: awards.trim(),
         posterImage,
         attachmentNote: attachmentNote.trim(),
-        allowPlayerSelfScore
+        allowPlayerSelfScore,
+        allowLeagueSelfScore: allowPlayerSelfScore,
+        allowTourneySelfScore: allowPlayerSelfScore
       }
     });
   };
@@ -900,7 +902,7 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
           note: (regItem.note || '').trim() || (existing ? existing.note : ''),
           phone: (regItem.phone || '').trim() || (existing ? existing.phone : ''),
           isScorer: existing ? existing.isScorer : false,
-          scorerScope: existing ? existing.scorerScope : 'all',
+          scorerScope: existing ? existing.scorerScope : 'own',
           scorerPin: (existing && existing.scorerPin) || derivedPin
         });
         if (existIdx >= 0) {
