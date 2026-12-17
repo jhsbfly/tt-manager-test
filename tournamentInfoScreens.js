@@ -18,6 +18,7 @@ import {
   getDisplayClubName,
   normalizeName,
   normalizePlayerRecord,
+  extractPhoneLast4,
   sortPlayers,
   createDefaultTourneyDetails,
   deserializeRoundsFromFirestore,
@@ -41,6 +42,7 @@ export function TournamentTopNavBar({
   pendingCount = 0
 }) {
   const { t } = useContext(TranslationContext);
+  const authCtx = useContext(AuthContext) || {};
 
   const tabs = [
     { key: 'overview', label: t('navOverview') },
@@ -68,7 +70,49 @@ export function TournamentTopNavBar({
         >
           {tournamentName || t('tourneyDetailDefault')}
         </Text>
-        <View style={{ width: 64 }} />
+        {authCtx.isPlayerScorer ? (
+          <TouchableOpacity
+            style={{
+              backgroundColor: '#E8F5E9',
+              borderWidth: 1,
+              borderColor: '#81C784',
+              paddingVertical: 4,
+              paddingHorizontal: 8,
+              borderRadius: 14
+            }}
+            onPress={() =>
+              confirmAction(
+                t('notice'),
+                t('playerLogoutConfirm', { name: authCtx.playerScorer?.name || '' }),
+                () => authCtx.logoutPlayerScorer?.(),
+                t('confirm'),
+                t('cancel')
+              )
+            }
+          >
+            <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#2E7D32' }}>
+              🎯 {authCtx.playerScorer?.name} ✕
+            </Text>
+          </TouchableOpacity>
+        ) : !authCtx.isAdmin && !authCtx.isStaffScorer && authCtx.openLoginModal ? (
+          <TouchableOpacity
+            style={{
+              backgroundColor: '#E8F5E9',
+              borderWidth: 1,
+              borderColor: '#81C784',
+              paddingVertical: 5,
+              paddingHorizontal: 9,
+              borderRadius: 14
+            }}
+            onPress={() => authCtx.openLoginModal('player')}
+          >
+            <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#2E7D32' }}>
+              {t('playerQuickLoginBtn')}
+            </Text>
+          </TouchableOpacity>
+        ) : (
+          <View style={{ width: 64 }} />
+        )}
       </View>
 
       {/* 4대 핵심 메뉴 탭 바 */}
@@ -128,6 +172,9 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
   const [awards, setAwards] = useState(initDetails.awards || '');
   const [posterImage, setPosterImage] = useState(initDetails.posterImage || '');
   const [attachmentNote, setAttachmentNote] = useState(initDetails.attachmentNote || '');
+  const [allowPlayerSelfScore, setAllowPlayerSelfScore] = useState(
+    initDetails.allowPlayerSelfScore !== false
+  );
 
   // 모달 열릴 때마다 최신 initialData 동기화
   React.useEffect(() => {
@@ -155,6 +202,7 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
       setAwards(d.awards || '');
       setPosterImage(d.posterImage || '');
       setAttachmentNote(d.attachmentNote || '');
+      setAllowPlayerSelfScore(d.allowPlayerSelfScore !== false);
     }
   }, [visible, initialData]);
 
@@ -221,7 +269,8 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
         eligibility: eligibility.trim(),
         awards: awards.trim(),
         posterImage,
-        attachmentNote: attachmentNote.trim()
+        attachmentNote: attachmentNote.trim(),
+        allowPlayerSelfScore
       }
     });
   };
@@ -401,6 +450,46 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
               onChangeText={setAwards}
             />
 
+            {/* 참가 선수 본인 경기 점수 입력 허용 ON/OFF */}
+            <TouchableOpacity
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: 12,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: allowPlayerSelfScore ? '#34A853' : '#ddd',
+                backgroundColor: allowPlayerSelfScore ? '#EAF3DE' : '#f8f9fa',
+                marginBottom: 14
+              }}
+              onPress={() => setAllowPlayerSelfScore((v) => !v)}
+            >
+              <View style={{ flex: 1, paddingRight: 10 }}>
+                <Text
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 'bold',
+                    color: allowPlayerSelfScore ? '#2E7D32' : '#444'
+                  }}
+                >
+                  {t('formAllowSelfScoreTitle')}
+                </Text>
+                <Text style={{ fontSize: 11, color: '#555', marginTop: 3, lineHeight: 16 }}>
+                  {t('formAllowSelfScoreDesc')}
+                </Text>
+              </View>
+              <Text
+                style={{
+                  fontSize: 13,
+                  fontWeight: 'bold',
+                  color: allowPlayerSelfScore ? '#2E7D32' : '#888'
+                }}
+              >
+                {allowPlayerSelfScore ? 'ON' : 'OFF'}
+              </Text>
+            </TouchableOpacity>
+
             {/* 6. 대회 요강 이미지 및 파일 메모 첨부 */}
             <Text style={styles.infoSectionHeader}>{t('formSec6')}</Text>
             <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
@@ -558,6 +647,32 @@ export function TournamentOverviewScreen({
                     </Text>
                   </View>
                 )}
+                <View
+                  style={
+                    details.allowPlayerSelfScore !== false
+                      ? styles.statusBadgeApproved
+                      : {
+                          backgroundColor: '#f1f3f4',
+                          borderColor: '#ddd',
+                          borderWidth: 1,
+                          paddingHorizontal: 8,
+                          paddingVertical: 3,
+                          borderRadius: 12
+                        }
+                  }
+                >
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: 'bold',
+                      color: details.allowPlayerSelfScore !== false ? '#2E7D32' : '#666'
+                    }}
+                  >
+                    {details.allowPlayerSelfScore !== false
+                      ? t('overviewSelfScoreOn')
+                      : t('overviewSelfScoreOff')}
+                  </Text>
+                </View>
               </View>
             </View>
 
@@ -773,14 +888,20 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
         const existIdx = nextPlayers.findIndex(
           (p) => normalizeName(p.name) === normalizeName(regItem.name)
         );
+        const existing = existIdx >= 0 ? nextPlayers[existIdx] : null;
+        const derivedPin =
+          String(regItem.pin || '').replace(/[^0-9]/g, '').slice(0, 4) ||
+          extractPhoneLast4(regItem.phone);
         const newRecord = normalizePlayerRecord({
           name: regItem.name.trim(),
           club: targetClub,
           teamName: (regItem.teamName || '').trim(),
-          detailRating: existIdx >= 0 ? nextPlayers[existIdx].detailRating : '',
-          note:
-            (regItem.note || '').trim() ||
-            (existIdx >= 0 ? nextPlayers[existIdx].note : '')
+          detailRating: existing ? existing.detailRating : '',
+          note: (regItem.note || '').trim() || (existing ? existing.note : ''),
+          phone: (regItem.phone || '').trim() || (existing ? existing.phone : ''),
+          isScorer: existing ? existing.isScorer : false,
+          scorerScope: existing ? existing.scorerScope : 'all',
+          scorerPin: (existing && existing.scorerPin) || derivedPin
         });
         if (existIdx >= 0) {
           nextPlayers[existIdx] = newRecord;
@@ -795,7 +916,8 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
   // 참가 신청 제출 (트랜잭션으로 동시 신청 덮어쓰기 방지)
   const handleSubmitRegistration = async () => {
     const trimmedName = regName.trim();
-    const trimmedPin = regPin.trim();
+    const autoPhonePin = extractPhoneLast4(regPhone);
+    const trimmedPin = regPin.trim() || autoPhonePin;
     if (!trimmedName) {
       showNotice(t('inputCheckTitle'), t('regEnterNameMsg'));
       return;
@@ -1146,16 +1268,43 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
               onChangeText={setRegPhone}
             />
 
-            <Text style={styles.fieldLabel}>{t('regPinLabel')}</Text>
-            <TextInput
-              style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-              placeholder={t('regPinPlaceholder')}
-              keyboardType="number-pad"
-              maxLength={4}
-              secureTextEntry
-              value={regPin}
-              onChangeText={(txt) => setRegPin(txt.replace(/[^0-9]/g, ''))}
-            />
+            <Text style={styles.fieldLabel}>{t('regPinLabelEnhanced')}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+              <TextInput
+                style={[styles.input, { flex: 1, marginRight: 0 }]}
+                placeholder={t('regPinPlaceholder')}
+                keyboardType="number-pad"
+                maxLength={4}
+                secureTextEntry
+                value={regPin}
+                onChangeText={(txt) => setRegPin(txt.replace(/[^0-9]/g, ''))}
+              />
+              <TouchableOpacity
+                style={{
+                  backgroundColor: '#E8F5E9',
+                  borderWidth: 1,
+                  borderColor: '#81C784',
+                  paddingVertical: 10,
+                  paddingHorizontal: 10,
+                  borderRadius: 8
+                }}
+                onPress={() => {
+                  const last4 = extractPhoneLast4(regPhone);
+                  if (!last4) {
+                    showNotice(t('notice'), t('phoneLast4MissingMsg'));
+                    return;
+                  }
+                  setRegPin(last4);
+                }}
+              >
+                <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#2E7D32' }}>
+                  {t('usePhoneLast4Btn')}
+                </Text>
+              </TouchableOpacity>
+            </View>
+            <Text style={{ fontSize: 11, color: '#666', marginBottom: 12 }}>
+              {t('regPinAutoHint')}
+            </Text>
 
             <Text style={styles.fieldLabel}>{t('regNoteFieldLabel')}</Text>
             <TextInput

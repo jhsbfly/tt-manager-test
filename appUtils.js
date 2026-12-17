@@ -401,6 +401,42 @@ export function extractNumber(str) {
   return match ? parseInt(match[0], 10) : 9999;
 }
 
+// 휴대폰 번호 뒷 4자리 추출 헬퍼 (간편인증 PIN 자동 적용·대조용)
+export function extractPhoneLast4(phone) {
+  const digits = String(phone || '').replace(/[^0-9]/g, '');
+  return digits.length >= 4 ? digits.slice(-4) : '';
+}
+
+// 특정 경기(m.p1, m.p2)에 해당 선수가 출전했는지 판별 (본인 출전 경기만 허용, 심판 배정 경기 제외)
+export function isPlayerInMatch(match, playerName) {
+  if (!match || !playerName) return false;
+  const target = normalizeName(playerName);
+  if (!target) return false;
+  const p1 = match.p1;
+  const p2 = match.p2;
+  if (p1 && p1 !== 'BYE' && p1 !== 'WAITING' && normalizeName(p1) === target) return true;
+  if (p2 && p2 !== 'BYE' && p2 !== 'WAITING' && normalizeName(p2) === target) return true;
+  return false;
+}
+
+// 개별 경기 점수/승자 입력 권한 판별 (운영자 · 스태프 진행자 · 선수 DB 지정 진행자 · 참가 선수 본인)
+export function canPlayerScoreMatch(match, authState) {
+  if (!match || !authState) return false;
+  if (authState.isAdmin || authState.isStaffScorer) return true;
+  const ps = authState.playerScorer;
+  if (!ps || !ps.name) return false;
+  // 선수 관리 DB에서 '전체 경기 진행자(all)'로 지정된 경우
+  if (ps.scope === 'all') return true;
+  // '본인 출전 경기만(own)' 권한인 경우
+  if (ps.source !== 'playerDb' && authState.activeTournamentAllowSelfScore === false) {
+    return false;
+  }
+  if (ps.tournamentId && authState.activeTourneyId && ps.tournamentId !== authState.activeTourneyId) {
+    return false;
+  }
+  return isPlayerInMatch(match, ps.name);
+}
+
 // 확장된 선수 DB 객체 정규화 (기존 { name, club } 데이터와 100% 하위 호환)
 export function normalizePlayerRecord(item) {
   if (typeof item === 'string') {
@@ -409,7 +445,11 @@ export function normalizePlayerRecord(item) {
       club: DEFAULT_CLUB_KEY,
       teamName: '',
       detailRating: '',
-      note: ''
+      note: '',
+      phone: '',
+      isScorer: false,
+      scorerScope: 'all',
+      scorerPin: ''
     };
   }
   return {
@@ -420,7 +460,11 @@ export function normalizePlayerRecord(item) {
       item?.detailRating !== undefined && item?.detailRating !== null
         ? String(item.detailRating).trim()
         : '',
-    note: (item?.note || '').trim()
+    note: (item?.note || '').trim(),
+    phone: (item?.phone || '').trim(),
+    isScorer: Boolean(item?.isScorer),
+    scorerScope: item?.scorerScope === 'own' ? 'own' : 'all',
+    scorerPin: String(item?.scorerPin || '').replace(/[^0-9]/g, '').slice(0, 4)
   };
 }
 
@@ -791,8 +835,9 @@ export function createDefaultTourneyDetails() {
     matchFormat: '',     // 경기 방식
     eligibility: '',     // 참가자격
     awards: '',          // 시상
-    posterImage: '',     // 대회 요강/포스터 이미지 Data URL
-    attachmentNote: ''   // 추가 파일·안내 메모
+    posterImage: '',           // 대회 요강/포스터 이미지 Data URL
+    attachmentNote: '',        // 추가 파일·안내 메모
+    allowPlayerSelfScore: true // 참가 선수 본인 출전 경기 점수 입력 허용 (간편 PIN)
   };
 }
 
@@ -1678,7 +1723,52 @@ export const translations = {
     wizBackToConfigBtn: '← 설정 수정',
     wizConfirmApplyBtn: '✅ 이대로 조 편성 확정',
     wizDoneTitle: '자동 조 편성 완료',
-    wizDoneMsg: '총 {groups}개 조({players}명) 편성이 반영되었습니다.\n각 조에서 [대진표 생성 및 경기 시작]을 눌러 경기를 진행해 주세요.'
+    wizDoneMsg: '총 {groups}개 조({players}명) 편성이 반영되었습니다.\n각 조에서 [대진표 생성 및 경기 시작]을 눌러 경기를 진행해 주세요.',
+    // --- 선수 간편 PIN 인증 · 선수 DB 지정 진행자 · 본인 경기 입력 ---
+    playerScorerAllBanner: '✍️ 지정 진행자 모드 ({name}) — 전체 경기 점수·승자 입력 가능',
+    playerScorerOwnBanner: '🎯 선수 본인 입력 모드 ({name}) — 본인이 출전한 경기만 입력 가능',
+    playerQuickLoginBtn: '🎯 선수 점수입력',
+    playerLoginTab: '🎯 선수 간편인증 (PIN)',
+    staffLoginTab: '🛡️ 운영자 · 스태프',
+    playerLoginDesc: '참가 신청 시 등록한 이름(부수 포함)과 4자리 PIN 번호(또는 휴대폰 뒷 4자리)로 인증합니다.',
+    playerLoginNameLabel: '선수 이름과 부수 (예: 홍길동6)',
+    playerLoginPinLabel: '4자리 PIN 번호 (또는 휴대폰 뒷 4자리)',
+    playerLoginPinPlaceholder: '숫자 4자리 입력',
+    playerLoginSubmitBtn: '간편 인증하기',
+    playerLoginEnterBoth: '이름(부수 포함)과 4자리 숫자 PIN 번호를 모두 입력해 주세요.',
+    playerLoginPendingMsg: '[{name}] 님은 아직 운영자 승인 대기 상태입니다. 승인 후 점수 입력이 가능합니다.',
+    playerLoginDisabledMsg: '현재 이 대회는 참가 선수 본인 경기 점수 입력이 비활성화되어 있습니다.',
+    playerLoginNotFoundMsg: '이름(부수 포함) 또는 4자리 PIN 번호가 일치하지 않습니다.\n참가 신청 PIN 또는 휴대폰 뒷 4자리를 확인해 주세요.',
+    playerLoginSuccessTitle: '간편 인증 완료',
+    playerLoginSuccessAll: '[{name}] 님이 지정 진행자(전체 경기 입력)로 인증되었습니다.',
+    playerLoginSuccessOwn: '[{name}] 님으로 인증되었습니다.\n본인이 출전한 경기의 점수·승자만 입력할 수 있습니다.',
+    playerLogoutConfirm: '[{name}] 간편 인증을 해제(로그아웃)하시겠습니까?',
+    playModePlayerOwnPill: '🎯 [{name}] 본인 경기 입력 모드: 본인이 출전한 경기만 점수·승자 입력 가능',
+    playModePlayerAllPill: '✍️ [{name}] 지정 진행자 모드: 전체 경기 점수·승자 입력 가능',
+    myMatchBadge: '🎯 내 경기',
+    onlyMyMatchesBtn: '🎯 내 경기만',
+    lastScoredByLabel: '최근 입력: {name}',
+    ownScorerDownstreamBlocked: '이미 다음 라운드 경기가 진행되어 승자를 변경할 수 없습니다. 운영자에게 문의해 주세요.',
+    firestorePermErr: 'Firestore 보안 규칙에 의해 점수 저장이 차단되었습니다. Firebase 콘솔의 Firestore 규칙 설정을 확인해 주세요.',
+    playerPhoneLabel: '연락처 (휴대폰 번호 · 뒷 4자리 간편 PIN 활용 가능)',
+    playerPhonePlaceholder: '예: 010-1234-5678',
+    playerScorerSecTitle: '✍️ 진행자 권한 및 간편인증 PIN 설정 (운영자 전용)',
+    playerScorerToggleLabel: '선수 DB 지정 진행자 권한 부여',
+    playerScorerScopeAll: '전체 경기 진행 (대회 전체)',
+    playerScorerScopeOwn: '본인 출전 경기만 입력',
+    playerScorerPinLabel: '간편인증 4자리 PIN (미입력 시 휴대폰 뒷 4자리 적용)',
+    playerScorerPinPlaceholder: '숫자 4자리',
+    usePhoneLast4Btn: '📱 휴대폰 뒷 4자리 적용',
+    phoneLast4MissingMsg: '먼저 연락처(휴대폰 번호)를 4자리 이상 입력해 주세요.',
+    scorerPinRequiredMsg: '진행자 권한을 부여하려면 4자리 PIN 번호 또는 휴대폰 번호를 입력해 주세요.',
+    scorerBadgeAll: '✍️ 진행자(전체)',
+    scorerBadgeOwn: '🎯 진행자(본인)',
+    formAllowSelfScoreTitle: '🎯 참가 선수 본인 경기 점수 입력 허용 (간편 PIN)',
+    formAllowSelfScoreDesc: 'ON: 참가 선수가 이름 + 4자리 PIN(또는 휴대폰 뒷 4자리)으로 본인 출전 경기만 점수 입력 가능',
+    overviewSelfScoreOn: '🎯 선수 본인 점수입력 허용',
+    overviewSelfScoreOff: '🔒 운영진 전용 점수입력',
+    regPinLabelEnhanced: '간편인증 PIN (숫자 4자리 · 조회/수정 및 본인 경기 점수 입력용) *',
+    regPinAutoHint: '※ 휴대폰 번호를 입력하면 [휴대폰 뒷 4자리 적용] 버튼으로 간편하게 설정할 수 있습니다.'
   },
   en: {
     appName: 'Table Tennis Live Manager',
@@ -2253,7 +2343,52 @@ export const translations = {
     wizBackToConfigBtn: '← Edit Options',
     wizConfirmApplyBtn: '✅ Confirm & Apply Groups',
     wizDoneTitle: 'Auto Grouping Complete',
-    wizDoneMsg: '{groups} groups ({players} players) have been created.\nOpen each group and tap [Generate Schedule & Start] to begin.'
+    wizDoneMsg: '{groups} groups ({players} players) have been created.\nOpen each group and tap [Generate Schedule & Start] to begin.',
+    // --- Player Quick PIN Auth · DB Designated Scorer · Own Match Scoring ---
+    playerScorerAllBanner: '✍️ Designated Scorer ({name}) — Can score all matches',
+    playerScorerOwnBanner: '🎯 Player Self-Score ({name}) — Own matches only',
+    playerQuickLoginBtn: '🎯 Player Score Login',
+    playerLoginTab: '🎯 Player PIN',
+    staffLoginTab: '🛡️ Staff Login',
+    playerLoginDesc: 'Enter your registered name (with division) and 4-digit PIN (or last 4 digits of phone).',
+    playerLoginNameLabel: 'Name & Division (e.g., Hong6)',
+    playerLoginPinLabel: '4-Digit PIN (or Phone Last 4)',
+    playerLoginPinPlaceholder: '4 digits',
+    playerLoginSubmitBtn: 'Verify & Enter',
+    playerLoginEnterBoth: 'Please enter both name (with division) and a 4-digit PIN.',
+    playerLoginPendingMsg: '[{name}] is still pending operator approval.',
+    playerLoginDisabledMsg: 'Player self-scoring is currently disabled for this tournament.',
+    playerLoginNotFoundMsg: 'Name or 4-digit PIN does not match.\nCheck your registration PIN or phone last 4 digits.',
+    playerLoginSuccessTitle: 'Verified',
+    playerLoginSuccessAll: '[{name}] verified as Designated Scorer (all matches).',
+    playerLoginSuccessOwn: 'Verified as [{name}].\nYou can enter scores for your own matches only.',
+    playerLogoutConfirm: 'Log out from [{name}] scorer session?',
+    playModePlayerOwnPill: '🎯 [{name}] Self-Score Mode: Own matches only',
+    playModePlayerAllPill: '✍️ [{name}] Designated Scorer Mode: All matches',
+    myMatchBadge: '🎯 My Match',
+    onlyMyMatchesBtn: '🎯 My Matches',
+    lastScoredByLabel: 'Last updated by: {name}',
+    ownScorerDownstreamBlocked: 'Cannot change winner because next round has already started. Please contact an operator.',
+    firestorePermErr: 'Score update blocked by Firestore Security Rules. Please check your Firebase Rules.',
+    playerPhoneLabel: 'Phone Number (Optional · Last 4 digits can be used as PIN)',
+    playerPhonePlaceholder: 'e.g., 010-1234-5678',
+    playerScorerSecTitle: '✍️ Scorer Role & Quick PIN Settings (Admin Only)',
+    playerScorerToggleLabel: 'Grant Designated Scorer Role',
+    playerScorerScopeAll: 'All Matches',
+    playerScorerScopeOwn: 'Own Matches Only',
+    playerScorerPinLabel: '4-Digit Quick PIN (Defaults to phone last 4)',
+    playerScorerPinPlaceholder: '4 digits',
+    usePhoneLast4Btn: '📱 Use Phone Last 4',
+    phoneLast4MissingMsg: 'Enter at least 4 digits in phone number first.',
+    scorerPinRequiredMsg: 'Enter a 4-digit PIN or phone number to grant Scorer role.',
+    scorerBadgeAll: '✍️ Scorer(All)',
+    scorerBadgeOwn: '🎯 Scorer(Own)',
+    formAllowSelfScoreTitle: '🎯 Allow Player Self-Scoring (Quick PIN)',
+    formAllowSelfScoreDesc: 'ON: Approved players can score their own matches using Name + 4-digit PIN',
+    overviewSelfScoreOn: '🎯 Self-Scoring ON',
+    overviewSelfScoreOff: '🔒 Staff Scoring Only',
+    regPinLabelEnhanced: '4-Digit PIN (For Lookup/Edit & Own Match Scoring) *',
+    regPinAutoHint: '※ Enter your phone number and tap [Use Phone Last 4] for quick setup.'
   }
 };
 
