@@ -91,20 +91,36 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState(null);
   const [userRole, setUserRole] = useState('spectator');
   const [userProfileName, setUserProfileName] = useState('');
+  const [userRequestStatus, setUserRequestStatus] = useState(''); // '' | 'pending' | 'approved' | 'rejected'
+  const [userRequestedRole, setUserRequestedRole] = useState(''); // '' | 'admin' | 'scorer'
   // playerScorer: { name, scope: 'all' | 'own', source: 'playerDb' | 'registration' | 'playerDbSelf', tournamentId }
   const [playerScorer, setPlayerScorer] = useState(null);
 
-  // 로그인 모달 상태 (운영자 이메일 로그인 + 선수 간편 PIN 인증 공용)
+  // 로그인 및 운영자·스태프 권한 신청 모달 상태
   const [loginModalVisible, setLoginModalVisible] = useState(false);
   const [loginMode, setLoginMode] = useState('player'); // 'player' | 'staff'
+  const [staffModalTab, setStaffModalTab] = useState('login'); // 'login' | 'apply'
   const [loginEmail, setLoginEmail] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
   const [loginLoading, setLoginLoading] = useState(false);
   const [playerLoginName, setPlayerLoginName] = useState('');
   const [playerLoginPin, setPlayerLoginPin] = useState('');
 
-  const openLoginModal = useCallback((mode = 'staff') => {
+  // 운영자 · 스태프 자가 신청 폼 상태
+  const [applyStaffName, setApplyStaffName] = useState('');
+  const [applyStaffPhone, setApplyStaffPhone] = useState('');
+  const [applyStaffEmail, setApplyStaffEmail] = useState('');
+  const [applyStaffPassword, setApplyStaffPassword] = useState('');
+  const [applyStaffPasswordConfirm, setApplyStaffPasswordConfirm] = useState('');
+  const [applyStaffRole, setApplyStaffRole] = useState('admin'); // 'admin' | 'scorer'
+  const [applyStaffNote, setApplyStaffNote] = useState('');
+  const [applyingStaff, setApplyingStaff] = useState(false);
+
+  const openLoginModal = useCallback((mode = 'staff', subTab = 'login') => {
     setLoginMode(mode);
+    if (mode === 'staff') {
+      setStaffModalTab(subTab === 'apply' ? 'apply' : 'login');
+    }
     setLoginModalVisible(true);
   }, []);
 
@@ -165,6 +181,8 @@ export default function App() {
       if (!user) {
         setUserRole('spectator');
         setUserProfileName('');
+        setUserRequestStatus('');
+        setUserRequestedRole('');
         return;
       }
       // 스태프/운영자 로그인 시 기존 선수 간편인증 세션 초기화
@@ -172,6 +190,8 @@ export default function App() {
       if (user.email && user.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()) {
         setUserRole('superAdmin');
         setUserProfileName('');
+        setUserRequestStatus('');
+        setUserRequestedRole('');
       }
       const uRef = doc(db, 'users', user.uid);
       unsubUserDoc = onSnapshot(
@@ -185,10 +205,16 @@ export default function App() {
               setUserRole(d.role || 'spectator');
             }
             setUserProfileName(d.displayName || user.email || '');
+            setUserRequestStatus(d.requestStatus || '');
+            setUserRequestedRole(d.requestedRole || '');
           } else if (user.email && user.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()) {
             setUserRole('superAdmin');
+            setUserRequestStatus('');
+            setUserRequestedRole('');
           } else {
             setUserRole('spectator');
+            setUserRequestStatus('');
+            setUserRequestedRole('');
           }
         },
         () => {
@@ -1058,14 +1084,182 @@ export default function App() {
     }
   };
 
-  const handleChangeUserRole = async (targetUid, nextRole) => {
-    if (!isSuperAdmin) return;
+  // 운영자 · 스태프 초기 자가 신청 처리 (Firebase Auth 가입 + users/{uid} pending 신청서 저장)
+  const handleStaffApplySubmit = async () => {
+    const name = applyStaffName.trim();
+    const phone = applyStaffPhone.trim();
+    const email = applyStaffEmail.trim();
+    const pw = applyStaffPassword;
+    const pwConfirm = applyStaffPasswordConfirm;
+    const note = applyStaffNote.trim();
+    const reqRole = applyStaffRole === 'scorer' ? 'scorer' : 'admin';
+
+    if (!name || !phone || !email) {
+      showNotice(t('inputCheckTitle'), t('staffApplyMissingFields'));
+      return;
+    }
+    if (!pw || pw.length < 6) {
+      showNotice(t('inputCheckTitle'), t('staffApplyPwTooShort'));
+      return;
+    }
+    if (pw !== pwConfirm) {
+      showNotice(t('inputCheckTitle'), t('staffApplyPwMismatch'));
+      return;
+    }
+
+    setApplyingStaff(true);
     try {
-      await setDoc(doc(db, 'users', targetUid), { role: nextRole }, { merge: true });
+      let targetUser = null;
+      try {
+        const cred = await createUserWithEmailAndPassword(auth, email, pw);
+        targetUser = cred.user;
+      } catch (authErr) {
+        if (authErr?.code === 'auth/email-already-in-use') {
+          // 이미 계정이 있는 경우 본인 비밀번호로 로그인 검증 후 권한 미부여 계정이면 재신청 허용
+          try {
+            const signInCred = await signInWithEmailAndPassword(auth, email, pw);
+            targetUser = signInCred.user;
+          } catch (signInErr) {
+            showNotice(t('staffCreateErrTitle'), t('staffApplyEmailInUse'));
+            return;
+          }
+        } else {
+          throw authErr;
+        }
+      }
+
+      if (!targetUser) return;
+
+      // 이미 최고관리자·운영자·진행자인 경우 신청 절차 불필요
+      if (targetUser.email && targetUser.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()) {
+        setLoginModalVisible(false);
+        showNotice(t('notice'), t('staffApplyAlreadyHasRole', { role: t('superAdminName') }));
+        return;
+      }
+
+      const now = Date.now();
+      await setDoc(
+        doc(db, 'users', targetUser.uid),
+        {
+          email,
+          displayName: name,
+          phone,
+          note,
+          role: 'spectator',
+          requestedRole: reqRole,
+          requestStatus: 'pending',
+          requestedAt: now,
+          createdAt: now
+        },
+        { merge: true }
+      );
+
+      setApplyStaffName('');
+      setApplyStaffPhone('');
+      setApplyStaffEmail('');
+      setApplyStaffPassword('');
+      setApplyStaffPasswordConfirm('');
+      setApplyStaffNote('');
+      setLoginModalVisible(false);
+
+      showNotice(
+        t('staffApplyDoneTitle'),
+        t('staffApplyDoneMsg', {
+          name,
+          role: reqRole === 'admin' ? t('roleAdminShort') : t('roleScorerShort')
+        })
+      );
+    } catch (e) {
+      console.error('Staff apply submit error:', e);
+      if (e?.code === 'permission-denied') {
+        showNotice(t('error'), t('staffApplyPermErr'));
+      } else {
+        showNotice(t('staffCreateErrTitle'), t('staffApplyErrMsg', { msg: e?.message || '' }));
+      }
+    } finally {
+      setApplyingStaff(false);
+    }
+  };
+
+  // 최고 관리자: 대기 중인 운영자·스태프 신청 승인
+  const handleApproveStaffRequest = async (targetUser, approvedRole) => {
+    if (!isSuperAdmin || !targetUser?.uid) return;
+    try {
+      await setDoc(
+        doc(db, 'users', targetUser.uid),
+        {
+          role: approvedRole,
+          requestStatus: 'approved',
+          approvedAt: Date.now()
+        },
+        { merge: true }
+      );
+      showNotice(
+        t('staffApprovedDoneTitle'),
+        t('staffApprovedDoneMsg', {
+          name: targetUser.displayName || targetUser.email,
+          role: approvedRole === 'admin' ? t('roleAdminShort') : t('roleScorerShort')
+        })
+      );
     } catch (e) {
       showNotice(t('error'), t('roleChangeErrMsg'));
     }
   };
+
+  // 최고 관리자: 대기 중인 운영자·스태프 신청 반려
+  const handleRejectStaffRequest = async (targetUser) => {
+    if (!isSuperAdmin || !targetUser?.uid) return;
+    try {
+      await setDoc(
+        doc(db, 'users', targetUser.uid),
+        {
+          role: 'spectator',
+          requestStatus: 'rejected',
+          rejectedAt: Date.now()
+        },
+        { merge: true }
+      );
+      showNotice(
+        t('staffRejectedDoneTitle'),
+        t('staffRejectedDoneMsg', { name: targetUser.displayName || targetUser.email })
+      );
+    } catch (e) {
+      showNotice(t('error'), t('roleChangeErrMsg'));
+    }
+  };
+
+  const handleChangeUserRole = async (targetUid, nextRole) => {
+    if (!isSuperAdmin) return;
+    try {
+      await setDoc(
+        doc(db, 'users', targetUid),
+        {
+          role: nextRole,
+          requestStatus: nextRole === 'spectator' ? 'revoked' : 'approved'
+        },
+        { merge: true }
+      );
+    } catch (e) {
+      showNotice(t('error'), t('roleChangeErrMsg'));
+    }
+  };
+
+  const pendingStaffRequests = useMemo(() => {
+    return (allUsersList || [])
+      .filter((u) => {
+        const isRoot = u.email && u.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+        if (isRoot) return false;
+        return u.requestStatus === 'pending' && u.role !== 'admin' && u.role !== 'scorer' && u.role !== 'superAdmin';
+      })
+      .sort((a, b) => (b.requestedAt || b.createdAt || 0) - (a.requestedAt || a.createdAt || 0));
+  }, [allUsersList]);
+
+  const registeredStaffList = useMemo(() => {
+    const pendingIds = new Set(pendingStaffRequests.map((u) => u.uid));
+    return (allUsersList || [])
+      .filter((u) => !pendingIds.has(u.uid))
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  }, [allUsersList, pendingStaffRequests]);
 
   // =========================================================
   // Context 값 구성
@@ -1167,6 +1361,11 @@ export default function App() {
   // 상단 인증 & 권한 배너 바 (로비 전용)
   // =========================================================
   const renderTopAuthHeader = () => {
+    const isPendingApplicant = Boolean(currentUser && !isAdmin && !isStaffScorer && userRequestStatus === 'pending');
+    const isRejectedApplicant = Boolean(currentUser && !isAdmin && !isStaffScorer && userRequestStatus === 'rejected');
+    const requestedRoleLabel =
+      userRequestedRole === 'scorer' ? t('roleScorerShort') : t('roleAdminShort');
+
     const roleText = isSuperAdmin
       ? t('superAdminBanner')
       : isAdmin
@@ -1177,28 +1376,41 @@ export default function App() {
       ? playerScorer.scope === 'all'
         ? t('playerScorerAllBanner', { name: playerScorer.name })
         : t('playerScorerOwnBanner', { name: playerScorer.name })
+      : isPendingApplicant
+      ? t('staffPendingBanner', {
+          name: userProfileName || currentUser.email,
+          role: requestedRoleLabel
+        })
+      : isRejectedApplicant
+      ? t('staffRejectedBanner', { name: userProfileName || currentUser.email })
       : t('spectatorBanner');
 
-    const badgeBg = isSuperAdmin
+    const badgeBg = isSuperAdmin || isPendingApplicant
       ? '#FFFBEB'
       : isAdmin
       ? '#EFF6FF'
       : isScorer
       ? '#ECFDF5'
+      : isRejectedApplicant
+      ? '#FEF2F2'
       : '#F8FAFC';
-    const badgeBorder = isSuperAdmin
+    const badgeBorder = isSuperAdmin || isPendingApplicant
       ? '#FDE68A'
       : isAdmin
       ? '#BFDBFE'
       : isScorer
       ? '#A7F3D0'
+      : isRejectedApplicant
+      ? '#FECACA'
       : '#E2E8F0';
-    const badgeTextColor = isSuperAdmin
+    const badgeTextColor = isSuperAdmin || isPendingApplicant
       ? '#B45309'
       : isAdmin
       ? '#1D4ED8'
       : isScorer
       ? '#047857'
+      : isRejectedApplicant
+      ? '#DC2626'
       : '#475569';
 
     return (
@@ -1238,12 +1450,34 @@ export default function App() {
               <TouchableOpacity
                 style={[
                   styles.headerActionBtn,
-                  { backgroundColor: '#FFFBEB', borderColor: '#FCD34D' }
+                  pendingStaffRequests.length > 0
+                    ? { backgroundColor: '#FEF3C7', borderColor: '#F59E0B' }
+                    : { backgroundColor: '#FFFBEB', borderColor: '#FCD34D' }
                 ]}
                 onPress={() => setRoleModalVisible(true)}
               >
                 <Text style={{ fontSize: 12, fontWeight: '700', color: '#B45309' }}>
-                  {t('roleManageBtn')}
+                  {pendingStaffRequests.length > 0
+                    ? t('roleManagePendingBtn', { count: pendingStaffRequests.length })
+                    : t('roleManageBtn')}
+                </Text>
+              </TouchableOpacity>
+            )}
+
+            {isRejectedApplicant && (
+              <TouchableOpacity
+                style={[
+                  styles.headerActionBtn,
+                  { backgroundColor: '#EFF6FF', borderColor: '#93C5FD' }
+                ]}
+                onPress={() => {
+                  setApplyStaffEmail(currentUser?.email || '');
+                  setApplyStaffName(userProfileName || '');
+                  openLoginModal('staff', 'apply');
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#1D4ED8' }}>
+                  {t('staffReapplyBtn')}
                 </Text>
               </TouchableOpacity>
             )}
@@ -1280,9 +1514,20 @@ export default function App() {
                 <TouchableOpacity
                   style={[
                     styles.headerActionBtn,
+                    { backgroundColor: '#EFF6FF', borderColor: '#93C5FD' }
+                  ]}
+                  onPress={() => openLoginModal('staff', 'apply')}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#1D4ED8' }}>
+                    {t('staffApplyTopBtn')}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.headerActionBtn,
                     { backgroundColor: '#2563EB', borderColor: '#2563EB' }
                   ]}
-                  onPress={() => openLoginModal('staff')}
+                  onPress={() => openLoginModal('staff', 'login')}
                 >
                   <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
                     {t('adminLoginBtn')}
@@ -1911,7 +2156,7 @@ export default function App() {
               onSubmit={handleCreateTournament}
             />
 
-            {/* 운영자/스태프 및 선수 간편 PIN 로그인 모달 */}
+            {/* 운영자/스태프 로그인·신청 및 선수 간편 PIN 로그인 모달 */}
             <Modal
               visible={loginModalVisible}
               transparent
@@ -1919,13 +2164,13 @@ export default function App() {
               onRequestClose={() => setLoginModalVisible(false)}
             >
               <View style={styles.modalBg}>
-                <View style={styles.modalBox}>
-                  {/* 모드 전환 탭 */}
-                  <View style={[styles.radioGroup, { marginBottom: 14 }]}>
+                <View style={[styles.modalBox, { maxHeight: '90%' }]}>
+                  {/* 최상단 모드 전환 탭 (참가선수 PIN / 운영자·스태프) */}
+                  <View style={[styles.radioGroup, { marginBottom: 12 }]}>
                     <TouchableOpacity
                       style={[
                         styles.radioBtn,
-                        { marginHorizontal: 0, marginRight: 6, paddingVertical: 10 },
+                        { paddingVertical: 10 },
                         loginMode === 'player' && styles.radioBtnActive
                       ]}
                       onPress={() => setLoginMode('player')}
@@ -1942,7 +2187,7 @@ export default function App() {
                     <TouchableOpacity
                       style={[
                         styles.radioBtn,
-                        { marginHorizontal: 0, paddingVertical: 10 },
+                        { paddingVertical: 10 },
                         loginMode === 'staff' && styles.radioBtnActive
                       ]}
                       onPress={() => setLoginMode('staff')}
@@ -1958,112 +2203,314 @@ export default function App() {
                     </TouchableOpacity>
                   </View>
 
-                  {loginMode === 'player' ? (
-                    <>
-                      <Text style={{ fontSize: 12, color: '#555', lineHeight: 18, marginBottom: 14 }}>
-                        {t('playerLoginDesc')}
-                      </Text>
+                  <ScrollView showsVerticalScrollIndicator={false} keyboardShouldPersistTaps="handled">
+                    {loginMode === 'player' ? (
+                      <>
+                        <Text style={{ fontSize: 12, color: '#475569', lineHeight: 19, marginBottom: 14 }}>
+                          {t('playerLoginDesc')}
+                        </Text>
 
-                      <Text style={styles.fieldLabel}>{t('playerLoginNameLabel')}</Text>
-                      <TextInput
-                        style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-                        placeholder={t('regNamePlaceholder')}
-                        value={playerLoginName}
-                        onChangeText={setPlayerLoginName}
-                      />
+                        <Text style={styles.fieldLabel}>{t('playerLoginNameLabel')}</Text>
+                        <TextInput
+                          style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
+                          placeholder={t('regNamePlaceholder')}
+                          value={playerLoginName}
+                          onChangeText={setPlayerLoginName}
+                        />
 
-                      <Text style={styles.fieldLabel}>{t('playerLoginPinLabel')}</Text>
-                      <TextInput
-                        style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 16 }]}
-                        placeholder={t('playerLoginPinPlaceholder')}
-                        keyboardType="number-pad"
-                        maxLength={4}
-                        secureTextEntry
-                        returnKeyType="done"
-                        value={playerLoginPin}
-                        onChangeText={(txt) => setPlayerLoginPin(txt.replace(/[^0-9]/g, ''))}
-                        onSubmitEditing={handlePlayerScorerLogin}
-                      />
+                        <Text style={styles.fieldLabel}>{t('playerLoginPinLabel')}</Text>
+                        <TextInput
+                          style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 16 }]}
+                          placeholder={t('playerLoginPinPlaceholder')}
+                          keyboardType="number-pad"
+                          maxLength={4}
+                          secureTextEntry
+                          returnKeyType="done"
+                          value={playerLoginPin}
+                          onChangeText={(txt) => setPlayerLoginPin(txt.replace(/[^0-9]/g, ''))}
+                          onSubmitEditing={handlePlayerScorerLogin}
+                        />
 
-                      <View style={{ flexDirection: 'row', gap: 10 }}>
-                        <TouchableOpacity
-                          style={[
-                            styles.genBtn,
-                            { flex: 1, backgroundColor: '#e0e0e0', paddingVertical: 12 }
-                          ]}
-                          onPress={() => setLoginModalVisible(false)}
+                        <View style={{ flexDirection: 'row', gap: 10 }}>
+                          <TouchableOpacity
+                            style={[
+                              styles.genBtn,
+                              { flex: 1, backgroundColor: '#E2E8F0', paddingVertical: 12, shadowOpacity: 0, elevation: 0 }
+                            ]}
+                            onPress={() => setLoginModalVisible(false)}
+                          >
+                            <Text style={[styles.genBtnText, { color: '#334155', fontSize: 14 }]}>
+                              {t('cancel')}
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[
+                              styles.genBtn,
+                              { flex: 2, backgroundColor: '#059669', paddingVertical: 12 }
+                            ]}
+                            onPress={handlePlayerScorerLogin}
+                          >
+                            <Text style={[styles.genBtnText, { fontSize: 15 }]}>
+                              {t('playerLoginSubmitBtn')}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      </>
+                    ) : (
+                      <>
+                        {/* 운영자 · 스태프 내부 세그먼트 전환 (로그인 / 권한 신청) */}
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            backgroundColor: '#F1F5F9',
+                            borderRadius: 10,
+                            padding: 3,
+                            gap: 4,
+                            marginBottom: 14
+                          }}
                         >
-                          <Text style={[styles.genBtnText, { color: '#333', fontSize: 14 }]}>
-                            {t('cancel')}
-                          </Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                          style={[
-                            styles.genBtn,
-                            { flex: 2, backgroundColor: '#2E7D32', paddingVertical: 12 }
-                          ]}
-                          onPress={handlePlayerScorerLogin}
-                        >
-                          <Text style={[styles.genBtnText, { fontSize: 15 }]}>
-                            {t('playerLoginSubmitBtn')}
-                          </Text>
-                        </TouchableOpacity>
-                      </View>
-                    </>
-                  ) : (
-                    <>
-                      <Text style={{ fontSize: 18, fontWeight: 'bold', marginBottom: 6 }}>
-                        {t('loginModalTitle')}
-                      </Text>
-                      <Text style={{ fontSize: 12, color: '#666', marginBottom: 14 }}>
-                        {t('loginModalDesc')}
-                      </Text>
+                          <TouchableOpacity
+                            style={[
+                              styles.topNavTab,
+                              { paddingVertical: 8 },
+                              staffModalTab === 'login' && { backgroundColor: '#FFFFFF', elevation: 1 }
+                            ]}
+                            onPress={() => setStaffModalTab('login')}
+                          >
+                            <Text
+                              style={[
+                                styles.topNavTabText,
+                                staffModalTab === 'login' && { color: '#2563EB', fontWeight: '700' }
+                              ]}
+                            >
+                              {t('staffSubLoginTab')}
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[
+                              styles.topNavTab,
+                              { paddingVertical: 8 },
+                              staffModalTab === 'apply' && { backgroundColor: '#FFFFFF', elevation: 1 }
+                            ]}
+                            onPress={() => setStaffModalTab('apply')}
+                          >
+                            <Text
+                              style={[
+                                styles.topNavTabText,
+                                staffModalTab === 'apply' && { color: '#2563EB', fontWeight: '700' }
+                              ]}
+                            >
+                              {t('staffSubApplyTab')}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
 
-                      <Text style={styles.fieldLabel}>{t('emailLabel')}</Text>
-                      <TextInput
-                        style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-                        placeholder="example@email.com"
-                        autoCapitalize="none"
-                        keyboardType="email-address"
-                        value={loginEmail}
-                        onChangeText={setLoginEmail}
-                      />
+                        {staffModalTab === 'login' ? (
+                          <>
+                            <Text style={{ fontSize: 17, fontWeight: '800', color: '#0F172A', marginBottom: 4 }}>
+                              {t('loginModalTitle')}
+                            </Text>
+                            <Text style={{ fontSize: 12, color: '#64748B', lineHeight: 18, marginBottom: 14 }}>
+                              {t('loginModalDesc')}
+                            </Text>
 
-                      <Text style={styles.fieldLabel}>{t('passwordLabel')}</Text>
-                      <TextInput
-                        style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 16 }]}
-                        placeholder={t('passwordPlaceholder')}
-                        secureTextEntry
-                        returnKeyType="done"
-                        value={loginPassword}
-                        onChangeText={setLoginPassword}
-                        onSubmitEditing={handleLogin}
-                      />
+                            <Text style={styles.fieldLabel}>{t('emailLabel')}</Text>
+                            <TextInput
+                              style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
+                              placeholder="example@email.com"
+                              autoCapitalize="none"
+                              keyboardType="email-address"
+                              value={loginEmail}
+                              onChangeText={setLoginEmail}
+                            />
 
-                      <View style={{ flexDirection: 'row', gap: 10 }}>
-                        <TouchableOpacity
-                          style={[
-                            styles.genBtn,
-                            { flex: 1, backgroundColor: '#e0e0e0', paddingVertical: 12 }
-                          ]}
-                          onPress={() => setLoginModalVisible(false)}
-                        >
-                          <Text style={[styles.genBtnText, { color: '#333', fontSize: 14 }]}>
-                            {t('cancel')}
-                          </Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                          style={[styles.genBtn, { flex: 2, paddingVertical: 12 }]}
-                          onPress={handleLogin}
-                          disabled={loginLoading}
-                        >
-                          <Text style={[styles.genBtnText, { fontSize: 15 }]}>
-                            {loginLoading ? t('loggingIn') : t('loginBtn')}
-                          </Text>
-                        </TouchableOpacity>
-                      </View>
-                    </>
-                  )}
+                            <Text style={styles.fieldLabel}>{t('passwordLabel')}</Text>
+                            <TextInput
+                              style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 16 }]}
+                              placeholder={t('passwordPlaceholder')}
+                              secureTextEntry
+                              returnKeyType="done"
+                              value={loginPassword}
+                              onChangeText={setLoginPassword}
+                              onSubmitEditing={handleLogin}
+                            />
+
+                            <View style={{ flexDirection: 'row', gap: 10 }}>
+                              <TouchableOpacity
+                                style={[
+                                  styles.genBtn,
+                                  { flex: 1, backgroundColor: '#E2E8F0', paddingVertical: 12, shadowOpacity: 0, elevation: 0 }
+                                ]}
+                                onPress={() => setLoginModalVisible(false)}
+                              >
+                                <Text style={[styles.genBtnText, { color: '#334155', fontSize: 14 }]}>
+                                  {t('cancel')}
+                                </Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={[styles.genBtn, { flex: 2, paddingVertical: 12 }]}
+                                onPress={handleLogin}
+                                disabled={loginLoading}
+                              >
+                                <Text style={[styles.genBtnText, { fontSize: 15 }]}>
+                                  {loginLoading ? t('loggingIn') : t('loginBtn')}
+                                </Text>
+                              </TouchableOpacity>
+                            </View>
+
+                            <TouchableOpacity
+                              style={{ marginTop: 14, alignItems: 'center', paddingVertical: 4 }}
+                              onPress={() => setStaffModalTab('apply')}
+                            >
+                              <Text style={{ fontSize: 12, color: '#64748B' }}>
+                                {t('staffApplySwitchHint')}
+                                <Text style={{ color: '#2563EB', fontWeight: '700' }}>
+                                  {t('staffApplySwitchLink')}
+                                </Text>
+                              </Text>
+                            </TouchableOpacity>
+                          </>
+                        ) : (
+                          <>
+                            <Text style={{ fontSize: 17, fontWeight: '800', color: '#0F172A', marginBottom: 4 }}>
+                              {t('staffApplyModalTitle')}
+                            </Text>
+                            <Text style={{ fontSize: 12, color: '#64748B', lineHeight: 18, marginBottom: 14 }}>
+                              {t('staffApplyModalDesc')}
+                            </Text>
+
+                            <Text style={styles.fieldLabel}>{t('staffApplyNameLabel')}</Text>
+                            <TextInput
+                              style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
+                              placeholder={t('staffNamePlaceholder')}
+                              value={applyStaffName}
+                              onChangeText={setApplyStaffName}
+                            />
+
+                            <Text style={styles.fieldLabel}>{t('staffApplyPhoneLabel')}</Text>
+                            <TextInput
+                              style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
+                              placeholder={t('staffPhonePlaceholder')}
+                              keyboardType="phone-pad"
+                              value={applyStaffPhone}
+                              onChangeText={setApplyStaffPhone}
+                            />
+
+                            <Text style={styles.fieldLabel}>{t('staffEmailLabel')}</Text>
+                            <TextInput
+                              style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
+                              placeholder="staff@example.com"
+                              autoCapitalize="none"
+                              keyboardType="email-address"
+                              value={applyStaffEmail}
+                              onChangeText={setApplyStaffEmail}
+                            />
+
+                            <Text style={styles.fieldLabel}>{t('staffPasswordLabel')}</Text>
+                            <TextInput
+                              style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
+                              placeholder={t('staffPasswordPlaceholder')}
+                              secureTextEntry
+                              value={applyStaffPassword}
+                              onChangeText={setApplyStaffPassword}
+                            />
+
+                            <Text style={styles.fieldLabel}>{t('staffApplyPasswordConfirmLabel')}</Text>
+                            <TextInput
+                              style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
+                              placeholder={t('staffApplyPasswordConfirmPlaceholder')}
+                              secureTextEntry
+                              value={applyStaffPasswordConfirm}
+                              onChangeText={setApplyStaffPasswordConfirm}
+                            />
+
+                            <Text style={styles.fieldLabel}>{t('staffApplyRoleLabel')}</Text>
+                            <View style={[styles.radioGroup, { marginBottom: 12 }]}>
+                              <TouchableOpacity
+                                style={[
+                                  styles.radioBtn,
+                                  { paddingVertical: 10 },
+                                  applyStaffRole === 'admin' && styles.radioBtnActive
+                                ]}
+                                onPress={() => setApplyStaffRole('admin')}
+                              >
+                                <Text
+                                  style={[
+                                    styles.radioText,
+                                    { fontSize: 12 },
+                                    applyStaffRole === 'admin' && styles.radioTextActive
+                                  ]}
+                                >
+                                  {t('roleAdminOption')}
+                                </Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={[
+                                  styles.radioBtn,
+                                  { paddingVertical: 10 },
+                                  applyStaffRole === 'scorer' && styles.radioBtnActive
+                                ]}
+                                onPress={() => setApplyStaffRole('scorer')}
+                              >
+                                <Text
+                                  style={[
+                                    styles.radioText,
+                                    { fontSize: 12 },
+                                    applyStaffRole === 'scorer' && styles.radioTextActive
+                                  ]}
+                                >
+                                  {t('roleScorerOption')}
+                                </Text>
+                              </TouchableOpacity>
+                            </View>
+
+                            <Text style={styles.fieldLabel}>{t('staffApplyNoteLabel')}</Text>
+                            <TextInput
+                              style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 16 }]}
+                              placeholder={t('staffApplyNotePlaceholder')}
+                              value={applyStaffNote}
+                              onChangeText={setApplyStaffNote}
+                            />
+
+                            <View style={{ flexDirection: 'row', gap: 10 }}>
+                              <TouchableOpacity
+                                style={[
+                                  styles.genBtn,
+                                  { flex: 1, backgroundColor: '#E2E8F0', paddingVertical: 12, shadowOpacity: 0, elevation: 0 }
+                                ]}
+                                onPress={() => setLoginModalVisible(false)}
+                              >
+                                <Text style={[styles.genBtnText, { color: '#334155', fontSize: 14 }]}>
+                                  {t('cancel')}
+                                </Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={[styles.genBtn, { flex: 2, paddingVertical: 12 }]}
+                                onPress={handleStaffApplySubmit}
+                                disabled={applyingStaff}
+                              >
+                                <Text style={[styles.genBtnText, { fontSize: 14 }]}>
+                                  {applyingStaff ? t('staffApplyingBtn') : t('staffApplySubmitBtn')}
+                                </Text>
+                              </TouchableOpacity>
+                            </View>
+
+                            <TouchableOpacity
+                              style={{ marginTop: 14, alignItems: 'center', paddingVertical: 4 }}
+                              onPress={() => setStaffModalTab('login')}
+                            >
+                              <Text style={{ fontSize: 12, color: '#64748B' }}>
+                                {t('staffLoginSwitchHint')}
+                                <Text style={{ color: '#2563EB', fontWeight: '700' }}>
+                                  {t('staffLoginSwitchLink')}
+                                </Text>
+                              </Text>
+                            </TouchableOpacity>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </ScrollView>
                 </View>
               </View>
             </Modal>
@@ -2082,7 +2529,125 @@ export default function App() {
                   </Text>
 
                   <ScrollView showsVerticalScrollIndicator={false}>
-                    {/* 새 계정 발급 폼 */}
+                    {/* 1. 운영자 · 스태프 가입 신청 대기 목록 */}
+                    <View
+                      style={[
+                        styles.infoSectionCard,
+                        pendingStaffRequests.length > 0
+                          ? { backgroundColor: '#FFFBEB', borderColor: '#F59E0B' }
+                          : { backgroundColor: '#F8FAFC' }
+                      ]}
+                    >
+                      <Text
+                        style={[
+                          styles.infoSectionHeader,
+                          { color: pendingStaffRequests.length > 0 ? '#B45309' : '#475569' }
+                        ]}
+                      >
+                        {t('pendingStaffSectionTitle', { count: pendingStaffRequests.length })}
+                      </Text>
+
+                      {pendingStaffRequests.length === 0 ? (
+                        <Text style={{ fontSize: 13, color: '#64748B' }}>
+                          {t('noPendingStaffRequests')}
+                        </Text>
+                      ) : (
+                        pendingStaffRequests.map((u) => {
+                          const reqLabel =
+                            u.requestedRole === 'scorer' ? t('roleScorerShort') : t('roleAdminShort');
+                          return (
+                            <View
+                              key={`pend-${u.uid}`}
+                              style={{
+                                backgroundColor: '#FFFFFF',
+                                borderRadius: 12,
+                                borderWidth: 1,
+                                borderColor: '#FDE68A',
+                                padding: 12,
+                                marginBottom: 10
+                              }}
+                            >
+                              <View
+                                style={{
+                                  flexDirection: 'row',
+                                  justifyContent: 'space-between',
+                                  alignItems: 'center',
+                                  flexWrap: 'wrap',
+                                  gap: 6,
+                                  marginBottom: 4
+                                }}
+                              >
+                                <Text style={{ fontSize: 14, fontWeight: '800', color: '#0F172A' }}>
+                                  {u.displayName || u.email}
+                                </Text>
+                                <View style={styles.statusBadgePending}>
+                                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#B45309' }}>
+                                    {t('requestedRoleBadge', { role: reqLabel })}
+                                  </Text>
+                                </View>
+                              </View>
+                              <Text style={{ fontSize: 12, color: '#475569' }}>✉️ {u.email}</Text>
+                              {Boolean(u.phone) && (
+                                <Text style={{ fontSize: 12, color: '#475569', marginTop: 2 }}>
+                                  📞 {u.phone}
+                                </Text>
+                              )}
+                              {Boolean(u.note) && (
+                                <Text style={{ fontSize: 12, color: '#2563EB', marginTop: 2 }}>
+                                  📝 {u.note}
+                                </Text>
+                              )}
+
+                              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+                                <TouchableOpacity
+                                  style={{
+                                    backgroundColor: '#2563EB',
+                                    paddingVertical: 7,
+                                    paddingHorizontal: 10,
+                                    borderRadius: 8
+                                  }}
+                                  onPress={() => handleApproveStaffRequest(u, 'admin')}
+                                >
+                                  <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '700' }}>
+                                    {t('approveAsAdminBtn')}
+                                  </Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  style={{
+                                    backgroundColor: '#059669',
+                                    paddingVertical: 7,
+                                    paddingHorizontal: 10,
+                                    borderRadius: 8
+                                  }}
+                                  onPress={() => handleApproveStaffRequest(u, 'scorer')}
+                                >
+                                  <Text style={{ color: '#FFFFFF', fontSize: 11, fontWeight: '700' }}>
+                                    {t('approveAsScorerBtn')}
+                                  </Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  style={{
+                                    backgroundColor: '#FEF2F2',
+                                    borderWidth: 1,
+                                    borderColor: '#FECACA',
+                                    paddingVertical: 7,
+                                    paddingHorizontal: 10,
+                                    borderRadius: 8
+                                  }}
+                                  onPress={() => handleRejectStaffRequest(u)}
+                                >
+                                  <Text style={{ color: '#DC2626', fontSize: 11, fontWeight: '700' }}>
+                                    {t('rejectStaffBtn')}
+                                  </Text>
+                                </TouchableOpacity>
+                              </View>
+                            </View>
+                          );
+                        })
+                      )}
+                    </View>
+
+                    {/* 2. 새 계정 직접 발급 폼 */}
                     <View style={[styles.infoSectionCard, { backgroundColor: '#FFFDF7' }]}>
                       <Text style={styles.infoSectionHeader}>{t('newStaffSectionTitle')}</Text>
 
@@ -2169,17 +2734,17 @@ export default function App() {
                       </TouchableOpacity>
                     </View>
 
-                    {/* 등록된 계정 권한 변경 */}
+                    {/* 3. 등록된 계정 권한 변경 */}
                     <View style={styles.infoSectionCard}>
                       <Text style={styles.infoSectionHeader}>
-                        {t('registeredStaffHeader', { count: allUsersList.length })}
+                        {t('registeredStaffHeader', { count: registeredStaffList.length })}
                       </Text>
-                      {allUsersList.length === 0 ? (
+                      {registeredStaffList.length === 0 ? (
                         <Text style={{ fontSize: 13, color: '#888' }}>
                           {t('noRegisteredStaff')}
                         </Text>
                       ) : (
-                        allUsersList.map((u) => {
+                        registeredStaffList.map((u) => {
                           const isRoot =
                             u.email &&
                             u.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
