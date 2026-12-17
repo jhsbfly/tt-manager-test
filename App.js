@@ -1110,95 +1110,117 @@ export default function App() {
       : t('spectatorBanner');
 
     const badgeBg = isSuperAdmin
-      ? '#FFF8E1'
+      ? '#FFFBEB'
       : isAdmin
-      ? '#E8F0FE'
+      ? '#EFF6FF'
       : isScorer
-      ? '#E8F5E9'
-      : '#F5F5F5';
+      ? '#ECFDF5'
+      : '#F8FAFC';
     const badgeBorder = isSuperAdmin
-      ? '#FFE082'
+      ? '#FDE68A'
       : isAdmin
-      ? '#C6DAFC'
+      ? '#BFDBFE'
       : isScorer
-      ? '#A5D6A7'
-      : '#E0E0E0';
+      ? '#A7F3D0'
+      : '#E2E8F0';
+    const badgeTextColor = isSuperAdmin
+      ? '#B45309'
+      : isAdmin
+      ? '#1D4ED8'
+      : isScorer
+      ? '#047857'
+      : '#475569';
 
     return (
       <View style={styles.topAuthHeader}>
         <View
-          style={[
-            styles.adminInfoBadge,
-            { backgroundColor: badgeBg, borderColor: badgeBorder }
-          ]}
+          style={{
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            width: '100%',
+            maxWidth: 960,
+            alignSelf: 'center',
+            gap: 8
+          }}
         >
-          <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#333' }}>{roleText}</Text>
-        </View>
-
-        <View style={styles.headerActionGroup}>
-          <TouchableOpacity
-            style={styles.langSwitchBtnInline}
-            onPress={() => setLang((prev) => (prev === 'ko' ? 'en' : 'ko'))}
+          <View
+            style={[
+              styles.adminInfoBadge,
+              { backgroundColor: badgeBg, borderColor: badgeBorder }
+            ]}
           >
-            <Text style={styles.langSwitchText}>{t('langSwitch')}</Text>
-          </TouchableOpacity>
+            <Text style={{ fontSize: 12, fontWeight: '600', color: badgeTextColor }} numberOfLines={1}>
+              {roleText}
+            </Text>
+          </View>
 
-          {isSuperAdmin && (
+          <View style={styles.headerActionGroup}>
             <TouchableOpacity
-              style={[
-                styles.headerActionBtn,
-                { backgroundColor: '#FFF8E1', borderColor: '#FFB74D' }
-              ]}
-              onPress={() => setRoleModalVisible(true)}
+              style={styles.langSwitchBtnInline}
+              onPress={() => setLang((prev) => (prev === 'ko' ? 'en' : 'ko'))}
             >
-              <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#E65100' }}>
-                {t('roleManageBtn')}
-              </Text>
+              <Text style={styles.langSwitchText}>{t('langSwitch')}</Text>
             </TouchableOpacity>
-          )}
 
-          {currentUser || isPlayerScorer ? (
-            <TouchableOpacity
-              style={[
-                styles.headerActionBtn,
-                { backgroundColor: '#FDECEA', borderColor: '#F5C2C7' }
-              ]}
-              onPress={handleLogout}
-            >
-              <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#D93025' }}>
-                {t('logoutBtn', {
-                  name: isPlayerScorer
-                    ? playerScorer.name
-                    : userProfileName || (isSuperAdmin ? t('superAdminName') : currentUser.email)
-                })}
-              </Text>
-            </TouchableOpacity>
-          ) : (
-            <>
+            {isSuperAdmin && (
               <TouchableOpacity
                 style={[
                   styles.headerActionBtn,
-                  { backgroundColor: '#E8F5E9', borderColor: '#81C784' }
+                  { backgroundColor: '#FFFBEB', borderColor: '#FCD34D' }
                 ]}
-                onPress={() => openLoginModal('player')}
+                onPress={() => setRoleModalVisible(true)}
               >
-                <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#2E7D32' }}>
-                  {t('playerQuickLoginBtn')}
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#B45309' }}>
+                  {t('roleManageBtn')}
                 </Text>
               </TouchableOpacity>
+            )}
+
+            {currentUser || isPlayerScorer ? (
               <TouchableOpacity
                 style={[
                   styles.headerActionBtn,
-                  { backgroundColor: '#1A73E8', borderColor: '#1A73E8' }
+                  { backgroundColor: '#FEF2F2', borderColor: '#FECACA' }
                 ]}
-                onPress={() => openLoginModal('staff')}
+                onPress={handleLogout}
               >
-                <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#fff' }}>
-                  {t('adminLoginBtn')}
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#DC2626' }}>
+                  {t('logoutBtn', {
+                    name: isPlayerScorer
+                      ? playerScorer.name
+                      : userProfileName || (isSuperAdmin ? t('superAdminName') : currentUser.email)
+                  })}
                 </Text>
               </TouchableOpacity>
-            </>
-          )}
+            ) : (
+              <>
+                <TouchableOpacity
+                  style={[
+                    styles.headerActionBtn,
+                    { backgroundColor: '#ECFDF5', borderColor: '#6EE7B7' }
+                  ]}
+                  onPress={() => openLoginModal('player')}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#047857' }}>
+                    {t('playerQuickLoginBtn')}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.headerActionBtn,
+                    { backgroundColor: '#2563EB', borderColor: '#2563EB' }
+                  ]}
+                  onPress={() => openLoginModal('staff')}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
+                    {t('adminLoginBtn')}
+                  </Text>
+                </TouchableOpacity>
+              </>
+            )}
+          </View>
         </View>
       </View>
     );
@@ -1244,51 +1266,98 @@ export default function App() {
               paddingBottom: 24
             }}
           >
-            {/* 앱 타이틀 헤더 */}
-            <View style={{ alignItems: 'center', marginVertical: 14 }}>
-              <Text style={{ fontSize: 42, marginBottom: 4 }}>🏓</Text>
-              <Text style={{ fontSize: 22, fontWeight: 'bold', color: '#222' }}>
-                {t('appName')}
-              </Text>
+            {/* 깔끔한 브랜드 히어로 배너 */}
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexWrap: 'wrap',
+                gap: 12,
+                backgroundColor: '#FFFFFF',
+                borderRadius: 18,
+                borderWidth: 1,
+                borderColor: '#E2E8F0',
+                paddingVertical: 18,
+                paddingHorizontal: 20,
+                marginBottom: 18,
+                shadowColor: '#0F172A',
+                shadowOffset: { width: 0, height: 2 },
+                shadowOpacity: 0.04,
+                shadowRadius: 8,
+                elevation: 2
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, flexShrink: 1 }}>
+                <View
+                  style={{
+                    width: 48,
+                    height: 48,
+                    borderRadius: 14,
+                    backgroundColor: '#EFF6FF',
+                    alignItems: 'center',
+                    justifyContent: 'center'
+                  }}
+                >
+                  <Text style={{ fontSize: 26 }}>🏓</Text>
+                </View>
+                <View style={{ flexShrink: 1 }}>
+                  <Text style={{ fontSize: 20, fontWeight: '800', color: '#0F172A', letterSpacing: -0.3 }}>
+                    {t('appName')}
+                  </Text>
+                  <Text style={{ fontSize: 12, color: '#64748B', marginTop: 2 }}>
+                    {t('tourneyListHint')}
+                  </Text>
+                </View>
+              </View>
+
+              {isAdmin && (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                  <TouchableOpacity
+                    style={{
+                      backgroundColor: '#2563EB',
+                      paddingVertical: 10,
+                      paddingHorizontal: 15,
+                      borderRadius: 11
+                    }}
+                    onPress={() => setCreateTourneyModalVisible(true)}
+                  >
+                    <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>
+                      {t('createTourneyBtn')}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={{
+                      backgroundColor: '#F8FAFC',
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      paddingVertical: 10,
+                      paddingHorizontal: 14,
+                      borderRadius: 11
+                    }}
+                    onPress={() => setLobbyScreen('playerDb')}
+                  >
+                    <Text style={{ color: '#0F172A', fontSize: 13, fontWeight: '700' }}>
+                      {t('playerDbBtn')} ({globalPlayers.length})
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              )}
             </View>
 
-            {/* 상단 운영자 전용 메뉴 버튼 (2개 균형 배치) */}
-            {isAdmin && (
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginBottom: 18 }}>
-                <TouchableOpacity
-                  style={[styles.genBtn, { flex: 1, minWidth: 160, paddingVertical: 14 }]}
-                  onPress={() => setCreateTourneyModalVisible(true)}
-                >
-                  <Text style={[styles.genBtnText, { fontSize: 15 }]}>{t('createTourneyBtn')}</Text>
-                </TouchableOpacity>
-
-                <TouchableOpacity
-                  style={[
-                    styles.genBtn,
-                    { flex: 1, minWidth: 160, backgroundColor: '#34A853', paddingVertical: 14 }
-                  ]}
-                  onPress={() => setLobbyScreen('playerDb')}
-                >
-                  <Text style={[styles.genBtnText, { fontSize: 14 }]}>
-                    {t('playerDbBtn')} ({globalPlayers.length})
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            )}
-
-            {/* 대회 목록 섹션 (최근 대회부터 나열, 대회명 + 날짜 + 간략 요약 표시) */}
+            {/* 대회 목록 섹션 헤더 */}
             <View
               style={{
                 flexDirection: 'row',
                 justifyContent: 'space-between',
                 alignItems: 'center',
-                marginBottom: 10
+                marginBottom: 10,
+                paddingHorizontal: 2
               }}
             >
-              <Text style={{ fontSize: 16, fontWeight: 'bold', color: '#1A73E8' }}>
+              <Text style={{ fontSize: 15, fontWeight: '700', color: '#0F172A' }}>
                 {t('tourneyListHeader', { count: tournaments.length })}
               </Text>
-              <Text style={{ fontSize: 12, color: '#777' }}>{t('tourneyListHint')}</Text>
             </View>
 
             {tournaments.length === 0 ? (
@@ -1319,9 +1388,7 @@ export default function App() {
                     style={[
                       styles.cardBox,
                       {
-                        borderLeftWidth: 5,
-                        borderLeftColor: '#1A73E8',
-                        padding: 16,
+                        padding: 18,
                         marginBottom: 12
                       }
                     ]}
@@ -1330,12 +1397,12 @@ export default function App() {
                       style={{
                         flexDirection: 'row',
                         justifyContent: 'space-between',
-                        alignItems: 'flex-start',
-                        gap: 8
+                        alignItems: 'center',
+                        gap: 10
                       }}
                     >
                       <TouchableOpacity
-                        activeOpacity={0.85}
+                        activeOpacity={0.8}
                         style={{ flex: 1 }}
                         onPress={() => {
                           setSelectedTournamentId(item.id);
@@ -1346,46 +1413,56 @@ export default function App() {
                         {/* 1. 대회명 */}
                         <Text
                           style={{
-                            fontSize: 18,
-                            fontWeight: 'bold',
-                            color: '#222',
-                            marginBottom: 6
+                            fontSize: 17,
+                            fontWeight: '700',
+                            color: '#0F172A',
+                            letterSpacing: -0.2,
+                            marginBottom: 8
                           }}
                         >
                           {item.name}
                         </Text>
 
-                        {/* 2. 날짜 및 장소 배지 */}
+                        {/* 2. 날짜 · 장소 · 참가 인원 메타 칩 */}
                         <View
                           style={{
                             flexDirection: 'row',
                             flexWrap: 'wrap',
                             alignItems: 'center',
                             gap: 8,
-                            marginBottom: d.summary ? 8 : 0
+                            marginBottom: d.summary ? 10 : 0
                           }}
                         >
                           <View
                             style={{
-                              backgroundColor: '#eef4fd',
+                              backgroundColor: '#EFF6FF',
                               paddingVertical: 3,
                               paddingHorizontal: 9,
-                              borderRadius: 12
+                              borderRadius: 999
                             }}
                           >
-                            <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#1A73E8' }}>
+                            <Text style={{ fontSize: 12, fontWeight: '600', color: '#1D4ED8' }}>
                               📅 {d.eventDate || t('dateTbd')}
                             </Text>
                           </View>
 
                           {Boolean(d.venue) && (
-                            <Text style={{ fontSize: 12, color: '#555' }}>📍 {d.venue}</Text>
+                            <Text style={{ fontSize: 12, color: '#475569' }}>📍 {d.venue}</Text>
                           )}
 
-                          <Text style={{ fontSize: 12, color: '#2E7D32', fontWeight: 'bold' }}>
-                            {t('confirmedCountText', { count: approvedCnt })}
-                            {isAdmin && pendingCnt > 0 ? t('pendingCountSuffix', { count: pendingCnt }) : ''}
-                          </Text>
+                          <View
+                            style={{
+                              backgroundColor: '#ECFDF5',
+                              paddingVertical: 3,
+                              paddingHorizontal: 9,
+                              borderRadius: 999
+                            }}
+                          >
+                            <Text style={{ fontSize: 12, color: '#047857', fontWeight: '600' }}>
+                              {t('confirmedCountText', { count: approvedCnt })}
+                              {isAdmin && pendingCnt > 0 ? t('pendingCountSuffix', { count: pendingCnt }) : ''}
+                            </Text>
+                          </View>
                         </View>
 
                         {/* 3. 대회 간략 요약 내용 */}
@@ -1394,11 +1471,12 @@ export default function App() {
                             numberOfLines={2}
                             style={{
                               fontSize: 13,
-                              color: '#555',
-                              lineHeight: 19,
-                              backgroundColor: '#f8f9fa',
-                              padding: 8,
-                              borderRadius: 8
+                              color: '#475569',
+                              lineHeight: 20,
+                              backgroundColor: '#F8FAFC',
+                              paddingVertical: 8,
+                              paddingHorizontal: 10,
+                              borderRadius: 10
                             }}
                           >
                             {d.summary}
@@ -1406,24 +1484,28 @@ export default function App() {
                         )}
                       </TouchableOpacity>
 
-                      {/* 운영자 이상 삭제 버튼 */}
-                      {isAdmin && (
-                        <TouchableOpacity
-                          style={{
-                            paddingVertical: 5,
-                            paddingHorizontal: 9,
-                            borderRadius: 6,
-                            backgroundColor: '#FDECEA',
-                            borderWidth: 1,
-                            borderColor: '#f5c2c7'
-                          }}
-                          onPress={() => handleDeleteTournament(item)}
-                        >
-                          <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#D93025' }}>
-                            {t('delete')}
-                          </Text>
-                        </TouchableOpacity>
-                      )}
+                      {/* 우측 액션 (삭제 또는 이동 화살표) */}
+                      <View style={{ alignItems: 'flex-end', gap: 8 }}>
+                        {isAdmin ? (
+                          <TouchableOpacity
+                            style={{
+                              paddingVertical: 5,
+                              paddingHorizontal: 9,
+                              borderRadius: 8,
+                              backgroundColor: '#FEF2F2',
+                              borderWidth: 1,
+                              borderColor: '#FECACA'
+                            }}
+                            onPress={() => handleDeleteTournament(item)}
+                          >
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626' }}>
+                              {t('delete')}
+                            </Text>
+                          </TouchableOpacity>
+                        ) : (
+                          <Text style={{ fontSize: 20, color: '#94A3B8', fontWeight: '300' }}>›</Text>
+                        )}
+                      </View>
                     </View>
                   </View>
                 );
@@ -1620,8 +1702,20 @@ export default function App() {
         />
 
         <ScrollView contentContainerStyle={styles.homeContainer}>
-          <Text style={styles.mainLogo}>🏓</Text>
-          <Text style={[styles.mainTitle, { textAlign: 'center', marginBottom: 12 }]}>
+          <View
+            style={{
+              width: 64,
+              height: 64,
+              borderRadius: 20,
+              backgroundColor: '#EFF6FF',
+              alignItems: 'center',
+              justifyContent: 'center',
+              marginBottom: 12
+            }}
+          >
+            <Text style={{ fontSize: 34 }}>🏓</Text>
+          </View>
+          <Text style={[styles.mainTitle, { textAlign: 'center', marginBottom: 10 }]}>
             {activeTournament.name}
           </Text>
 
@@ -1640,27 +1734,46 @@ export default function App() {
           </View>
 
           <TouchableOpacity
-            style={[styles.menuBtn, { backgroundColor: '#1A73E8' }]}
+            style={styles.hubCardBtn}
+            activeOpacity={0.8}
             onPress={() => setPlaySubView('league')}
           >
-            <Text style={styles.menuBtnText}>{leagueBtnLabel}</Text>
+            <View style={[styles.hubCardIconBox, { backgroundColor: '#EFF6FF' }]}>
+              <Text style={{ fontSize: 20 }}>🔄</Text>
+            </View>
+            <Text style={{ flex: 1, fontSize: 16, fontWeight: '700', color: '#0F172A' }}>
+              {leagueBtnLabel.replace(/^🔄\s*/, '')}
+            </Text>
+            <Text style={{ fontSize: 20, color: '#94A3B8' }}>›</Text>
           </TouchableOpacity>
 
           <TouchableOpacity
-            style={[styles.menuBtn, { backgroundColor: '#34A853' }]}
+            style={styles.hubCardBtn}
+            activeOpacity={0.8}
             onPress={() => setPlaySubView('tournament')}
           >
-            <Text style={styles.menuBtnText}>{tourneyBtnLabel}</Text>
+            <View style={[styles.hubCardIconBox, { backgroundColor: '#ECFDF5' }]}>
+              <Text style={{ fontSize: 20 }}>🏆</Text>
+            </View>
+            <Text style={{ flex: 1, fontSize: 16, fontWeight: '700', color: '#0F172A' }}>
+              {tourneyBtnLabel.replace(/^🏆\s*/, '')}
+            </Text>
+            <Text style={{ fontSize: 20, color: '#94A3B8' }}>›</Text>
           </TouchableOpacity>
 
           {isAdmin && (
             <TouchableOpacity
-              style={[styles.menuBtn, { backgroundColor: '#5C6BC0' }]}
+              style={styles.hubCardBtn}
+              activeOpacity={0.8}
               onPress={() => setPlaySubView('playerDb')}
             >
-              <Text style={styles.menuBtnText}>
-                {t('playerDbBtn')} ({globalPlayers.length})
+              <View style={[styles.hubCardIconBox, { backgroundColor: '#F5F3FF' }]}>
+                <Text style={{ fontSize: 20 }}>👥</Text>
+              </View>
+              <Text style={{ flex: 1, fontSize: 16, fontWeight: '700', color: '#0F172A' }}>
+                {t('playerDbBtn').replace(/^👥\s*/, '')} ({globalPlayers.length})
               </Text>
+              <Text style={{ fontSize: 20, color: '#94A3B8' }}>›</Text>
             </TouchableOpacity>
           )}
 

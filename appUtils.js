@@ -2425,17 +2425,35 @@ export const TournamentContext = createContext();
 // ==========================================
 
 export const styles = StyleSheet.create({
-  safeArea: { flex: 1, backgroundColor: '#fcfcfc' },
-  container: { flex: 1 },
-  screenContainer: { flex: 1, width: '100%', maxWidth: '100%', overflow: 'hidden' },
+  // --- 전역 레이아웃 & 캔버스 ---
+  safeArea: { flex: 1, backgroundColor: '#F1F5F9' },
+  container: { flex: 1, backgroundColor: '#F1F5F9' },
+  screenContainer: {
+    flex: 1,
+    width: '100%',
+    maxWidth: '100%',
+    overflow: 'hidden',
+    backgroundColor: '#F1F5F9'
+  },
+  pageContentWrap: {
+    width: '100%',
+    maxWidth: 960,
+    alignSelf: 'center',
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    paddingBottom: 48
+  },
+
+  // --- 상단 헤더 & 네비게이션 ---
   header: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    padding: 15,
+    paddingHorizontal: 16,
+    paddingVertical: 12,
     borderBottomWidth: 1,
-    borderColor: '#ddd',
-    backgroundColor: '#fff'
+    borderColor: '#E2E8F0',
+    backgroundColor: '#FFFFFF'
   },
   topAuthHeader: {
     flexDirection: 'row',
@@ -2443,46 +2461,49 @@ export const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     width: '100%',
-    paddingHorizontal: 12,
+    paddingHorizontal: 14,
     paddingVertical: 10,
-    gap: 6,
-    backgroundColor: '#fff',
+    gap: 8,
+    backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
-    borderColor: '#eee'
+    borderColor: '#E2E8F0'
   },
-  // 대회 상세 상단 4대 메뉴 바 (메인 / 신청·조회·수정 / 전체 대진표 현황 / 대회보기)
+  // 대회 상세 상단 4대 메뉴 바 (세그먼트 스타일)
   topNavBar: {
     flexDirection: 'row',
-    backgroundColor: '#f1f5fb',
-    borderBottomWidth: 1.5,
-    borderColor: '#d2e3fc',
-    paddingHorizontal: 6,
-    paddingVertical: 6,
-    gap: 6
+    backgroundColor: '#F1F5F9',
+    marginHorizontal: 12,
+    marginVertical: 8,
+    padding: 4,
+    borderRadius: 12,
+    gap: 4
   },
   topNavTab: {
     flex: 1,
-    paddingVertical: 9,
-    paddingHorizontal: 4,
-    borderRadius: 8,
-    backgroundColor: '#fff',
-    borderWidth: 1,
-    borderColor: '#dce6f7',
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    borderRadius: 9,
+    backgroundColor: 'transparent',
     alignItems: 'center',
     justifyContent: 'center'
   },
   topNavTabActive: {
-    backgroundColor: '#1A73E8',
-    borderColor: '#1A73E8'
+    backgroundColor: '#2563EB',
+    shadowColor: '#2563EB',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.18,
+    shadowRadius: 4,
+    elevation: 2
   },
   topNavTabText: {
     fontSize: 12,
-    fontWeight: 'bold',
-    color: '#333',
+    fontWeight: '600',
+    color: '#475569',
     textAlign: 'center'
   },
   topNavTabTextActive: {
-    color: '#fff'
+    color: '#FFFFFF',
+    fontWeight: '700'
   },
   headerActionGroup: {
     flexDirection: 'row',
@@ -2493,465 +2514,714 @@ export const styles = StyleSheet.create({
   },
   headerActionBtn: {
     paddingVertical: 6,
-    paddingHorizontal: 10,
-    borderRadius: 16,
-    backgroundColor: '#f0f0f0',
+    paddingHorizontal: 11,
+    borderRadius: 999,
+    backgroundColor: '#F8FAFC',
     borderWidth: 1,
-    borderColor: '#ddd'
+    borderColor: '#E2E8F0'
   },
   adminInfoBadge: {
-    paddingVertical: 6,
-    paddingHorizontal: 10,
-    borderRadius: 16,
+    paddingVertical: 5,
+    paddingHorizontal: 11,
+    borderRadius: 999,
     borderWidth: 1,
     maxWidth: '100%',
     flexShrink: 1
   },
   dashboardLockSummaryPill: {
-    paddingVertical: 6,
+    paddingVertical: 7,
     paddingHorizontal: 14,
-    borderRadius: 16,
-    backgroundColor: '#FFF8E1',
+    borderRadius: 999,
+    backgroundColor: '#EFF6FF',
     borderWidth: 1,
-    borderColor: '#FFE082',
+    borderColor: '#BFDBFE',
     marginBottom: 20
   },
   dashboardLockSummaryText: {
     fontSize: 12,
-    fontWeight: 'bold',
-    color: '#8D6E63',
+    fontWeight: '600',
+    color: '#1D4ED8',
     textAlign: 'center'
   },
-  backBtn: { fontSize: 14, color: '#1A73E8', fontWeight: 'bold' },
-  headerTitle: { fontSize: 17, fontWeight: 'bold', color: '#333' },
-  homeContainer: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
+  backBtn: { fontSize: 14, color: '#2563EB', fontWeight: '600' },
+  headerTitle: { fontSize: 16, fontWeight: '700', color: '#0F172A', letterSpacing: -0.2 },
+  homeContainer: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 20,
+    width: '100%',
+    maxWidth: 520,
+    alignSelf: 'center'
+  },
   langSwitchBtnInline: {
-    backgroundColor: '#f0f0f0',
+    backgroundColor: '#F8FAFC',
     paddingVertical: 6,
     paddingHorizontal: 11,
-    borderRadius: 16,
+    borderRadius: 999,
     borderWidth: 1,
-    borderColor: '#ddd'
+    borderColor: '#E2E8F0'
   },
-  langSwitchText: { fontSize: 12, fontWeight: 'bold', color: '#333' },
-  mainLogo: { fontSize: 56, marginBottom: 8 },
-  mainTitle: { fontSize: 24, fontWeight: 'bold', marginBottom: 30, color: '#333' },
-  menuBtn: { width: '100%', backgroundColor: '#34A853', padding: 18, borderRadius: 15, marginBottom: 14, elevation: 3 },
-  menuBtnText: { color: '#fff', fontSize: 17, fontWeight: 'bold', textAlign: 'center' },
+  langSwitchText: { fontSize: 12, fontWeight: '600', color: '#475569' },
+  mainLogo: { fontSize: 48, marginBottom: 8 },
+  mainTitle: { fontSize: 22, fontWeight: '800', marginBottom: 24, color: '#0F172A', letterSpacing: -0.3 },
+
+  // --- 허브 / 메뉴 카드 버튼 ---
+  menuBtn: {
+    width: '100%',
+    backgroundColor: '#2563EB',
+    paddingVertical: 16,
+    paddingHorizontal: 18,
+    borderRadius: 14,
+    marginBottom: 12,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 6,
+    elevation: 2
+  },
+  menuBtnText: { color: '#FFFFFF', fontSize: 16, fontWeight: '700', textAlign: 'center' },
+  hubCardBtn: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF',
+    paddingVertical: 15,
+    paddingHorizontal: 16,
+    borderRadius: 16,
+    marginBottom: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 2
+  },
+  hubCardIconBox: {
+    width: 44,
+    height: 44,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginRight: 14
+  },
   manualMenuBtn: {
     width: '100%',
-    backgroundColor: '#f8f9fa',
-    padding: 15,
-    borderRadius: 15,
+    backgroundColor: '#FFFFFF',
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: '#ddd',
+    borderColor: '#E2E8F0',
+    marginTop: 4
+  },
+  manualMenuBtnText: { color: '#475569', fontSize: 14, fontWeight: '600', textAlign: 'center' },
+
+  // --- 사용 설명서 ---
+  manualContent: {
+    padding: 18,
+    paddingBottom: 56,
+    width: '100%',
+    maxWidth: 840,
+    alignSelf: 'center'
+  },
+  manualSection: { marginBottom: 22 },
+  manualSectionTitle: {
+    fontSize: 16,
+    fontWeight: '700',
+    color: '#0F172A',
+    marginBottom: 10,
+    paddingBottom: 6,
+    borderBottomWidth: 1.5,
+    borderColor: '#CBD5E1'
+  },
+  manualBox: {
+    backgroundColor: '#FFFFFF',
+    padding: 16,
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.03,
+    shadowRadius: 6,
     elevation: 1
   },
-  manualMenuBtnText: { color: '#555', fontSize: 15, fontWeight: 'bold', textAlign: 'center' },
-  manualContent: { padding: 20, paddingBottom: 50 },
-  manualSection: { marginBottom: 28 },
-  manualSectionTitle: {
-    fontSize: 17,
-    fontWeight: 'bold',
-    color: '#1A73E8',
-    marginBottom: 12,
-    borderBottomWidth: 2,
-    borderColor: '#1A73E8',
-    paddingBottom: 5
-  },
-  manualBox: { backgroundColor: '#fff', padding: 15, borderRadius: 10, borderWidth: 1, borderColor: '#eee', elevation: 1 },
-  manualText: { fontSize: 14, color: '#444', lineHeight: 22, marginBottom: 8 },
-  boldText: { fontWeight: 'bold', color: '#222' },
+  manualText: { fontSize: 14, color: '#334155', lineHeight: 23, marginBottom: 9 },
+  boldText: { fontWeight: '700', color: '#0F172A' },
+
+  // --- 공용 카드 & 섹션 ---
   cardBox: {
-    backgroundColor: '#fff',
-    padding: 16,
-    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    padding: 18,
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#e0e0e0',
-    marginBottom: 16
+    borderColor: '#E2E8F0',
+    marginBottom: 14,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 2
   },
-  // 대회 현황 상세 카드 및 표 스타일
   infoSectionCard: {
-    backgroundColor: '#fff',
-    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#e0e0e0',
-    padding: 16,
-    marginBottom: 14
+    borderColor: '#E2E8F0',
+    padding: 18,
+    marginBottom: 14,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 2
   },
   infoSectionHeader: {
     fontSize: 15,
-    fontWeight: 'bold',
-    color: '#1A73E8',
+    fontWeight: '700',
+    color: '#0F172A',
     marginBottom: 12,
-    paddingBottom: 6,
+    paddingBottom: 8,
     borderBottomWidth: 1,
-    borderColor: '#eef2f6'
+    borderColor: '#F1F5F9'
   },
   infoFieldRow: {
     flexDirection: 'row',
-    paddingVertical: 8,
+    paddingVertical: 9,
     borderBottomWidth: 1,
-    borderColor: '#f3f4f6',
+    borderColor: '#F1F5F9',
     alignItems: 'flex-start'
   },
   infoFieldLabel: {
-    width: 95,
+    width: 96,
     fontSize: 13,
-    fontWeight: 'bold',
-    color: '#555',
-    paddingRight: 8
+    fontWeight: '600',
+    color: '#64748B',
+    paddingRight: 10
   },
   infoFieldValue: {
     flex: 1,
     fontSize: 14,
-    color: '#222',
-    lineHeight: 20
+    color: '#0F172A',
+    lineHeight: 21
+  },
+
+  // --- 모던 입력창 ---
+  fieldLabel: { fontSize: 12, fontWeight: '700', color: '#475569', marginBottom: 6, marginLeft: 2 },
+  inputRowBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginBottom: 10,
+    backgroundColor: '#F8FAFC',
+    padding: 12,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: '#E2E8F0'
+  },
+  input: {
+    flex: 1,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC',
+    marginRight: 8,
+    paddingHorizontal: 13,
+    paddingVertical: 10,
+    fontSize: 15,
+    color: '#0F172A',
+    minHeight: 44
   },
   textAreaInput: {
     borderWidth: 1,
-    borderColor: '#ccc',
-    borderRadius: 8,
-    backgroundColor: '#f9f9f9',
-    padding: 10,
+    borderColor: '#CBD5E1',
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC',
+    paddingHorizontal: 13,
+    paddingVertical: 11,
     fontSize: 14,
-    color: '#222',
-    minHeight: 74,
+    color: '#0F172A',
+    minHeight: 78,
     textAlignVertical: 'top',
     marginBottom: 12
   },
-  // 전체 대진표 현황(조별 요약 표) 스타일
+
+  // --- 전체 대진표 현황(조별 요약 표) ---
   groupTableContainer: {
-    backgroundColor: '#fff',
-    borderRadius: 12,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
     borderWidth: 1,
-    borderColor: '#d2e3fc',
+    borderColor: '#E2E8F0',
     overflow: 'hidden',
-    marginBottom: 16
+    marginBottom: 16,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 2
   },
   groupTableRow: {
     flexDirection: 'row',
     borderBottomWidth: 1,
-    borderColor: '#e8eef7',
+    borderColor: '#F1F5F9',
     alignItems: 'stretch'
   },
   groupTableCellGroup: {
-    width: 78,
-    backgroundColor: '#eef4fd',
-    paddingVertical: 12,
+    width: 82,
+    backgroundColor: '#EFF6FF',
+    paddingVertical: 14,
     paddingHorizontal: 8,
     justifyContent: 'center',
     alignItems: 'center',
     borderRightWidth: 1,
-    borderColor: '#d2e3fc'
+    borderColor: '#E2E8F0'
   },
   groupTableCellPlayers: {
     flex: 1,
-    paddingVertical: 12,
-    paddingHorizontal: 12,
+    paddingVertical: 13,
+    paddingHorizontal: 14,
     justifyContent: 'center',
-    backgroundColor: '#fff'
+    backgroundColor: '#FFFFFF'
   },
-  // 신청 상태 배지 스타일
+
+  // --- 상태 배지 ---
   statusBadgePending: {
-    backgroundColor: '#FFF8E1',
-    borderColor: '#FFE082',
+    backgroundColor: '#FFFBEB',
+    borderColor: '#FDE68A',
     borderWidth: 1,
-    paddingHorizontal: 8,
+    paddingHorizontal: 9,
     paddingVertical: 3,
-    borderRadius: 12
+    borderRadius: 999
   },
   statusBadgeApproved: {
-    backgroundColor: '#EAF3DE',
-    borderColor: '#81C784',
+    backgroundColor: '#ECFDF5',
+    borderColor: '#A7F3D0',
     borderWidth: 1,
-    paddingHorizontal: 8,
+    paddingHorizontal: 9,
     paddingVertical: 3,
-    borderRadius: 12
+    borderRadius: 999
   },
   statusBadgeRejected: {
-    backgroundColor: '#FDECEA',
-    borderColor: '#F5C2C7',
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FECACA',
     borderWidth: 1,
-    paddingHorizontal: 8,
+    paddingHorizontal: 9,
     paddingVertical: 3,
-    borderRadius: 12
+    borderRadius: 999
   },
-  fieldLabel: { fontSize: 13, fontWeight: 'bold', color: '#333', marginBottom: 6, marginLeft: 2 },
-  inputRowBox: { flexDirection: 'row', marginBottom: 10, backgroundColor: '#f5f5f5', padding: 10, borderRadius: 8 },
-  input: {
-    flex: 1,
-    borderBottomWidth: 2,
-    borderColor: '#1A73E8',
-    marginRight: 8,
-    padding: 8,
-    fontSize: 15,
-    color: '#333',
-    minHeight: 42
+
+  // --- 버튼 · 태그 · 라디오 ---
+  addBtn: {
+    backgroundColor: '#2563EB',
+    paddingHorizontal: 16,
+    justifyContent: 'center',
+    alignItems: 'center',
+    borderRadius: 10,
+    minHeight: 44
   },
-  addBtn: { backgroundColor: '#1A73E8', paddingHorizontal: 15, justifyContent: 'center', alignItems: 'center', borderRadius: 8, minHeight: 42 },
-  addBtnText: { color: '#fff', fontWeight: 'bold', fontSize: 13 },
+  addBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 },
   tagWrap: { flexDirection: 'row', flexWrap: 'wrap' },
   tag: {
-    backgroundColor: '#eef2f6',
-    padding: 10,
-    borderRadius: 20,
-    marginRight: 8,
-    marginBottom: 8,
+    backgroundColor: '#EFF6FF',
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    marginRight: 7,
+    marginBottom: 7,
     borderWidth: 1,
-    borderColor: '#d1e3f8'
+    borderColor: '#BFDBFE'
   },
   inactiveTag: {
-    backgroundColor: '#fff',
-    padding: 10,
-    borderRadius: 20,
-    marginRight: 8,
-    marginBottom: 8,
+    backgroundColor: '#FFFFFF',
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 999,
+    marginRight: 7,
+    marginBottom: 7,
     borderWidth: 1,
-    borderColor: '#ccc',
+    borderColor: '#CBD5E1',
     borderStyle: 'dashed'
   },
-  sectionTitle: { fontSize: 16, fontWeight: 'bold', marginBottom: 10, color: '#1A73E8' },
-  infoText: { fontSize: 13, color: '#666', marginBottom: 10 },
-  radioGroup: { flexDirection: 'row', marginBottom: 15 },
+  sectionTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    marginBottom: 10,
+    color: '#0F172A',
+    letterSpacing: -0.2
+  },
+  infoText: { fontSize: 13, color: '#64748B', marginBottom: 12, lineHeight: 19 },
+  radioGroup: { flexDirection: 'row', marginBottom: 14, gap: 8 },
   radioBtn: {
     flex: 1,
-    paddingVertical: 12,
+    paddingVertical: 11,
+    paddingHorizontal: 8,
     borderWidth: 1,
-    borderColor: '#ccc',
+    borderColor: '#CBD5E1',
     alignItems: 'center',
-    marginHorizontal: 5,
-    borderRadius: 8,
-    backgroundColor: '#f9f9f9'
+    justifyContent: 'center',
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC'
   },
-  radioBtnActive: { borderColor: '#1A73E8', backgroundColor: '#eef2f6' },
-  radioText: { fontSize: 13, color: '#555', fontWeight: 'bold' },
-  radioTextActive: { color: '#1A73E8' },
-  seedRow: { marginBottom: 14, paddingBottom: 10, borderBottomWidth: 1, borderColor: '#eee' },
-  seedLabel: { fontSize: 14, marginBottom: 8, color: '#333', fontWeight: '600' },
+  radioBtnActive: { borderColor: '#2563EB', backgroundColor: '#EFF6FF' },
+  radioText: { fontSize: 13, color: '#64748B', fontWeight: '600' },
+  radioTextActive: { color: '#1D4ED8', fontWeight: '700' },
+  seedRow: { marginBottom: 14, paddingBottom: 10, borderBottomWidth: 1, borderColor: '#F1F5F9' },
+  seedLabel: { fontSize: 13, marginBottom: 8, color: '#334155', fontWeight: '700' },
   smallTag: {
-    backgroundColor: '#f0f0f0',
-    paddingVertical: 8,
+    backgroundColor: '#F8FAFC',
+    paddingVertical: 7,
     paddingHorizontal: 12,
-    borderRadius: 20,
-    marginRight: 8,
+    borderRadius: 999,
+    marginRight: 7,
     borderWidth: 1,
-    borderColor: '#ddd'
+    borderColor: '#E2E8F0'
   },
-  genBtn: { backgroundColor: '#1A73E8', padding: 15, borderRadius: 8, alignItems: 'center', justifyContent: 'center', elevation: 2 },
-  genBtnText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
-  modalBg: { flex: 1, backgroundColor: 'rgba(0,0,0,0.6)', justifyContent: 'center', alignItems: 'center' },
-  modalBox: { width: '90%', maxWidth: 460, backgroundColor: '#fff', padding: 24, borderRadius: 15, alignItems: 'stretch' },
-  winnerBtn: { backgroundColor: '#1A73E8', padding: 15, borderRadius: 10, width: '45%', alignItems: 'center' },
-  winnerBtnText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
-  bracketBoard: { backgroundColor: '#ffffff', minHeight: 650, padding: 15, alignSelf: 'flex-start' },
-  roundColumn: { width: 140, marginRight: 35, alignItems: 'center' },
+  genBtn: {
+    backgroundColor: '#2563EB',
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    borderRadius: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+    shadowColor: '#2563EB',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.16,
+    shadowRadius: 6,
+    elevation: 2
+  },
+  genBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 15 },
+
+  // --- 모달 ---
+  modalBg: {
+    flex: 1,
+    backgroundColor: 'rgba(15, 23, 42, 0.55)',
+    justifyContent: 'center',
+    alignItems: 'center',
+    padding: 16
+  },
+  modalBox: {
+    width: '100%',
+    maxWidth: 460,
+    backgroundColor: '#FFFFFF',
+    padding: 22,
+    borderRadius: 20,
+    alignItems: 'stretch',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.18,
+    shadowRadius: 24,
+    elevation: 8
+  },
+  winnerBtn: {
+    backgroundColor: '#2563EB',
+    paddingVertical: 15,
+    paddingHorizontal: 12,
+    borderRadius: 12,
+    width: '46%',
+    alignItems: 'center'
+  },
+  winnerBtnText: { color: '#FFFFFF', fontWeight: '700', fontSize: 16 },
+
+  // --- 토너먼트 대진표 ---
+  bracketBoard: {
+    backgroundColor: '#FFFFFF',
+    minHeight: 620,
+    padding: 20,
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    alignSelf: 'flex-start',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.04,
+    shadowRadius: 8,
+    elevation: 2
+  },
+  roundColumn: { width: 152, marginRight: 36, alignItems: 'center' },
   roundTitle: {
-    fontSize: 14,
-    fontWeight: 'bold',
-    color: '#1A73E8',
+    fontSize: 13,
+    fontWeight: '700',
+    color: '#1D4ED8',
     marginBottom: 18,
-    backgroundColor: '#eef2f6',
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#DBEAFE',
     paddingHorizontal: 14,
     paddingVertical: 5,
-    borderRadius: 15
+    borderRadius: 999
   },
   matchesColumn: { flex: 1, justifyContent: 'space-around', width: '100%' },
   matchWrapper: { flexDirection: 'row', alignItems: 'center', marginVertical: 10 },
   treeMatchCard: {
-    backgroundColor: '#fff',
-    width: 130,
-    borderRadius: 8,
+    backgroundColor: '#FFFFFF',
+    width: 144,
+    borderRadius: 10,
     borderWidth: 1,
-    borderColor: '#ccc',
+    borderColor: '#CBD5E1',
     overflow: 'hidden',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.05,
+    shadowRadius: 4,
     elevation: 2
   },
-  playerSlot: { paddingVertical: 8, paddingHorizontal: 5, alignItems: 'center', backgroundColor: '#fdfdfd' },
-  winnerSlot: { backgroundColor: '#34A853' },
-  treeDivider: { height: 1, backgroundColor: '#eee', width: '100%' },
-  treePlayerText: { fontSize: 13, color: '#333' },
-  connectorLine: { height: 2, width: 35, backgroundColor: '#ccc', position: 'absolute', right: -35 },
-  leagueSection: { padding: 15, backgroundColor: '#fff', borderBottomWidth: 1, borderColor: '#eee' },
-  captureTitle: { fontSize: 18, fontWeight: 'bold', textAlign: 'center', marginBottom: 20, color: '#333' },
-  gridContainer: { paddingHorizontal: 15, width: '100%' },
+  playerSlot: {
+    paddingVertical: 9,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    backgroundColor: '#FFFFFF'
+  },
+  winnerSlot: { backgroundColor: '#059669' },
+  treeDivider: { height: 1, backgroundColor: '#E2E8F0', width: '100%' },
+  treePlayerText: { fontSize: 13, color: '#0F172A', fontWeight: '500' },
+  connectorLine: { height: 2, width: 36, backgroundColor: '#CBD5E1', position: 'absolute', right: -36 },
+
+  // --- 리그전 현황판 & 순위표 & 경기 카드 ---
+  leagueSection: {
+    padding: 16,
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    margin: 14,
+    maxWidth: 960,
+    width: 'auto',
+    alignSelf: 'stretch'
+  },
+  captureTitle: {
+    fontSize: 17,
+    fontWeight: '800',
+    textAlign: 'center',
+    marginBottom: 16,
+    color: '#0F172A'
+  },
+  gridContainer: { width: '100%' },
   row: { flexDirection: 'row' },
   cell: {
-    width: 65,
-    height: 40,
+    width: 66,
+    height: 42,
     borderWidth: 0.5,
-    borderColor: '#ddd',
+    borderColor: '#E2E8F0',
     justifyContent: 'center',
     alignItems: 'center',
-    flexShrink: 0
+    flexShrink: 0,
+    backgroundColor: '#FFFFFF'
   },
-  headerCell: { backgroundColor: '#f8f9fa' },
-  headerText: { fontSize: 10, fontWeight: 'bold', textAlign: 'center' },
-  labelCell: { backgroundColor: '#f8f9fa', paddingHorizontal: 2 },
-  labelText: { fontSize: 11, fontWeight: 'bold', textAlign: 'center' },
-  gridScore: { fontSize: 13, fontWeight: 'bold', color: '#1A73E8' },
-  rankSection: { padding: 15, marginTop: 10 },
-  rankRow: { flexDirection: 'row', paddingVertical: 10, borderBottomWidth: 0.5, borderColor: '#eee', alignItems: 'center' },
+  headerCell: { backgroundColor: '#F8FAFC' },
+  headerText: { fontSize: 11, fontWeight: '700', color: '#334155', textAlign: 'center' },
+  labelCell: { backgroundColor: '#F8FAFC', paddingHorizontal: 4 },
+  labelText: { fontSize: 11, fontWeight: '700', color: '#0F172A', textAlign: 'center' },
+  gridScore: { fontSize: 14, fontWeight: '700', color: '#2563EB' },
+  rankSection: { padding: 16 },
+  rankRow: {
+    flexDirection: 'row',
+    paddingVertical: 11,
+    paddingHorizontal: 8,
+    borderBottomWidth: 1,
+    borderColor: '#F1F5F9',
+    alignItems: 'center',
+    borderRadius: 8
+  },
   leagueMatchCard: {
-    backgroundColor: '#fff',
-    marginHorizontal: 15,
-    marginBottom: 8,
-    padding: 15,
-    borderRadius: 10,
-    elevation: 1,
+    backgroundColor: '#FFFFFF',
+    marginBottom: 10,
+    paddingVertical: 14,
+    paddingHorizontal: 16,
+    borderRadius: 14,
     borderWidth: 1,
-    borderColor: '#eee'
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 5,
+    elevation: 1
   },
-  matchInfo: { fontSize: 12, color: '#1A73E8', marginBottom: 10 },
-  leagueMatchPlayer: { flex: 1, textAlign: 'center', fontWeight: '600', fontSize: 15 },
+  matchInfo: { fontSize: 12, color: '#64748B', fontWeight: '600', marginBottom: 8 },
+  leagueMatchPlayer: { flex: 1, textAlign: 'center', fontWeight: '700', fontSize: 15, color: '#0F172A' },
   scoreControl: { flexDirection: 'row', alignItems: 'center' },
   scoreBtn: {
-    width: 28,
-    height: 28,
-    backgroundColor: '#f0f0f0',
-    borderRadius: 14,
+    width: 32,
+    height: 32,
+    backgroundColor: '#F1F5F9',
+    borderRadius: 10,
     justifyContent: 'center',
     alignItems: 'center',
     borderWidth: 1,
-    borderColor: '#ddd'
+    borderColor: '#CBD5E1'
   },
-  scoreBtnText: { fontSize: 16, fontWeight: 'bold', color: '#555' },
+  scoreBtnText: { fontSize: 17, fontWeight: '700', color: '#334155' },
   scoreInput: {
-    width: 34,
+    width: 40,
+    height: 36,
     textAlign: 'center',
     fontSize: 18,
-    color: '#333',
-    fontWeight: 'bold',
+    color: '#0F172A',
+    fontWeight: '800',
     padding: 0,
-    marginHorizontal: 3,
-    borderBottomWidth: 1,
-    borderColor: '#1A73E8'
+    marginHorizontal: 5,
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    borderRadius: 9,
+    backgroundColor: '#F8FAFC'
   },
   actionBtn: { justifyContent: 'center', alignItems: 'center' },
+
+  // --- 클럽 탭 & 선수 DB 카드 ---
   clubTabChip: {
+    paddingHorizontal: 13,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#E2E8F0'
+  },
+  clubTabChipActive: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
+  clubTab: {
     paddingHorizontal: 14,
     paddingVertical: 7,
-    borderRadius: 20,
-    backgroundColor: '#f0f0f0',
-    borderWidth: 1,
-    borderColor: '#ddd'
-  },
-  clubTabChipActive: { backgroundColor: '#1A73E8', borderColor: '#1A73E8' },
-  clubTab: {
-    paddingHorizontal: 16,
-    paddingVertical: 8,
     marginRight: 8,
-    borderRadius: 20,
-    backgroundColor: '#f0f0f0',
+    borderRadius: 999,
+    backgroundColor: '#FFFFFF',
     borderWidth: 1,
-    borderColor: '#ddd',
+    borderColor: '#E2E8F0',
     alignSelf: 'center'
   },
-  clubTabActive: { backgroundColor: '#1A73E8', borderColor: '#1A73E8' },
-  clubTabText: { fontSize: 13, fontWeight: 'bold', color: '#555' },
-  clubTabTextActive: { color: '#fff' },
+  clubTabActive: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
+  clubTabText: { fontSize: 13, fontWeight: '600', color: '#475569' },
+  clubTabTextActive: { color: '#FFFFFF', fontWeight: '700' },
   addingToClubHint: {
-    fontSize: 13,
-    color: '#34A853',
-    fontWeight: 'bold',
-    marginBottom: 12,
-    backgroundColor: '#EAF3DE',
-    padding: 10,
-    borderRadius: 8,
-    textAlign: 'center'
+    fontSize: 12,
+    color: '#64748B',
+    fontWeight: '500',
+    marginBottom: 10,
+    paddingHorizontal: 2
   },
   playerDbCard: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    backgroundColor: '#fff',
-    paddingVertical: 11,
-    paddingHorizontal: 12,
-    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    paddingVertical: 12,
+    paddingHorizontal: 14,
+    borderRadius: 12,
     marginBottom: 8,
     borderWidth: 1,
-    borderColor: '#e6e6e6'
+    borderColor: '#E2E8F0'
   },
   teamBadge: {
-    backgroundColor: '#f3e8fd',
+    backgroundColor: '#F3E8FF',
     paddingVertical: 2,
     paddingHorizontal: 7,
     borderRadius: 6,
-    marginRight: 6
+    marginRight: 4
   },
   ratingSecretBadge: {
-    backgroundColor: '#FFF3E0',
+    backgroundColor: '#FFF7ED',
     borderWidth: 1,
-    borderColor: '#FFB74D',
+    borderColor: '#FDBA74',
     paddingVertical: 2,
     paddingHorizontal: 7,
     borderRadius: 6,
-    marginRight: 6
+    marginRight: 4
   },
-  exportListItem: { paddingVertical: 15, borderBottomWidth: 1, borderColor: '#eee' },
-  exportListText: { fontSize: 16, color: '#333', fontWeight: '500' },
-  sortBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 15, borderWidth: 1, borderColor: '#ddd', marginLeft: 5 },
-  sortBtnText: { fontSize: 11, color: '#555', fontWeight: 'bold' },
-  sessionTabContainer: { backgroundColor: '#fff', paddingVertical: 10, borderBottomWidth: 1, borderColor: '#ddd' },
+  exportListItem: { paddingVertical: 14, borderBottomWidth: 1, borderColor: '#F1F5F9' },
+  exportListText: { fontSize: 15, color: '#0F172A', fontWeight: '600' },
+  sortBtn: {
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#FFFFFF',
+    marginLeft: 4
+  },
+  sortBtnText: { fontSize: 11, color: '#475569', fontWeight: '600' },
+
+  // --- 조/부서 탭 & 컨트롤 스트립 ---
+  sessionTabContainer: {
+    backgroundColor: '#FFFFFF',
+    paddingVertical: 9,
+    borderBottomWidth: 1,
+    borderColor: '#E2E8F0'
+  },
   sessionTab: {
-    paddingVertical: 8,
-    paddingHorizontal: 18,
-    borderRadius: 20,
-    backgroundColor: '#f0f0f0',
-    marginRight: 10,
+    paddingVertical: 7,
+    paddingHorizontal: 15,
+    borderRadius: 999,
+    backgroundColor: '#F1F5F9',
+    marginRight: 8,
     borderWidth: 1,
-    borderColor: '#ccc'
+    borderColor: '#E2E8F0'
   },
-  sessionTabActive: { backgroundColor: '#1A73E8', borderColor: '#1A73E8' },
-  sessionTabText: { fontSize: 14, fontWeight: 'bold', color: '#555' },
-  sessionTabTextActive: { color: '#fff' },
+  sessionTabActive: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
+  sessionTabText: { fontSize: 13, fontWeight: '600', color: '#475569' },
+  sessionTabTextActive: { color: '#FFFFFF', fontWeight: '700' },
   sessionTabAdd: {
-    paddingVertical: 8,
-    paddingHorizontal: 14,
-    borderRadius: 20,
-    backgroundColor: '#eef2f6',
+    paddingVertical: 7,
+    paddingHorizontal: 13,
+    borderRadius: 999,
+    backgroundColor: '#EFF6FF',
     borderWidth: 1,
-    borderColor: '#1A73E8',
+    borderColor: '#93C5FD',
     borderStyle: 'dashed',
     justifyContent: 'center'
   },
-  sessionTabAddText: { color: '#1A73E8', fontWeight: 'bold', fontSize: 13 },
+  sessionTabAddText: { color: '#2563EB', fontWeight: '700', fontSize: 12 },
   summaryBtn: {
-    paddingVertical: 8,
-    paddingHorizontal: 14,
-    borderRadius: 20,
-    backgroundColor: '#FBE9E7',
+    paddingVertical: 7,
+    paddingHorizontal: 13,
+    borderRadius: 999,
+    backgroundColor: '#FFF7ED',
     borderWidth: 1,
-    borderColor: '#FF7043',
-    marginLeft: 12,
+    borderColor: '#FDBA74',
+    marginLeft: 8,
     justifyContent: 'center'
   },
-  summaryBtnText: { color: '#D84315', fontWeight: 'bold', fontSize: 13 },
-  saveGroupBtn: { backgroundColor: '#1A73E8', paddingVertical: 8, paddingHorizontal: 12, borderRadius: 20, elevation: 1 },
-  saveGroupBtnText: { color: '#fff', fontSize: 12, fontWeight: 'bold' },
+  summaryBtnText: { color: '#C2410C', fontWeight: '700', fontSize: 12 },
+  operatorControlStrip: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: '#FFFFFF',
+    paddingVertical: 8,
+    paddingHorizontal: 14,
+    borderBottomWidth: 1,
+    borderColor: '#E2E8F0'
+  },
+  saveGroupBtn: {
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    borderRadius: 999
+  },
+  saveGroupBtnText: { color: '#1D4ED8', fontSize: 12, fontWeight: '700' },
   groupRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#f9f9f9',
+    backgroundColor: '#F8FAFC',
     padding: 12,
-    borderRadius: 8,
+    borderRadius: 10,
     marginBottom: 8,
     borderWidth: 1,
-    borderColor: '#eee'
+    borderColor: '#E2E8F0'
   },
-  groupName: { width: 70, fontWeight: 'bold', color: '#1A73E8', fontSize: 13 },
-  groupPlayers: { flex: 1, fontSize: 12, color: '#555', paddingRight: 10 },
+  groupName: { width: 70, fontWeight: '700', color: '#2563EB', fontSize: 13 },
+  groupPlayers: { flex: 1, fontSize: 12, color: '#475569', paddingRight: 10 },
   groupActionBtnWrap: { flexDirection: 'row' },
-  groupLoadBtn: { backgroundColor: '#34A853', paddingVertical: 6, paddingHorizontal: 10, borderRadius: 5, marginRight: 5 },
-  groupDelBtn: { backgroundColor: '#EA4335', paddingVertical: 6, paddingHorizontal: 10, borderRadius: 5 },
-  groupActionText: { color: '#fff', fontSize: 11, fontWeight: 'bold' },
+  groupLoadBtn: { backgroundColor: '#059669', paddingVertical: 6, paddingHorizontal: 10, borderRadius: 7, marginRight: 6 },
+  groupDelBtn: { backgroundColor: '#EF4444', paddingVertical: 6, paddingHorizontal: 10, borderRadius: 7 },
+  groupActionText: { color: '#FFFFFF', fontSize: 11, fontWeight: '700' },
   actionBtn3: {
     flex: 1,
-    paddingVertical: 14,
-    borderRadius: 10,
+    paddingVertical: 12,
+    borderRadius: 11,
     alignItems: 'center',
-    justifyContent: 'center',
-    elevation: 2
+    justifyContent: 'center'
   },
-  actionBtn3Text: { color: '#fff', fontWeight: 'bold', fontSize: 13 }
+  actionBtn3Text: { color: '#FFFFFF', fontWeight: '700', fontSize: 13 }
 });

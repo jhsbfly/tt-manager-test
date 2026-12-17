@@ -58,9 +58,10 @@ export function TournamentTopNavBar({
   ];
 
   return (
-    <View style={{ backgroundColor: '#fff' }}>
+    <View style={{ backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
+      <View style={{ width: '100%', maxWidth: 960, alignSelf: 'center' }}>
       {/* 최상단 대회 제목 & 목록 복귀 헤더 */}
-      <View style={[styles.header, { paddingVertical: 11, paddingHorizontal: 14 }]}>
+      <View style={[styles.header, { paddingVertical: 10, paddingHorizontal: 14, borderBottomWidth: 0 }]}>
         <TouchableOpacity onPress={onBackToList} style={{ paddingRight: 8 }}>
           <Text style={styles.backBtn}>{t('backToTournaments')}</Text>
         </TouchableOpacity>
@@ -135,6 +136,7 @@ export function TournamentTopNavBar({
             </TouchableOpacity>
           );
         })}
+      </View>
       </View>
     </View>
   );
@@ -616,7 +618,7 @@ export function TournamentOverviewScreen({
         pendingCount={isAdmin ? pendingCount : 0}
       />
 
-      <ScrollView style={{ flex: 1, padding: 14 }} contentContainerStyle={{ paddingBottom: 44 }}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.pageContentWrap}>
         {/* 상단 요약 배너 및 운영자 수정 버튼 */}
         <View style={styles.infoSectionCard}>
           <View
@@ -1177,48 +1179,64 @@ const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
         pendingCount={canApprove ? pendingList.length : 0}
       />
 
-      {/* 서브 탭 바 */}
-      <View
-        style={{
-          flexDirection: 'row',
-          backgroundColor: '#fff',
-          padding: 8,
-          gap: 8,
-          borderBottomWidth: 1,
-          borderColor: '#eee'
-        }}
-      >
-        <TouchableOpacity
-          style={[styles.radioBtn, { marginHorizontal: 0, paddingVertical: 9 }, subTab === 'apply' && styles.radioBtnActive]}
-          onPress={() => setSubTab('apply')}
+      {/* 서브 탭 바 (세그먼트 컨트롤) */}
+      <View style={{ backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 14, paddingVertical: 8 }}>
+        <View
+          style={{
+            flexDirection: 'row',
+            width: '100%',
+            maxWidth: 960,
+            alignSelf: 'center',
+            backgroundColor: '#F1F5F9',
+            borderRadius: 10,
+            padding: 3,
+            gap: 4
+          }}
         >
-          <Text style={[styles.radioText, subTab === 'apply' && styles.radioTextActive]}>
-            {t('regSubApply')}
-          </Text>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.radioBtn, { marginHorizontal: 0, paddingVertical: 9 }, subTab === 'lookup' && styles.radioBtnActive]}
-          onPress={() => setSubTab('lookup')}
-        >
-          <Text style={[styles.radioText, subTab === 'lookup' && styles.radioTextActive]}>
-            {t('regSubLookup')}
-          </Text>
-        </TouchableOpacity>
-
-        {canApprove && (
           <TouchableOpacity
-            style={[styles.radioBtn, { marginHorizontal: 0, paddingVertical: 9 }, subTab === 'manage' && styles.radioBtnActive]}
-            onPress={() => setSubTab('manage')}
+            style={[
+              styles.topNavTab,
+              { paddingVertical: 8 },
+              subTab === 'apply' && { backgroundColor: '#FFFFFF', elevation: 1 }
+            ]}
+            onPress={() => setSubTab('apply')}
           >
-            <Text style={[styles.radioText, subTab === 'manage' && styles.radioTextActive]}>
-              {t('regSubManage', { count: pendingList.length })}
+            <Text style={[styles.topNavTabText, subTab === 'apply' && { color: '#2563EB', fontWeight: '700' }]}>
+              {t('regSubApply')}
             </Text>
           </TouchableOpacity>
-        )}
+
+          <TouchableOpacity
+            style={[
+              styles.topNavTab,
+              { paddingVertical: 8 },
+              subTab === 'lookup' && { backgroundColor: '#FFFFFF', elevation: 1 }
+            ]}
+            onPress={() => setSubTab('lookup')}
+          >
+            <Text style={[styles.topNavTabText, subTab === 'lookup' && { color: '#2563EB', fontWeight: '700' }]}>
+              {t('regSubLookup')}
+            </Text>
+          </TouchableOpacity>
+
+          {canApprove && (
+            <TouchableOpacity
+              style={[
+                styles.topNavTab,
+                { paddingVertical: 8 },
+                subTab === 'manage' && { backgroundColor: '#FFFFFF', elevation: 1 }
+              ]}
+              onPress={() => setSubTab('manage')}
+            >
+              <Text style={[styles.topNavTabText, subTab === 'manage' && { color: '#2563EB', fontWeight: '700' }]}>
+                {t('regSubManage', { count: pendingList.length })}
+              </Text>
+            </TouchableOpacity>
+          )}
+        </View>
       </View>
 
-      <ScrollView style={{ flex: 1, padding: 14 }} contentContainerStyle={{ paddingBottom: 44 }}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.pageContentWrap}>
         {/* ===================================================== */}
         {/* SUB-TAB 1: 참가 신청하기 */}
         {/* ===================================================== */}
@@ -1668,7 +1686,7 @@ export function TournamentBracketOverviewScreen({
         pendingCount={isAdmin ? pendingCount : 0}
       />
 
-      <ScrollView style={{ flex: 1, padding: 14 }} contentContainerStyle={{ paddingBottom: 44 }}>
+      <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.pageContentWrap}>
         {/* 상단 요약 헤더 */}
         <View style={styles.infoSectionCard}>
           <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#222', marginBottom: 4 }}>
