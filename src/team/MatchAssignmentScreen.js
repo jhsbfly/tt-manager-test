@@ -18,10 +18,12 @@ import {
   getDoc,
   addDoc,
   setDoc,
+  writeBatch,
   serverTimestamp,
 } from 'firebase/firestore';
 import TeamAutoGroupWizardModal from './TeamAutoGroupWizardModal';
 import {
+  getGradeLabel,
   formatShortPlayerName,
   isGradeInRange,
   validateTeamEntry,
@@ -95,11 +97,16 @@ export default function MatchAssignmentScreen({
   // v10-3 자동 조 편성 마법사 모달 상태
   const [wizardVisible, setWizardVisible] = useState(false);
 
-  // 공용 선수 DB 직접 불러오기 / 단체전 팀 즉석 편성 모달 상태
+  // 공용 선수 DB 직접 불러오기 / 단체전 팀 즉석 편성 모달 상태 (v11.0.2: 전체·클럽별·부수별·성별 선택 강화)
   const [dbPickerVisible, setDbPickerVisible] = useState(false);
   const [dbSearch, setDbSearch] = useState('');
   const [dbFilterStrict, setDbFilterStrict] = useState(true);
+  const [dbClubFilter, setDbClubFilter] = useState('ALL');       // 'ALL' | clubName
+  const [dbGradeFilters, setDbGradeFilters] = useState([]);      // [] = 전체 부수, [6, 7] = 다중 부수 필터
+  const [dbGenderFilter, setDbGenderFilter] = useState('ALL');   // 'ALL' | 'male' | 'female'
+  const [dbHideExisting, setDbHideExisting] = useState(false);   // 이미 대기/조에 등록된 선수 숨김 토글
   const [dbPickedNames, setDbPickedNames] = useState([]);
+  const [dbImporting, setDbImporting] = useState(false);
   const [quickTeamName, setQuickTeamName] = useState('');
 
   useEffect(() => {
@@ -179,30 +186,122 @@ export default function MatchAssignmentScreen({
     [currentPool, assignedIds]
   );
 
-  // DB 불러오기 모달 후보 목록
-  const dbPickerCandidates = useMemo(() => {
+  // 현재 부서(개인전)에 이미 등록된 선수 식별 셋 (중복 불러오기 방지 표시용)
+  const existingIndNameSet = useMemo(() => {
+    const set = new Set();
+    if (currentStructure?.eventType !== 'individual') return set;
+    (currentPool || []).forEach((e) => {
+      if (e.realName) set.add(String(e.realName).replace(/\s+/g, '').toLowerCase());
+      if (e.name) set.add(String(e.name).replace(/\s+/g, '').toLowerCase());
+    });
+    return set;
+  }, [currentStructure?.eventType, currentPool]);
+
+  const isPlayerAlreadyRegistered = (p) => {
+    if (currentStructure?.eventType !== 'individual') return false;
+    const n1 = String(p.realName || '').replace(/\s+/g, '').toLowerCase();
+    const n2 = String(p.name || '').replace(/\s+/g, '').toLowerCase();
+    return (n1 && existingIndNameSet.has(n1)) || (n2 && existingIndNameSet.has(n2));
+  };
+
+  // 클럽 키 정규화 (기본클럽 통일)
+  const getDbClubLabel = (p) => {
+    const c = String(p.club || '').trim();
+    return !c || c === DEFAULT_CLUB_KEY ? '기본클럽' : c;
+  };
+
+  // 1차 필터(부서 조건만 / DB 전체) 적용된 기본 후보군 -> 클럽별/부수별 칩 목록 산출 기준
+  const dbBaseCandidates = useMemo(() => {
     if (!currentStructure) return [];
-    const q = dbSearch.trim().toLowerCase();
     return normalizedDb.filter((p) => {
       if (dbFilterStrict) {
         const gOk = currentStructure.gender === 'mixed' || p.resolvedGender === currentStructure.gender;
         const rOk = isGradeInRange(p.resolvedGrade, currentStructure.minGrade, currentStructure.maxGrade);
         if (!gOk || !rOk) return false;
       }
+      return true;
+    });
+  }, [normalizedDb, currentStructure, dbFilterStrict]);
+
+  // 사용 가능한 클럽 목록 (인원수 + 선택수 포함)
+  const dbAvailableClubs = useMemo(() => {
+    const map = {};
+    dbBaseCandidates.forEach((p) => {
+      const label = getDbClubLabel(p);
+      if (!map[label]) map[label] = { label, total: 0, selected: 0 };
+      map[label].total += 1;
+      if (dbPickedNames.includes(p.name)) map[label].selected += 1;
+    });
+    return Object.values(map).sort((a, b) => {
+      if (a.label === '기본클럽') return -1;
+      if (b.label === '기본클럽') return 1;
+      return a.label.localeCompare(b.label, 'ko');
+    });
+  }, [dbBaseCandidates, dbPickedNames]);
+
+  // 사용 가능한 부수 목록 (선수부 0 -> 15부 오름차순, 인원수 + 선택수 포함)
+  const dbAvailableGrades = useMemo(() => {
+    const map = {};
+    dbBaseCandidates.forEach((p) => {
+      const g = Number(p.resolvedGrade);
+      if (Number.isNaN(g)) return;
+      if (!map[g]) map[g] = { value: g, label: getGradeLabel(g), total: 0, selected: 0 };
+      map[g].total += 1;
+      if (dbPickedNames.includes(p.name)) map[g].selected += 1;
+    });
+    return Object.values(map).sort((a, b) => a.value - b.value);
+  }, [dbBaseCandidates, dbPickedNames]);
+
+  // 최종 화면 표시 후보 목록 (클럽 + 부수 + 성별 + 검색어 + 미등록 필터 적용)
+  const dbPickerCandidates = useMemo(() => {
+    const q = dbSearch.trim().toLowerCase();
+    return dbBaseCandidates.filter((p) => {
+      if (dbClubFilter !== 'ALL' && getDbClubLabel(p) !== dbClubFilter) return false;
+      if (dbGradeFilters.length > 0 && !dbGradeFilters.includes(Number(p.resolvedGrade))) return false;
+      if (dbGenderFilter !== 'ALL' && p.resolvedGender !== dbGenderFilter) return false;
+      if (dbHideExisting && isPlayerAlreadyRegistered(p)) return false;
       if (!q) return true;
+      const clubLabel = getDbClubLabel(p).toLowerCase();
+      const gradeLabel = getGradeLabel(p.resolvedGrade).toLowerCase();
       return (
         p.realName.toLowerCase().includes(q) ||
         p.name.toLowerCase().includes(q) ||
-        (p.club && p.club.toLowerCase().includes(q))
+        clubLabel.includes(q) ||
+        gradeLabel.includes(q)
       );
     });
-  }, [normalizedDb, currentStructure, dbFilterStrict, dbSearch]);
+  }, [
+    dbBaseCandidates,
+    dbClubFilter,
+    dbGradeFilters,
+    dbGenderFilter,
+    dbHideExisting,
+    dbSearch,
+    existingIndNameSet,
+    currentStructure?.eventType,
+  ]);
+
+  // 현재 표시 목록 중 신규 선택 가능한 선수들
+  const selectableVisibleCandidates = useMemo(
+    () => dbPickerCandidates.filter((p) => !isPlayerAlreadyRegistered(p)),
+    [dbPickerCandidates, existingIndNameSet, currentStructure?.eventType]
+  );
+
+  const isAllVisibleSelected = useMemo(() => {
+    if (selectableVisibleCandidates.length === 0) return false;
+    return selectableVisibleCandidates.every((p) => dbPickedNames.includes(p.name));
+  }, [selectableVisibleCandidates, dbPickedNames]);
 
   const openDbPickerModal = () => {
     setDbSearch('');
     setDbPickedNames([]);
     setQuickTeamName('');
     setDbFilterStrict(true);
+    setDbClubFilter('ALL');
+    setDbGradeFilters([]);
+    setDbGenderFilter('ALL');
+    setDbHideExisting(false);
+    setDbImporting(false);
     setDbPickerVisible(true);
   };
 
@@ -212,8 +311,28 @@ export default function MatchAssignmentScreen({
     );
   };
 
-  // 선택한 DB 선수들을 개인전 신청 풀에 일괄 등록하거나 단체전 팀으로 즉석 편성
+  // 현재 필터링되어 표시 중인 목록 전체 선택 / 전체 해제 토글
+  const handleToggleSelectAllVisible = () => {
+    const targetNames = selectableVisibleCandidates.map((p) => p.name);
+    if (targetNames.length === 0) return;
+    if (isAllVisibleSelected) {
+      const removeSet = new Set(targetNames);
+      setDbPickedNames((prev) => prev.filter((n) => !removeSet.has(n)));
+    } else {
+      setDbPickedNames((prev) => Array.from(new Set([...prev, ...targetNames])));
+    }
+  };
+
+  // 특정 부수 필터 다중 토글
+  const toggleDbGradeFilter = (gradeVal) => {
+    setDbGradeFilters((prev) =>
+      prev.includes(gradeVal) ? prev.filter((g) => g !== gradeVal) : [...prev, gradeVal]
+    );
+  };
+
+  // 선택한 DB 선수들을 개인전 신청 풀에 일괄 등록(writeBatch 고속 저장)하거나 단체전 팀으로 즉석 편성
   const handleConfirmDbImport = async () => {
+    if (dbImporting) return;
     if (!currentStructure || dbPickedNames.length === 0) {
       notify('선택 확인', '불러올 선수를 선택해 주세요.');
       return;
@@ -222,40 +341,55 @@ export default function MatchAssignmentScreen({
     const pickedObjs = normalizedDb.filter((p) => dbPickedNames.includes(p.name));
     const targetDivId = currentStructure.sourceDivisionIds?.[0] || currentStructure.structureId;
 
+    setDbImporting(true);
     try {
       if (currentStructure.eventType === 'individual') {
-        const existingNames = new Set(currentPool.map((e) => e.realName || e.name));
-        let added = 0;
-        for (const p of pickedObjs) {
-          if (existingNames.has(p.realName) || existingNames.has(p.name)) continue;
-          await addDoc(collection(db, 'tournaments', tournament.id, 'entries_individual'), {
-            divisionId: targetDivId,
-            divisionName: currentStructure.name,
-            name: formatShortPlayerName(p.realName, p.resolvedGrade),
-            realName: p.realName,
-            clubName: p.club && p.club !== DEFAULT_CLUB_KEY ? p.club : '',
-            pin: p.pin || p.scorerPin || '',
-            gender: p.resolvedGender,
-            grade: p.resolvedGrade,
-            status: 'approved',
-            createdAt: serverTimestamp(),
+        const toInsert = pickedObjs.filter((p) => !isPlayerAlreadyRegistered(p));
+        if (toInsert.length === 0) {
+          notify('안내', '선택한 선수가 이미 모두 등록되어 있습니다.');
+          setDbImporting(false);
+          return;
+        }
+
+        // Firestore writeBatch로 1회 고속 일괄 등록 (400명 단위 안전 분할)
+        const indColRef = collection(db, 'tournaments', tournament.id, 'entries_individual');
+        for (let i = 0; i < toInsert.length; i += 400) {
+          const chunk = toInsert.slice(i, i + 400);
+          const batch = writeBatch(db);
+          chunk.forEach((p) => {
+            const newDocRef = doc(indColRef);
+            batch.set(
+              newDocRef,
+              sanitizeFirestoreData({
+                divisionId: targetDivId,
+                divisionName: currentStructure.name || '',
+                name: formatShortPlayerName(p.realName, p.resolvedGrade),
+                realName: p.realName || '',
+                clubName: p.club && p.club !== DEFAULT_CLUB_KEY ? p.club : '',
+                pin: p.pin || p.scorerPin || '',
+                gender: p.resolvedGender || 'male',
+                grade: p.resolvedGrade,
+                status: 'approved',
+                createdAt: serverTimestamp(),
+              })
+            );
           });
-          added += 1;
+          await batch.commit();
         }
-        if (added > 0) {
-          setDoc(
-            doc(db, 'tournaments', tournament.id),
-            {
-              entrySummary: {
-                individual: (individualEntries || []).filter((e) => e.status !== 'rejected').length + added,
-                team: (teamEntries || []).filter((e) => e.status !== 'rejected').length,
-              },
+
+        setDoc(
+          doc(db, 'tournaments', tournament.id),
+          {
+            entrySummary: {
+              individual: (individualEntries || []).filter((e) => e.status !== 'rejected').length + toInsert.length,
+              team: (teamEntries || []).filter((e) => e.status !== 'rejected').length,
             },
-            { merge: true }
-          ).catch(() => {});
-        }
+          },
+          { merge: true }
+        ).catch(() => {});
+
         setDbPickerVisible(false);
-        notify('DB 불러오기 완료', `공용 선수 DB에서 ${added}명이 대기 명단에 추가되었습니다.`);
+        notify('DB 불러오기 완료', `공용 선수 DB에서 ${toInsert.length}명이 대기 명단에 추가되었습니다.`);
       } else {
         // 단체전 팀 즉석 편성
         const members = pickedObjs.map((p) => ({
@@ -316,6 +450,8 @@ export default function MatchAssignmentScreen({
       }
     } catch (err) {
       notify('오류', err.message);
+    } finally {
+      setDbImporting(false);
     }
   };
 
@@ -721,16 +857,21 @@ export default function MatchAssignmentScreen({
               />
             )}
 
+            {/* 검색창 + 부서조건/DB전체 전환 */}
             <View style={{ flexDirection: 'row', gap: 6, marginBottom: 8 }}>
               <TextInput
                 style={[styles.modalInput, { flex: 1, marginBottom: 0 }]}
-                placeholder="선수 이름·클럽 검색..."
+                placeholder="선수 이름·부수·클럽 검색..."
                 value={dbSearch}
                 onChangeText={setDbSearch}
               />
               <TouchableOpacity
                 style={[styles.filterToggle, !dbFilterStrict && styles.filterToggleAll]}
-                onPress={() => setDbFilterStrict((v) => !v)}
+                onPress={() => {
+                  setDbFilterStrict((v) => !v);
+                  setDbClubFilter('ALL');
+                  setDbGradeFilters([]);
+                }}
               >
                 <Text style={[styles.filterToggleTxt, !dbFilterStrict && { color: '#FFF' }]}>
                   {dbFilterStrict ? '부서 조건만' : 'DB 전체'}
@@ -738,28 +879,164 @@ export default function MatchAssignmentScreen({
               </TouchableOpacity>
             </View>
 
-            <Text style={{ fontSize: 12, color: '#2563EB', fontWeight: '700', marginBottom: 6 }}>
-              선택됨: {dbPickedNames.length}명
-              {currentStructure.eventType === 'team' ? ' (3~4명 선택 권장)' : ''}
-            </Text>
+            {/* 1) 클럽별 선택 필터 */}
+            {dbAvailableClubs.length > 0 && (
+              <View style={styles.filterSection}>
+                <Text style={styles.filterSectionLabel}>🏢 클럽별 필터</Text>
+                <View style={styles.chipWrap}>
+                  <TouchableOpacity
+                    style={[styles.miniFilterChip, dbClubFilter === 'ALL' && styles.miniFilterChipOn]}
+                    onPress={() => setDbClubFilter('ALL')}
+                  >
+                    <Text style={[styles.miniFilterTxt, dbClubFilter === 'ALL' && styles.miniFilterTxtOn]}>
+                      전체 클럽 ({dbBaseCandidates.length})
+                    </Text>
+                  </TouchableOpacity>
+                  {dbAvailableClubs.map((c) => {
+                    const active = dbClubFilter === c.label;
+                    return (
+                      <TouchableOpacity
+                        key={`club-${c.label}`}
+                        style={[styles.miniFilterChip, active && styles.miniFilterChipOn]}
+                        onPress={() => setDbClubFilter(active ? 'ALL' : c.label)}
+                      >
+                        <Text style={[styles.miniFilterTxt, active && styles.miniFilterTxtOn]}>
+                          {c.label} ({c.selected > 0 ? `${c.selected}/${c.total}` : c.total})
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
 
-            <ScrollView style={{ maxHeight: 320 }}>
+            {/* 2) 부수별 선택 필터 (다중 선택 가능) */}
+            {dbAvailableGrades.length > 0 && (
+              <View style={styles.filterSection}>
+                <Text style={styles.filterSectionLabel}>🏓 부수별 필터 (복수 선택 가능)</Text>
+                <View style={styles.chipWrap}>
+                  <TouchableOpacity
+                    style={[styles.miniFilterChip, dbGradeFilters.length === 0 && styles.miniFilterChipPurple]}
+                    onPress={() => setDbGradeFilters([])}
+                  >
+                    <Text style={[styles.miniFilterTxt, dbGradeFilters.length === 0 && styles.miniFilterTxtOn]}>
+                      전체 부수
+                    </Text>
+                  </TouchableOpacity>
+                  {dbAvailableGrades.map((g) => {
+                    const active = dbGradeFilters.includes(g.value);
+                    return (
+                      <TouchableOpacity
+                        key={`grade-${g.value}`}
+                        style={[styles.miniFilterChip, active && styles.miniFilterChipPurple]}
+                        onPress={() => toggleDbGradeFilter(g.value)}
+                      >
+                        <Text style={[styles.miniFilterTxt, active && styles.miniFilterTxtOn]}>
+                          {g.label} ({g.selected > 0 ? `${g.selected}/${g.total}` : g.total})
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
+
+            {/* 3) 전체 선택 / 해제 & 성별·미등록 퀵 액션 바 */}
+            <View style={styles.bulkActionBar}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                <TouchableOpacity
+                  style={[
+                    styles.selectAllBtn,
+                    isAllVisibleSelected && styles.selectAllBtnActive,
+                    selectableVisibleCandidates.length === 0 && { opacity: 0.45 },
+                  ]}
+                  disabled={selectableVisibleCandidates.length === 0}
+                  onPress={handleToggleSelectAllVisible}
+                >
+                  <Text style={[styles.selectAllTxt, isAllVisibleSelected && { color: '#FFF' }]}>
+                    {isAllVisibleSelected
+                      ? `✓ 표시된 ${selectableVisibleCandidates.length}명 해제`
+                      : `✓ 표시된 ${selectableVisibleCandidates.length}명 전체선택`}
+                  </Text>
+                </TouchableOpacity>
+
+                {dbPickedNames.length > 0 && (
+                  <TouchableOpacity
+                    style={styles.clearAllPickBtn}
+                    onPress={() => setDbPickedNames([])}
+                  >
+                    <Text style={styles.clearAllPickTxt}>✕ 전체 해제</Text>
+                  </TouchableOpacity>
+                )}
+
+                {(currentStructure.gender === 'mixed' || !dbFilterStrict) && (
+                  <View style={{ flexDirection: 'row', gap: 4 }}>
+                    {[
+                      { v: 'ALL', l: '남여' },
+                      { v: 'male', l: '남' },
+                      { v: 'female', l: '여' },
+                    ].map((gOpt) => (
+                      <TouchableOpacity
+                        key={gOpt.v}
+                        style={[styles.genderMiniBtn, dbGenderFilter === gOpt.v && styles.genderMiniBtnOn]}
+                        onPress={() => setDbGenderFilter(gOpt.v)}
+                      >
+                        <Text style={[styles.genderMiniTxt, dbGenderFilter === gOpt.v && { color: '#FFF' }]}>
+                          {gOpt.l}
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+                )}
+
+                {currentStructure.eventType === 'individual' && existingIndNameSet.size > 0 && (
+                  <TouchableOpacity
+                    style={[styles.genderMiniBtn, dbHideExisting && styles.genderMiniBtnOn]}
+                    onPress={() => setDbHideExisting((v) => !v)}
+                  >
+                    <Text style={[styles.genderMiniTxt, dbHideExisting && { color: '#FFF' }]}>
+                      {dbHideExisting ? '미등록만 표시 중' : '미등록만 보기'}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+
+              <Text style={{ fontSize: 12, color: '#1D4ED8', fontWeight: '800', marginTop: 6 }}>
+                총 선택됨: {dbPickedNames.length}명 / 표시 목록: {dbPickerCandidates.length}명
+                {currentStructure.eventType === 'team' ? ' (3~4명 선택 권장)' : ''}
+              </Text>
+            </View>
+
+            {/* 4) 후보 선수 목록 */}
+            <ScrollView style={{ maxHeight: 260 }}>
               {dbPickerCandidates.length === 0 ? (
                 <Text style={{ color: '#94A3B8', textAlign: 'center', paddingVertical: 20 }}>
-                  조건에 맞는 선수가 없습니다. [부서 조건만] 버튼을 눌러 DB 전체를 확인해 보세요.
+                  조건에 맞는 선수가 없습니다. 필터를 조정하거나 [DB 전체]를 눌러 확인해 보세요.
                 </Text>
               ) : (
                 <View style={styles.chipWrap}>
                   {dbPickerCandidates.map((p, idx) => {
+                    const alreadyAdded = isPlayerAlreadyRegistered(p);
                     const checked = dbPickedNames.includes(p.name);
                     return (
                       <TouchableOpacity
                         key={`dbp-${p.name}-${idx}`}
-                        style={[styles.entryChip, checked && styles.entryChipPicked]}
+                        disabled={alreadyAdded}
+                        style={[
+                          styles.entryChip,
+                          checked && styles.entryChipPicked,
+                          alreadyAdded && styles.entryChipDisabled,
+                        ]}
                         onPress={() => toggleDbPick(p.name)}
                       >
-                        <Text style={[styles.entryChipText, checked && styles.entryChipTextPicked]}>
-                          {checked ? '✓ ' : '+ '}
+                        <Text
+                          style={[
+                            styles.entryChipText,
+                            checked && styles.entryChipTextPicked,
+                            alreadyAdded && { color: '#94A3B8' },
+                          ]}
+                        >
+                          {alreadyAdded ? '등록됨 · ' : checked ? '✓ ' : '+ '}
                           {formatPlayerDbLabel(p)}
                           {p.club && p.club !== DEFAULT_CLUB_KEY ? ` · ${p.club}` : ''}
                         </Text>
@@ -772,17 +1049,25 @@ export default function MatchAssignmentScreen({
 
             <View style={{ flexDirection: 'row', gap: 8, marginTop: 12 }}>
               <TouchableOpacity
+                disabled={dbImporting}
                 style={[styles.clearBtn, { flex: 1, alignItems: 'center', backgroundColor: '#E2E8F0' }]}
                 onPress={() => setDbPickerVisible(false)}
               >
                 <Text style={{ fontWeight: '700', color: '#334155' }}>취소</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.confirmBtn, { flex: 2, paddingVertical: 11 }]}
+                disabled={dbImporting || dbPickedNames.length === 0}
+                style={[
+                  styles.confirmBtn,
+                  { flex: 2, paddingVertical: 11 },
+                  (dbImporting || dbPickedNames.length === 0) && { opacity: 0.6 },
+                ]}
                 onPress={handleConfirmDbImport}
               >
                 <Text style={styles.confirmBtnText}>
-                  {currentStructure.eventType === 'team'
+                  {dbImporting
+                    ? '불러오는 중...'
+                    : currentStructure.eventType === 'team'
                     ? `팀 편성 완료 (${dbPickedNames.length}명)`
                     : `선택 선수 ${dbPickedNames.length}명 불러오기`}
                 </Text>
@@ -860,10 +1145,27 @@ const styles = StyleSheet.create({
   confirmBtn: { backgroundColor: '#16A34A', paddingVertical: 14, borderRadius: 10, alignItems: 'center', maxWidth: 960, width: '100%', alignSelf: 'center' },
   confirmBtnText: { color: '#FFF', fontSize: 15, fontWeight: '700' },
   modalBackdrop: { flex: 1, backgroundColor: 'rgba(15,23,42,0.55)', justifyContent: 'center', padding: 16 },
-  modalCard: { backgroundColor: '#FFF', borderRadius: 14, padding: 16, width: '100%', maxWidth: 560, alignSelf: 'center' },
+  modalCard: { backgroundColor: '#FFF', borderRadius: 14, padding: 16, width: '100%', maxWidth: 640, maxHeight: '92%', alignSelf: 'center' },
   modalTitle: { fontSize: 16, fontWeight: '800', color: '#1E3A8A' },
   modalInput: { borderWidth: 1, borderColor: '#CBD5E0', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, marginBottom: 8, backgroundColor: '#FFF', fontSize: 13.5 },
   filterToggle: { backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#93C5FD', borderRadius: 8, paddingHorizontal: 10, justifyContent: 'center' },
   filterToggleAll: { backgroundColor: '#475569', borderColor: '#475569' },
   filterToggleTxt: { fontSize: 12, fontWeight: '700', color: '#1D4ED8' },
+  filterSection: { marginBottom: 8, padding: 8, backgroundColor: '#F8FAFC', borderRadius: 8, borderWidth: 1, borderColor: '#E2E8F0' },
+  filterSectionLabel: { fontSize: 11.5, fontWeight: '700', color: '#475569', marginBottom: 6 },
+  miniFilterChip: { paddingHorizontal: 9, paddingVertical: 5, borderRadius: 14, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFF' },
+  miniFilterChipOn: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
+  miniFilterChipPurple: { backgroundColor: '#7C3AED', borderColor: '#7C3AED' },
+  miniFilterTxt: { fontSize: 11.5, fontWeight: '600', color: '#334155' },
+  miniFilterTxtOn: { color: '#FFF', fontWeight: '700' },
+  bulkActionBar: { marginBottom: 10, paddingVertical: 8, paddingHorizontal: 10, backgroundColor: '#EFF6FF', borderRadius: 8, borderWidth: 1, borderColor: '#BFDBFE' },
+  selectAllBtn: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6, backgroundColor: '#FFF', borderWidth: 1, borderColor: '#2563EB' },
+  selectAllBtnActive: { backgroundColor: '#2563EB' },
+  selectAllTxt: { fontSize: 12, fontWeight: '700', color: '#1D4ED8' },
+  clearAllPickBtn: { paddingHorizontal: 9, paddingVertical: 6, borderRadius: 6, backgroundColor: '#FEE2E2', borderWidth: 1, borderColor: '#FCA5A5' },
+  clearAllPickTxt: { fontSize: 11.5, fontWeight: '700', color: '#DC2626' },
+  genderMiniBtn: { paddingHorizontal: 8, paddingVertical: 5, borderRadius: 6, backgroundColor: '#FFF', borderWidth: 1, borderColor: '#CBD5E1' },
+  genderMiniBtnOn: { backgroundColor: '#334155', borderColor: '#334155' },
+  genderMiniTxt: { fontSize: 11, fontWeight: '700', color: '#475569' },
+  entryChipDisabled: { backgroundColor: '#F8FAFC', borderColor: '#E2E8F0', opacity: 0.7 },
 });
