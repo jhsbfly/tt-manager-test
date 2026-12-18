@@ -631,7 +631,8 @@ export default function App() {
     const needsAssign =
       activeTourneyTab === 'operation' ||
       activeTourneyTab === 'play' ||
-      activeTourneyTab === 'bracketOverview';
+      activeTourneyTab === 'bracketOverview' ||
+      activeTourneyTab === 'results';
     if (!needsAssign) return;
 
     const assignCol = collection(db, 'tournaments', selectedTournamentId, 'group_assignments');
@@ -2705,11 +2706,12 @@ export default function App() {
       );
     }
 
-    // 메뉴 5: 대회 결과 (토너먼트 조별 1위·2위·공동 3위 최종 결과 & 최종 종료 잠금)
+    // 메뉴 5: 대회 결과 (단체전·개인전 다중부서 및 기존 단일대회 최종 입상 결과 & 종료 잠금)
     if (activeTourneyTab === 'results') {
       return (
         <TournamentResultsScreen
           tournament={activeTournament}
+          groupAssignmentsMap={groupAssignmentsMap}
           onSelectTab={handleSelectTopTab}
           onBackToList={handleBackToTournamentList}
           onCloseTournament={handleCloseTournament}
