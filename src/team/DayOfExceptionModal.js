@@ -459,7 +459,7 @@ export default function DayOfExceptionModal({
                 />
                 <TextInput
                   style={styles.input}
-                  placeholder="소속 클럽명 (선택)"
+                  placeholder="소속 동호회명 (선택)"
                   value={walkInClub}
                   onChangeText={setWalkInClub}
                 />

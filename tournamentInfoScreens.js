@@ -20,6 +20,7 @@ import { collection, getDocs, onSnapshot } from 'firebase/firestore';
 import { db } from './firebaseConfig';
 import {
   DEFAULT_CLUB_KEY,
+  toSafeDocId,
   compressImageOnWeb,
   captureViewToImage,
   downloadImageOnWeb,
@@ -2060,12 +2061,108 @@ export function TournamentBracketOverviewScreen({
 }) {
   const { t } = useContext(TranslationContext);
   const authCtx = useContext(AuthContext) || {};
+  const tourneyCtx = useContext(TournamentContext) || {};
   const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
   const isEnhanced = Array.isArray(tournament?.divisions) && tournament.divisions.length > 0;
-  const activeStructures = useMemo(
-    () => (tournament?.matchStructures || []).filter((s) => s.isActive !== false),
-    [tournament?.matchStructures]
-  );
+  const shouldUseLiveSync = tourneyCtx.shouldUseLiveSync ?? true;
+  const lastTourneySyncAt = tourneyCtx.lastTourneySyncAt ?? 0;
+
+  // 대회보기에서 최종 확정·진행 중인 서브컬렉션(brackets, team_leagues, ind_divisions) 동기화
+  const [bracketsMap, setBracketsMap] = useState({});
+  const [teamLeaguesMap, setTeamLeaguesMap] = useState({});
+  const [indDivisionsMap, setIndDivisionsMap] = useState({});
+  const [loadingEnhanced, setLoadingEnhanced] = useState(false);
+
+  useEffect(() => {
+    if (!isEnhanced || !tournament?.id) {
+      setBracketsMap({});
+      setTeamLeaguesMap({});
+      setIndDivisionsMap({});
+      setLoadingEnhanced(false);
+      return;
+    }
+
+    const bracketsCol = collection(db, 'tournaments', tournament.id, 'brackets');
+    const leaguesCol = collection(db, 'tournaments', tournament.id, 'team_leagues');
+    const indDivCol = collection(db, 'tournaments', tournament.id, 'ind_divisions');
+
+    const snapToMap = (snap) => {
+      const m = {};
+      snap.docs.forEach((d) => {
+        m[d.id] = d.data();
+      });
+      return m;
+    };
+
+    if (!shouldUseLiveSync) {
+      let cancelled = false;
+      setLoadingEnhanced(true);
+      Promise.all([
+        getDocs(bracketsCol).catch(() => null),
+        getDocs(leaguesCol).catch(() => null),
+        getDocs(indDivCol).catch(() => null)
+      ]).then(([bSnap, lSnap, iSnap]) => {
+        if (cancelled) return;
+        if (bSnap) setBracketsMap(snapToMap(bSnap));
+        if (lSnap) setTeamLeaguesMap(snapToMap(lSnap));
+        if (iSnap) setIndDivisionsMap(snapToMap(iSnap));
+        setLoadingEnhanced(false);
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    setLoadingEnhanced(true);
+    let readyMask = 0;
+    const markReady = (bit) => {
+      readyMask |= bit;
+      if (readyMask === 7) setLoadingEnhanced(false);
+    };
+
+    const unsubB = onSnapshot(
+      bracketsCol,
+      (snap) => {
+        setBracketsMap(snapToMap(snap));
+        markReady(1);
+      },
+      () => markReady(1)
+    );
+    const unsubL = onSnapshot(
+      leaguesCol,
+      (snap) => {
+        setTeamLeaguesMap(snapToMap(snap));
+        markReady(2);
+      },
+      () => markReady(2)
+    );
+    const unsubI = onSnapshot(
+      indDivCol,
+      (snap) => {
+        setIndDivisionsMap(snapToMap(snap));
+        markReady(4);
+      },
+      () => markReady(4)
+    );
+
+    return () => {
+      unsubB();
+      unsubL();
+      unsubI();
+    };
+  }, [isEnhanced, tournament?.id, shouldUseLiveSync, lastTourneySyncAt]);
+
+  const activeStructures = useMemo(() => {
+    if (Array.isArray(tournament?.matchStructures) && tournament.matchStructures.length > 0) {
+      return tournament.matchStructures.filter((s) => s.isActive !== false);
+    }
+    return (tournament?.divisions || []).map((d) => ({
+      structureId: `str_${d.id}`,
+      name: d.name,
+      eventType: d.eventType,
+      stageMode: 'league_knockout'
+    }));
+  }, [tournament?.matchStructures, tournament?.divisions]);
 
   const leagueSessions = useMemo(
     () => (Array.isArray(tournament?.leagueSessions) ? tournament.leagueSessions : []),
@@ -2081,23 +2178,6 @@ export function TournamentBracketOverviewScreen({
   const totalAssignedPlayers = useMemo(() => {
     return leagueSessions.reduce((acc, g) => acc + (Array.isArray(g.players) ? g.players.length : 0), 0);
   }, [leagueSessions]);
-
-  const enhancedSummary = useMemo(() => {
-    if (!isEnhanced) return null;
-    let totalGroups = 0;
-    let totalInd = 0;
-    let totalTeams = 0;
-    activeStructures.forEach((str) => {
-      const groups = groupAssignmentsMap?.[str.structureId]?.groups || [];
-      totalGroups += groups.length;
-      groups.forEach((g) => {
-        const cnt = (g.entries || []).length;
-        if (str.eventType === 'team') totalTeams += cnt;
-        else totalInd += cnt;
-      });
-    });
-    return { totalGroups, totalInd, totalTeams };
-  }, [isEnhanced, activeStructures, groupAssignmentsMap]);
 
   const formatOverviewTeamLabel = (e) => {
     const tName = e.teamName || e.name || '팀';
@@ -2120,10 +2200,388 @@ export function TournamentBracketOverviewScreen({
       e.gradeSum !== null && e.gradeSum !== undefined && e.gradeSum !== ''
         ? `합${e.gradeSum}부`
         : '';
-    if (membersTxt && sumTxt) return `${tName}(${membersTxt} · ${sumTxt})`;
-    if (membersTxt) return `${tName}(${membersTxt})`;
-    if (sumTxt) return `${tName}(${sumTxt})`;
-    return tName;
+    const withdrawnSuffix = e.withdrawn ? ' (기권)' : '';
+    if (membersTxt && sumTxt) return `${tName}(${membersTxt} · ${sumTxt})${withdrawnSuffix}`;
+    if (membersTxt) return `${tName}(${membersTxt})${withdrawnSuffix}`;
+    if (sumTxt) return `${tName}(${sumTxt})${withdrawnSuffix}`;
+    return `${tName}${withdrawnSuffix}`;
+  };
+
+  // 부서별 표시 데이터 생성 (대회보기 확정 데이터 최우선 -> 미생성 시 구조화·매칭 초안 폴백)
+  const enhancedOverviewItems = useMemo(() => {
+    if (!isEnhanced) return [];
+
+    return activeStructures.map((str) => {
+      const sid = str.structureId;
+      const isTeam = str.eventType === 'team';
+      const assignedGroups = groupAssignmentsMap?.[sid]?.groups || [];
+
+      if (isTeam) {
+        const teamById = {};
+        assignedGroups.forEach((g) => {
+          (g.entries || []).forEach((team) => {
+            if (team?.id) teamById[team.id] = team;
+          });
+        });
+
+        const leagueDoc = teamLeaguesMap?.[sid];
+        const leagueMatches = extractLeagueMatches(leagueDoc);
+        const hasFinalizedLeague = leagueMatches.length > 0;
+
+        const matchesByGroup = {};
+        leagueMatches.forEach((m) => {
+          const gid = m?.groupId || 'G1';
+          if (!matchesByGroup[gid]) matchesByGroup[gid] = [];
+          matchesByGroup[gid].push(m);
+        });
+
+        let leagueGroups = [];
+        let leagueStatus = 'empty'; // 'finalized' | 'draft' | 'empty'
+
+        if (hasFinalizedLeague) {
+          leagueStatus = 'finalized';
+          const orderedIds = [];
+          const groupMetaById = {};
+          assignedGroups.forEach((g) => {
+            const gid = g.groupId;
+            groupMetaById[gid] = g;
+            if (matchesByGroup[gid]) orderedIds.push(gid);
+          });
+          Object.keys(matchesByGroup).forEach((gid) => {
+            if (!orderedIds.includes(gid)) orderedIds.push(gid);
+          });
+
+          leagueGroups = orderedIds.map((gid, idx) => {
+            const gMeta = groupMetaById[gid];
+            const gMatches = matchesByGroup[gid] || [];
+            const activeMatches = gMatches.filter((m) => !m.isVoid);
+            const doneCount = activeMatches.filter((m) => m.status === 'finished').length;
+            const voidCount = gMatches.length - activeMatches.length;
+
+            // team_leagues에 실제 반영된 팀 목록 우선 추출 (팀명·기권·현장추가 최신 반영)
+            const seenIds = new Set();
+            const teamLabels = [];
+            const pushTeam = (tid, fallbackName) => {
+              if (!tid || seenIds.has(tid)) return;
+              seenIds.add(tid);
+              const rec = teamById[tid];
+              if (rec) {
+                teamLabels.push(
+                  formatOverviewTeamLabel({
+                    ...rec,
+                    teamName: fallbackName || rec.teamName
+                  })
+                );
+              } else {
+                teamLabels.push(String(fallbackName || '팀').trim());
+              }
+            };
+            gMatches.forEach((m) => {
+              pushTeam(m.teamAId, m.teamAName);
+              pushTeam(m.teamBId, m.teamBName);
+            });
+
+            return {
+              id: gid,
+              name: gMeta?.groupName || (orderedIds.length === 1 ? '풀리그' : `${idx + 1}조`),
+              count: teamLabels.length,
+              unit: '팀',
+              text: teamLabels.join('\n'),
+              hasMatches: activeMatches.length > 0 || voidCount > 0,
+              done: doneCount,
+              total: activeMatches.length,
+              voidCount
+            };
+          });
+        } else if (assignedGroups.length > 0) {
+          leagueStatus = 'draft';
+          leagueGroups = assignedGroups.map((g, idx) => {
+            const entries = g.entries || [];
+            return {
+              id: g.groupId || `draft-${idx}`,
+              name: g.groupName || `${idx + 1}조`,
+              count: entries.length,
+              unit: '팀',
+              text: entries.map((e) => formatOverviewTeamLabel(e)).join('\n'),
+              hasMatches: false,
+              done: 0,
+              total: 0,
+              voidCount: 0
+            };
+          });
+        }
+
+        // 단체전 본선 토너먼트 (brackets/{structureId})
+        const bracketDoc = bracketsMap?.[sid];
+        const rounds = Array.isArray(bracketDoc?.rounds) ? bracketDoc.rounds : [];
+        const knockouts = [];
+        if (rounds.length > 0) {
+          const size = (rounds[0]?.matches?.length || 0) * 2;
+          const seenTeamIds = new Set();
+          const teamNames = [];
+          (rounds[0]?.matches || []).forEach((m) => {
+            if (m?.teamAId && m.teamAName && m.teamAName !== '부전승(BYE)' && m.teamAName !== 'TBD') {
+              if (!seenTeamIds.has(m.teamAId)) {
+                seenTeamIds.add(m.teamAId);
+                teamNames.push(m.teamAName);
+              }
+            }
+            if (m?.teamBId && m.teamBName && m.teamBName !== '부전승(BYE)' && m.teamBName !== 'TBD') {
+              if (!seenTeamIds.has(m.teamBId)) {
+                seenTeamIds.add(m.teamBId);
+                teamNames.push(m.teamBName);
+              }
+            }
+          });
+
+          let totalM = 0;
+          let doneM = 0;
+          rounds.forEach((rnd) => {
+            (rnd?.matches || []).forEach((m) => {
+              if (!m || m.isBye || !m.teamAId || !m.teamBId) return;
+              totalM += 1;
+              if (m.status === 'finished' || m.winnerTeamId) doneM += 1;
+            });
+          });
+
+          const finalMatch = rounds[rounds.length - 1]?.matches?.[0] || null;
+          const winnerName = finalMatch?.winnerTeamId
+            ? finalMatch.winnerTeamId === finalMatch.teamAId
+              ? finalMatch.teamAName
+              : finalMatch.teamBName
+            : null;
+
+          knockouts.push({
+            id: sid,
+            name: '본선 토너먼트',
+            size,
+            count: teamNames.length,
+            unit: '팀',
+            text: teamNames.join('\n'),
+            done: doneM,
+            total: totalM,
+            winner: winnerName
+          });
+        }
+
+        return {
+          str,
+          isTeam: true,
+          leagueStatus,
+          leagueGroups,
+          knockouts
+        };
+      }
+
+      // 개인전 부서 (ind_divisions/{structureId} + brackets/{safeSid}__{safeDivName})
+      const indDoc = indDivisionsMap?.[sid];
+      const indLeagues = Array.isArray(indDoc?.leagueSessions) ? indDoc.leagueSessions : [];
+      const hasIndMatches = indLeagues.some((g) => Array.isArray(g.matches) && g.matches.length > 0);
+      const hasIndLeagueDoc = indLeagues.length > 0;
+
+      let leagueGroups = [];
+      let leagueStatus = 'empty'; // 'finalized' | 'roster_only' | 'draft' | 'empty'
+
+      if (hasIndLeagueDoc) {
+        leagueStatus = hasIndMatches ? 'finalized' : 'roster_only';
+        leagueGroups = indLeagues.map((g, idx) => {
+          const pList = Array.isArray(g.players) ? g.players : [];
+          const mList = Array.isArray(g.matches) ? g.matches : [];
+          const doneCnt = mList.filter((m) => m.completed).length;
+          return {
+            id: g.id || `ind-g-${idx}`,
+            name: g.name || `${idx + 1}조`,
+            count: pList.length,
+            unit: '명',
+            text: pList.join(', '),
+            hasMatches: mList.length > 0,
+            done: doneCnt,
+            total: mList.length,
+            voidCount: 0
+          };
+        });
+      } else if (assignedGroups.length > 0) {
+        leagueStatus = 'draft';
+        leagueGroups = assignedGroups.map((g, idx) => {
+          const entries = g.entries || [];
+          return {
+            id: g.groupId || `ind-draft-${idx}`,
+            name: g.groupName || `${idx + 1}조`,
+            count: entries.length,
+            unit: '명',
+            text: entries
+              .map((e) => formatPlayerShortName(e.realName || e.name, e.grade))
+              .join(', '),
+            hasMatches: false,
+            done: 0,
+            total: 0,
+            voidCount: 0
+          };
+        });
+      }
+
+      // 개인전 본선 토너먼트 추출
+      const knockouts = [];
+      const seenBracketIds = new Set();
+      const safePrefix = `${toSafeDocId(sid)}__`;
+
+      const pushIndBracket = (id, name, rawSize, rawEntryList, roundsArr) => {
+        if (!Array.isArray(roundsArr) || roundsArr.length === 0) return;
+        const size = rawSize || (roundsArr[0]?.length || 0) * 2;
+        const validFromEntry = Array.isArray(rawEntryList)
+          ? rawEntryList.filter((n) => n && n !== 'BYE' && n !== 'WAITING')
+          : [];
+        const entryNames = [...validFromEntry];
+        if (entryNames.length === 0) {
+          (roundsArr[0] || []).forEach((m) => {
+            if (m?.p1 && m.p1 !== 'BYE' && m.p1 !== 'WAITING' && !entryNames.includes(m.p1)) {
+              entryNames.push(m.p1);
+            }
+            if (m?.p2 && m.p2 !== 'BYE' && m.p2 !== 'WAITING' && !entryNames.includes(m.p2)) {
+              entryNames.push(m.p2);
+            }
+          });
+        }
+
+        let totalM = 0;
+        let doneM = 0;
+        roundsArr.forEach((rnd) => {
+          (rnd || []).forEach((m) => {
+            if (!m || m.p1 === 'BYE' || m.p2 === 'BYE' || m.p1 === 'WAITING' || m.p2 === 'WAITING') return;
+            totalM += 1;
+            if (m.winner && m.winner !== 'BYE' && m.winner !== 'WAITING') doneM += 1;
+          });
+        });
+
+        const finalMatch = roundsArr[roundsArr.length - 1]?.[0] || null;
+        const winnerName =
+          finalMatch?.winner && finalMatch.winner !== 'BYE' && finalMatch.winner !== 'WAITING'
+            ? finalMatch.winner
+            : null;
+
+        knockouts.push({
+          id,
+          name: name || '본선 토너먼트',
+          size,
+          count: entryNames.length,
+          unit: '명',
+          text: entryNames.join(', '),
+          done: doneM,
+          total: totalM,
+          winner: winnerName
+        });
+      };
+
+      (Array.isArray(indDoc?.tourneySessions) ? indDoc.tourneySessions : []).forEach((ts) => {
+        const scopedId = `${safePrefix}${toSafeDocId(ts.name)}`;
+        const subDoc = bracketsMap?.[scopedId];
+        let roundsArr = deserializeRoundsFromFirestore(ts.rounds, ts.roundsMap);
+        if (roundsArr.length === 0 && subDoc) {
+          roundsArr = deserializeRoundsFromFirestore(subDoc.rounds, subDoc.roundsMap);
+        }
+        if (roundsArr.length > 0) {
+          seenBracketIds.add(scopedId);
+          pushIndBracket(
+            ts.id || scopedId,
+            ts.name,
+            ts.size || subDoc?.size,
+            (Array.isArray(ts.entryList) && ts.entryList.length > 0) ? ts.entryList : subDoc?.entryList,
+            roundsArr
+          );
+        }
+      });
+
+      Object.entries(bracketsMap || {}).forEach(([docId, bDoc]) => {
+        if (!docId.startsWith(safePrefix) || seenBracketIds.has(docId)) return;
+        const roundsArr = deserializeRoundsFromFirestore(bDoc?.rounds, bDoc?.roundsMap);
+        if (roundsArr.length > 0) {
+          pushIndBracket(
+            docId,
+            bDoc?.division || docId.slice(safePrefix.length),
+            bDoc?.size,
+            bDoc?.entryList,
+            roundsArr
+          );
+        }
+      });
+
+      return {
+        str,
+        isTeam: false,
+        leagueStatus,
+        leagueGroups,
+        knockouts
+      };
+    });
+  }, [isEnhanced, activeStructures, groupAssignmentsMap, teamLeaguesMap, indDivisionsMap, bracketsMap]);
+
+  const enhancedSummary = useMemo(() => {
+    if (!isEnhanced) return null;
+    let totalGroups = 0;
+    let totalInd = 0;
+    let totalTeams = 0;
+    let totalBrackets = 0;
+    let doneMatches = 0;
+    let totalMatches = 0;
+
+    enhancedOverviewItems.forEach((item) => {
+      totalGroups += item.leagueGroups.length;
+      item.leagueGroups.forEach((g) => {
+        if (item.isTeam) totalTeams += g.count;
+        else totalInd += g.count;
+        if (g.hasMatches) {
+          doneMatches += g.done;
+          totalMatches += g.total;
+        }
+      });
+      totalBrackets += item.knockouts.length;
+      item.knockouts.forEach((k) => {
+        doneMatches += k.done;
+        totalMatches += k.total;
+      });
+    });
+
+    return { totalGroups, totalInd, totalTeams, totalBrackets, doneMatches, totalMatches };
+  }, [isEnhanced, enhancedOverviewItems]);
+
+  const renderLeagueStatusBadge = (status) => {
+    if (status === 'finalized') {
+      return (
+        <View style={styles.statusBadgeApproved}>
+          <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#047857' }}>
+            ✅ 예선 대진 확정
+          </Text>
+        </View>
+      );
+    }
+    if (status === 'roster_only') {
+      return (
+        <View
+          style={{
+            backgroundColor: '#EFF6FF',
+            borderWidth: 1,
+            borderColor: '#BFDBFE',
+            paddingHorizontal: 8,
+            paddingVertical: 2,
+            borderRadius: 999
+          }}
+        >
+          <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#1D4ED8' }}>
+            조 편성 완료 · 대진 생성 전
+          </Text>
+        </View>
+      );
+    }
+    if (status === 'draft') {
+      return (
+        <View style={styles.statusBadgePending}>
+          <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#B45309' }}>
+            매칭 초안 (대회보기 확정 전)
+          </Text>
+        </View>
+      );
+    }
+    return null;
   };
 
   return (
@@ -2142,90 +2600,186 @@ export function TournamentBracketOverviewScreen({
           <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#222', marginBottom: 4 }}>
             {t('bracketOvTitle')}
           </Text>
-          <Text style={{ fontSize: 13, color: '#666' }}>
+          <Text style={{ fontSize: 13, color: '#666', lineHeight: 19 }}>
             {isEnhanced && enhancedSummary
               ? `예선 총 ${enhancedSummary.totalGroups}개 조 · 배정 ${
                   enhancedSummary.totalInd > 0 ? `개인 ${enhancedSummary.totalInd}명` : ''
                 }${enhancedSummary.totalInd > 0 && enhancedSummary.totalTeams > 0 ? ' / ' : ''}${
                   enhancedSummary.totalTeams > 0 ? `단체 ${enhancedSummary.totalTeams}팀` : ''
-                }${enhancedSummary.totalInd === 0 && enhancedSummary.totalTeams === 0 ? '0명' : ''}`
+                }${enhancedSummary.totalInd === 0 && enhancedSummary.totalTeams === 0 ? '0명' : ''}${
+                  enhancedSummary.totalBrackets > 0 ? ` · 본선 토너먼트 ${enhancedSummary.totalBrackets}개 확정` : ''
+                }${
+                  enhancedSummary.totalMatches > 0
+                    ? ` · 전체 진행 ${enhancedSummary.doneMatches}/${enhancedSummary.totalMatches}경기`
+                    : ''
+                }`
               : t('bracketOvSummary', { groups: leagueSessions.length, players: totalAssignedPlayers })}
           </Text>
         </View>
 
-        {/* v10-3 오픈·단체전 부서별 확정 조편성 요약 */}
-        {isEnhanced && (
+        {isEnhanced && loadingEnhanced && (
+          <View style={[styles.cardBox, { alignItems: 'center', paddingVertical: 20 }]}>
+            <ActivityIndicator size="small" color="#2563EB" />
+            <Text style={{ fontSize: 12, color: '#64748B', marginTop: 8 }}>
+              대회보기 최종 확정 대진표를 불러오는 중...
+            </Text>
+          </View>
+        )}
+
+        {/* 오픈·단체전 부서별 최종 확정 예선 리그 + 본선 토너먼트 현황 */}
+        {isEnhanced && !loadingEnhanced && (
           <View style={{ marginBottom: 16 }}>
-            <Text style={styles.sectionTitle}>🤝 부서별 확정 조 편성 현황 ({activeStructures.length}개 부서)</Text>
-            {activeStructures.length === 0 ? (
+            <Text style={styles.sectionTitle}>
+              🤝 부서별 확정 대진표 현황 ({enhancedOverviewItems.length}개 부서)
+            </Text>
+            {enhancedOverviewItems.length === 0 ? (
               <View style={styles.cardBox}>
                 <Text style={{ color: '#888', fontSize: 13 }}>
-                  아직 [구조화·매칭]에서 확정된 부서 편성이 없습니다.
+                  아직 [구조화·매칭] 및 [대회보기]에서 확정된 부서 대진표가 없습니다.
                 </Text>
               </View>
             ) : (
-              activeStructures.map((str) => {
-                const groups = groupAssignmentsMap?.[str.structureId]?.groups || [];
-                const isTeam = str.eventType === 'team';
-                return (
-                  <View key={str.structureId} style={styles.cardBox}>
-                    <Text style={{ fontSize: 15, fontWeight: '800', color: isTeam ? '#7C3AED' : '#1D4ED8', marginBottom: 8 }}>
-                      [{isTeam ? '단체전' : '개인전'}] {str.name} ({groups.length}개 조)
+              enhancedOverviewItems.map(({ str, isTeam, leagueStatus, leagueGroups, knockouts }) => (
+                <View key={str.structureId} style={styles.cardBox}>
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      flexWrap: 'wrap',
+                      gap: 6,
+                      marginBottom: 10
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 15,
+                        fontWeight: '800',
+                        color: isTeam ? '#7C3AED' : '#1D4ED8',
+                        flexShrink: 1
+                      }}
+                    >
+                      [{isTeam ? '단체전' : '개인전'}] {str.name}
+                      {leagueGroups.length > 0 ? ` (${leagueGroups.length}개 조)` : ''}
                     </Text>
-                    {groups.length === 0 ? (
-                      <Text style={{ fontSize: 12.5, color: '#94A3B8' }}>
-                        아직 조편성 매칭이 확정되지 않았습니다.
+                    {renderLeagueStatusBadge(leagueStatus)}
+                  </View>
+
+                  {/* 예선 리그 표 */}
+                  {leagueGroups.length === 0 ? (
+                    str.stageMode === 'knockout_only' && knockouts.length > 0 ? null : (
+                      <Text style={{ fontSize: 12.5, color: '#94A3B8', marginBottom: knockouts.length > 0 ? 12 : 0 }}>
+                        아직 예선 조편성 및 대진표가 확정되지 않았습니다.
                       </Text>
-                    ) : (
-                      <View style={[styles.groupTableContainer, { marginBottom: 0 }]}>
-                        {groups.map((g, gIdx) => {
-                          const entries = g.entries || [];
-                          const namesText = entries
-                            .map((e) =>
-                              isTeam
-                                ? formatOverviewTeamLabel(e)
-                                : formatPlayerShortName(e.realName || e.name, e.grade)
-                            )
-                            .join(isTeam ? '\n' : ', ');
-                          return (
+                    )
+                  ) : (
+                    <>
+                      <View style={[styles.groupTableContainer, { marginBottom: knockouts.length > 0 || str.stageMode !== 'full_league' ? 12 : 0 }]}>
+                        {leagueGroups.map((g, gIdx) => (
+                          <View
+                            key={g.id || gIdx}
+                            style={[
+                              styles.groupTableRow,
+                              gIdx === leagueGroups.length - 1 && { borderBottomWidth: 0 }
+                            ]}
+                          >
                             <View
-                              key={g.groupId || gIdx}
                               style={[
-                                styles.groupTableRow,
-                                gIdx === groups.length - 1 && { borderBottomWidth: 0 }
+                                styles.groupTableCellGroup,
+                                isTeam && { backgroundColor: '#F3E8FF' }
                               ]}
                             >
-                              <View
-                                style={[
-                                  styles.groupTableCellGroup,
-                                  isTeam && { backgroundColor: '#F3E8FF' }
-                                ]}
-                              >
-                                <Text style={{ fontSize: 14, fontWeight: 'bold', color: isTeam ? '#7C3AED' : '#1A73E8' }}>
-                                  {g.groupName}
-                                </Text>
-                                <Text style={{ fontSize: 11, color: '#666', marginTop: 2 }}>
-                                  ({entries.length}{isTeam ? '팀' : '명'})
-                                </Text>
-                              </View>
-                              <View style={styles.groupTableCellPlayers}>
-                                <Text style={{ fontSize: 13.5, color: '#1E293B', lineHeight: 21, fontWeight: '600' }}>
-                                  {namesText || '배정 인원 없음'}
-                                </Text>
-                              </View>
+                              <Text style={{ fontSize: 14, fontWeight: 'bold', color: isTeam ? '#7C3AED' : '#1A73E8' }}>
+                                {g.name}
+                              </Text>
+                              <Text style={{ fontSize: 11, color: '#666', marginTop: 2 }}>
+                                ({g.count}{g.unit})
+                              </Text>
                             </View>
-                          );
-                        })}
+                            <View style={styles.groupTableCellPlayers}>
+                              <Text style={{ fontSize: 13.5, color: '#1E293B', lineHeight: 21, fontWeight: '600' }}>
+                                {g.text || '배정 인원 없음'}
+                              </Text>
+                              {g.hasMatches ? (
+                                <Text style={{ fontSize: 11, color: '#047857', marginTop: 4, fontWeight: '700' }}>
+                                  대진 확정 · 경기 진행: {g.done} / {g.total}경기 완료
+                                  {g.voidCount > 0 ? ` (무효 ${g.voidCount}경기)` : ''}
+                                </Text>
+                              ) : leagueStatus === 'roster_only' ? (
+                                <Text style={{ fontSize: 11, color: '#1D4ED8', marginTop: 4, fontWeight: '600' }}>
+                                  대회보기에서 [대진표 생성 및 경기 시작] 대기 중
+                                </Text>
+                              ) : (
+                                <Text style={{ fontSize: 11, color: '#B45309', marginTop: 4, fontWeight: '600' }}>
+                                  구조화·매칭 초안 — 대회보기에서 확정 시 자동 갱신
+                                </Text>
+                              )}
+                            </View>
+                          </View>
+                        ))}
                       </View>
-                    )}
-                  </View>
-                );
-              })
+                    </>
+                  )}
+
+                  {/* 본선 토너먼트 현황 */}
+                  {knockouts.length > 0 ? (
+                    <View style={[styles.groupTableContainer, { marginBottom: 0 }]}>
+                      {knockouts.map((ko, kIdx) => (
+                        <View
+                          key={ko.id || kIdx}
+                          style={[
+                            styles.groupTableRow,
+                            kIdx === knockouts.length - 1 && { borderBottomWidth: 0 }
+                          ]}
+                        >
+                          <View style={[styles.groupTableCellGroup, { backgroundColor: '#ECFDF5' }]}>
+                            <Text style={{ fontSize: 13, fontWeight: '800', color: '#047857', textAlign: 'center' }}>
+                              {ko.name}
+                            </Text>
+                            <Text style={{ fontSize: 11, color: '#059669', marginTop: 2, fontWeight: '700' }}>
+                              {ko.size}강
+                            </Text>
+                          </View>
+                          <View style={styles.groupTableCellPlayers}>
+                            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 4 }}>
+                              <Text style={{ fontSize: 13, fontWeight: '800', color: '#047857' }}>
+                                🏆 {ko.size}강 본선 대진 확정 (참가 {ko.count}{ko.unit})
+                              </Text>
+                              {ko.winner && (
+                                <View style={{ backgroundColor: '#FEF3C7', paddingVertical: 2, paddingHorizontal: 8, borderRadius: 999 }}>
+                                  <Text style={{ fontSize: 11, fontWeight: '700', color: '#92400E' }}>
+                                    우승: {ko.winner}
+                                  </Text>
+                                </View>
+                              )}
+                            </View>
+                            <Text style={{ fontSize: 13, color: '#334155', lineHeight: 20, fontWeight: '600' }}>
+                              {ko.text || '진출자 집계 중'}
+                            </Text>
+                            {ko.total > 0 && (
+                              <Text style={{ fontSize: 11, color: '#1D4ED8', marginTop: 4, fontWeight: '700' }}>
+                                본선 진행: {ko.done} / {ko.total}경기 완료
+                              </Text>
+                            )}
+                          </View>
+                        </View>
+                      ))}
+                    </View>
+                  ) : (
+                    str.stageMode !== 'full_league' &&
+                    leagueGroups.length > 0 && (
+                      <Text style={{ fontSize: 12, color: '#64748B', paddingHorizontal: 2 }}>
+                        ※ 본선 토너먼트: 아직 생성되지 않았습니다. ([대회보기]에서 본선 대진 생성 시 자동 표시)
+                      </Text>
+                    )
+                  )}
+                </View>
+              ))
             )}
           </View>
         )}
 
-        {/* 1. 예선 리그 조별 편성 표 */}
+        {/* 구형 단일대회 하위 호환 */}
         {!isEnhanced && (
         <>
         <Text style={styles.sectionTitle}>{t('bracketOvLeagueTitle')}</Text>
@@ -2250,7 +2804,6 @@ export function TournamentBracketOverviewScreen({
                     idx === leagueSessions.length - 1 && { borderBottomWidth: 0 }
                   ]}
                 >
-                  {/* 왼쪽 조 이름 칸 (1조, 2조...) */}
                   <View style={styles.groupTableCellGroup}>
                     <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#1A73E8' }}>
                       {group.name || t('bracketOvGroupFallback', { num: idx + 1 })}
@@ -2260,7 +2813,6 @@ export function TournamentBracketOverviewScreen({
                     </Text>
                   </View>
 
-                  {/* 오른쪽 선수 명단 칸 (홍길동1, 김철수2...) */}
                   <View style={styles.groupTableCellPlayers}>
                     {pList.length === 0 ? (
                       <Text style={{ fontSize: 13, color: '#999' }}>{t('bracketOvNoPlayers')}</Text>
@@ -2282,7 +2834,6 @@ export function TournamentBracketOverviewScreen({
           </View>
         )}
 
-        {/* 2. 본선 토너먼트 부서별 편성 요약 */}
         <Text style={[styles.sectionTitle, { marginTop: 8 }]}>{t('bracketOvTourneyTitle')}</Text>
         <View style={styles.groupTableContainer}>
           {tourneySessions.map((ts, idx) => {
@@ -2325,7 +2876,6 @@ export function TournamentBracketOverviewScreen({
             );
           })}
         </View>
-
         </>
         )}
 

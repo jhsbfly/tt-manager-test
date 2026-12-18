@@ -1,7 +1,7 @@
 // src/team/AutoTeamBuilderWizardModal.js
 // v11.1: 단체전 전용 3단계 자동 팀편성 마법사
-// - 1단계: 공용 선수 DB에서 클럽별/부수별/성별/전체선택으로 참가 선수 선택 (기배정 선수 중복 차단)
-// - 2단계: 팀당 인원(3인/4인) 또는 팀 개수, 나머지 처리, 스네이크+2-opt 부수 합산 균등화, 클럽·여성 분산, 팀명 형식
+// - 1단계: 공용 선수 DB에서 동호회별/부수별/성별/전체선택으로 참가 선수 선택 (기배정 선수 중복 차단)
+// - 2단계: 팀당 인원(3인/4인) 또는 팀 개수, 나머지 처리, 스네이크+2-opt 부수 합산 균등화, 동호회·여성 분산, 팀명 형식
 // - 3단계: 팀별 합산 부수·평균 실력 미리보기, 다시 추첨, 원터치 멤버 맞교환, writeBatch 일괄 팀 생성
 
 import React, { useState, useMemo, useEffect } from 'react';
@@ -163,7 +163,7 @@ const runAutoTeamBuilder = ({
   const enriched = players.map((p) => ({
     ...p,
     _skill: getEffectiveSkillRating(p, useDetailRating),
-    _club: p.club && p.club !== DEFAULT_CLUB_KEY ? p.club : '',
+    _club: p.club && p.club !== DEFAULT_CLUB_KEY && p.club !== '기본클럽' && p.club !== '기본동호회' ? p.club : '',
     _female: p.resolvedGender === 'female',
   }));
 
@@ -185,7 +185,7 @@ const runAutoTeamBuilder = ({
 
   let ordered;
   if (groupStrategy === 'sameClub') {
-    // 같은 클럽끼리 먼저 묶고 각 클럽 내부에서 실력순 정렬
+    // 같은 동호회끼리 먼저 묶고 각 동호회 내부에서 실력순 정렬
     const byClub = {};
     enriched.forEach((p) => {
       const ck = p._club || '__NONE__';
@@ -209,7 +209,7 @@ const runAutoTeamBuilder = ({
   const teams = Array.from({ length: k }, () => []);
 
   if (groupStrategy === 'sameClub') {
-    // 클럽 우선 묶기: 순차 채우기
+    // 동호회 우선 묶기: 순차 채우기
     let cursor = 0;
     for (let t = 0; t < k; t += 1) {
       while (teams[t].length < sizes[t] && cursor < pickedPool.length) {
@@ -335,6 +335,7 @@ export default function AutoTeamBuilderWizardModal({
   const [search, setSearch] = useState('');
   const [filterStrict, setFilterStrict] = useState(true);
   const [clubFilter, setClubFilter] = useState('ALL');
+  const [clubFilterExpanded, setClubFilterExpanded] = useState(false); // 동호회별 필터 감추기/펼치기
   const [gradeFilters, setGradeFilters] = useState([]);
   const [genderFilter, setGenderFilter] = useState('ALL');
   const [hideAssigned, setHideAssigned] = useState(true);
@@ -399,7 +400,7 @@ export default function AutoTeamBuilderWizardModal({
 
   const getClubLabel = (p) => {
     const c = String(p.club || '').trim();
-    return !c || c === DEFAULT_CLUB_KEY ? '기본클럽' : c;
+    return !c || c === DEFAULT_CLUB_KEY || c === '기본클럽' || c === '기본동호회' ? '기본동호회' : c;
   };
 
   useEffect(() => {
@@ -408,6 +409,21 @@ export default function AutoTeamBuilderWizardModal({
     setSearch('');
     setFilterStrict(true);
     setClubFilter('ALL');
+    const initialClubCount = new Set(
+      (playerDB || [])
+        .map(normalizePlayerRecord)
+        .filter((p) => {
+          if (!p.name || !structure) return false;
+          const parsed = splitPlayerNameAndGrade(p.name || p.realName, p.grade);
+          const g = p.grade !== null && p.grade !== undefined ? Number(p.grade) : parsed.grade ?? 6;
+          const gen = p.gender === 'female' ? 'female' : 'male';
+          const gOk = structure.gender === 'mixed' || gen === structure.gender;
+          const rOk = isGradeInRange(g, structure.minGrade, structure.maxGrade);
+          return gOk && rOk;
+        })
+        .map((p) => getClubLabel(p))
+    ).size;
+    setClubFilterExpanded(initialClubCount <= 6);
     setGradeFilters([]);
     setGenderFilter('ALL');
     setHideAssigned(true);
@@ -439,8 +455,8 @@ export default function AutoTeamBuilderWizardModal({
       if (pickedNames.includes(p.name)) map[label].selected += 1;
     });
     return Object.values(map).sort((a, b) => {
-      if (a.label === '기본클럽') return -1;
-      if (b.label === '기본클럽') return 1;
+      if (a.label === '기본동호회') return -1;
+      if (b.label === '기본동호회') return 1;
       return a.label.localeCompare(b.label, 'ko');
     });
   }, [baseCandidates, pickedNames]);
@@ -609,7 +625,7 @@ export default function AutoTeamBuilderWizardModal({
           grade: m.resolvedGrade,
           gradePlus: Boolean(m.gradePlus),
           plusMinus: m.gradePlus ? '+' : '',
-          club: m.club && m.club !== DEFAULT_CLUB_KEY ? m.club : '',
+          club: m.club && m.club !== DEFAULT_CLUB_KEY && m.club !== '기본클럽' && m.club !== '기본동호회' ? m.club : '',
           pin: m.pin || m.scorerPin || '',
         }));
 
@@ -710,7 +726,7 @@ export default function AutoTeamBuilderWizardModal({
               <View style={{ flexDirection: 'row', gap: 6, marginBottom: 8 }}>
                 <TextInput
                   style={[styles.input, { flex: 1, marginBottom: 0 }]}
-                  placeholder="선수 이름·부수·클럽 검색..."
+                  placeholder="선수 이름·부수·동호회 검색..."
                   value={search}
                   onChangeText={setSearch}
                 />
@@ -730,31 +746,62 @@ export default function AutoTeamBuilderWizardModal({
 
               {availableClubs.length > 0 && (
                 <View style={styles.filterBox}>
-                  <Text style={styles.filterLabel}>🏢 클럽별 필터</Text>
-                  <View style={styles.chipWrap}>
+                  <View style={styles.filterHeaderRow}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, flex: 1 }}>
+                      <Text style={[styles.filterLabel, { marginBottom: 0 }]}>
+                        🏢 동호회별 필터 ({availableClubs.length}개)
+                      </Text>
+                      {!clubFilterExpanded && clubFilter !== 'ALL' && (
+                        <TouchableOpacity
+                          style={styles.activeFilterBadge}
+                          onPress={() => setClubFilter('ALL')}
+                        >
+                          <Text style={styles.activeFilterBadgeTxt}>{clubFilter} ✕</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
                     <TouchableOpacity
-                      style={[styles.miniChip, clubFilter === 'ALL' && styles.miniChipBlue]}
-                      onPress={() => setClubFilter('ALL')}
+                      style={styles.filterToggleMiniBtn}
+                      onPress={() => setClubFilterExpanded((v) => !v)}
                     >
-                      <Text style={[styles.miniTxt, clubFilter === 'ALL' && styles.miniTxtOn]}>
-                        전체 ({baseCandidates.length})
+                      <Text style={styles.filterToggleMiniTxt}>
+                        {clubFilterExpanded ? '감추기 ▲' : '펼치기 ▼'}
                       </Text>
                     </TouchableOpacity>
-                    {availableClubs.map((c) => {
-                      const on = clubFilter === c.label;
-                      return (
+                  </View>
+
+                  {clubFilterExpanded && (
+                    <ScrollView
+                      style={{ maxHeight: 150, marginTop: 6 }}
+                      nestedScrollEnabled
+                      showsVerticalScrollIndicator
+                    >
+                      <View style={styles.chipWrap}>
                         <TouchableOpacity
-                          key={c.label}
-                          style={[styles.miniChip, on && styles.miniChipBlue]}
-                          onPress={() => setClubFilter(on ? 'ALL' : c.label)}
+                          style={[styles.miniChip, clubFilter === 'ALL' && styles.miniChipBlue]}
+                          onPress={() => setClubFilter('ALL')}
                         >
-                          <Text style={[styles.miniTxt, on && styles.miniTxtOn]}>
-                            {c.label} ({c.selected > 0 ? `${c.selected}/${c.total}` : c.total})
+                          <Text style={[styles.miniTxt, clubFilter === 'ALL' && styles.miniTxtOn]}>
+                            전체 동호회 ({baseCandidates.length})
                           </Text>
                         </TouchableOpacity>
-                      );
-                    })}
-                  </View>
+                        {availableClubs.map((c) => {
+                          const on = clubFilter === c.label;
+                          return (
+                            <TouchableOpacity
+                              key={c.label}
+                              style={[styles.miniChip, on && styles.miniChipBlue]}
+                              onPress={() => setClubFilter(on ? 'ALL' : c.label)}
+                            >
+                              <Text style={[styles.miniTxt, on && styles.miniTxtOn]}>
+                                {c.label} ({c.selected > 0 ? `${c.selected}/${c.total}` : c.total})
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                    </ScrollView>
+                  )}
                 </View>
               )}
 
@@ -847,7 +894,7 @@ export default function AutoTeamBuilderWizardModal({
                 </Text>
               </View>
 
-              <ScrollView style={{ maxHeight: 240 }}>
+              <ScrollView style={{ maxHeight: clubFilterExpanded ? 190 : 360, flexShrink: 1, minHeight: 130 }}>
                 {visibleCandidates.length === 0 ? (
                   <Text style={styles.emptyTxt}>
                     선택 가능한 선수가 없습니다. 필터를 조정하거나 [DB 전체]를 눌러 확인해 주세요.
@@ -1052,11 +1099,11 @@ export default function AutoTeamBuilderWizardModal({
                 </TouchableOpacity>
               )}
 
-              <Text style={styles.label}>3. 클럽 · 성별 조합 방식</Text>
+              <Text style={styles.label}>3. 동호회 · 성별 조합 방식</Text>
               <View style={styles.segRow}>
                 {[
                   { id: 'mixed', l: '실력 균등 혼합' },
-                  { id: 'sameClub', l: '같은 클럽 묶기' },
+                  { id: 'sameClub', l: '같은 동호회 묶기' },
                   { id: 'balanceFemale', l: '여성 균등 분산' },
                 ].map((opt) => (
                   <TouchableOpacity
@@ -1276,4 +1323,9 @@ const styles = StyleSheet.create({
   cancelTxt: { fontSize: 14, fontWeight: '700', color: '#334155' },
   primaryBtn: { flex: 2, backgroundColor: '#0D9488', paddingVertical: 12, borderRadius: 10, alignItems: 'center' },
   primaryTxt: { fontSize: 14, fontWeight: '700', color: '#FFF' },
+  filterHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
+  filterToggleMiniBtn: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#93C5FD' },
+  filterToggleMiniTxt: { fontSize: 11, fontWeight: '700', color: '#1D4ED8' },
+  activeFilterBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: '#2563EB' },
+  activeFilterBadgeTxt: { fontSize: 11, fontWeight: '700', color: '#FFFFFF' },
 });

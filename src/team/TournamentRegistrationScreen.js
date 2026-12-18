@@ -174,7 +174,7 @@ export default function TournamentRegistrationScreen({
         : 6;
     const isPlus = Boolean(dbPlayer.gradePlus || dbPlayer.plusMinus === '+' || parsed.plusMinus === '+');
     setRealName(dbPlayer.realName || parsed.realName || dbPlayer.name);
-    setClubName(dbPlayer.club && dbPlayer.club !== DEFAULT_CLUB_KEY ? dbPlayer.club : '');
+    setClubName(dbPlayer.club && dbPlayer.club !== DEFAULT_CLUB_KEY && dbPlayer.club !== '기본클럽' && dbPlayer.club !== '기본동호회' ? dbPlayer.club : '');
     setGender(dbPlayer.gender === 'female' ? 'female' : 'male');
     setGrade(resolvedGrade);
     setGradePlus(isPlus);
@@ -210,7 +210,7 @@ export default function TournamentRegistrationScreen({
       gender: dbPlayer.gender === 'female' ? 'female' : 'male',
       grade: resolvedGrade,
       gradeText: resolvedGrade === 0 ? '선수부' : String(resolvedGrade),
-      club: dbPlayer.club && dbPlayer.club !== DEFAULT_CLUB_KEY ? dbPlayer.club : '',
+      club: dbPlayer.club && dbPlayer.club !== DEFAULT_CLUB_KEY && dbPlayer.club !== '기본클럽' && dbPlayer.club !== '기본동호회' ? dbPlayer.club : '',
       pin: dbPlayer.pin || dbPlayer.scorerPin || '',
     });
     setActiveMemberSuggestIdx(null);
@@ -662,7 +662,7 @@ export default function TournamentRegistrationScreen({
                     >
                       <Text style={styles.suggestName}>{formatPlayerDbLabel(p)}</Text>
                       <Text style={styles.suggestMeta}>
-                        {p.club && p.club !== DEFAULT_CLUB_KEY ? p.club : '기본클럽'} ·{' '}
+                        {p.club && p.club !== DEFAULT_CLUB_KEY && p.club !== '기본클럽' && p.club !== '기본동호회' ? p.club : '기본동호회'} ·{' '}
                         {p.gender === 'female' ? '여' : '남'}
                       </Text>
                     </TouchableOpacity>
@@ -670,10 +670,10 @@ export default function TournamentRegistrationScreen({
                 </View>
               )}
 
-              <Text style={styles.smallLabel}>소속 클럽명</Text>
+              <Text style={styles.smallLabel}>소속 동호회명</Text>
               <TextInput
                 style={styles.input}
-                placeholder="소속 클럽명 (미입력 시 기본클럽)"
+                placeholder="소속 동호회명 (미입력 시 기본동호회)"
                 value={clubName}
                 onChangeText={setClubName}
               />
@@ -874,7 +874,7 @@ export default function TournamentRegistrationScreen({
                             >
                               <Text style={styles.suggestName}>{formatPlayerDbLabel(p)}</Text>
                               <Text style={styles.suggestMeta}>
-                                {p.club && p.club !== DEFAULT_CLUB_KEY ? p.club : '기본클럽'}
+                                {p.club && p.club !== DEFAULT_CLUB_KEY && p.club !== '기본클럽' && p.club !== '기본동호회' ? p.club : '기본동호회'}
                               </Text>
                             </TouchableOpacity>
                           ))}
@@ -985,7 +985,7 @@ export default function TournamentRegistrationScreen({
                       <Text style={styles.divTitle}>
                         [개인] {formatShortPlayerName(e.realName || e.name, e.grade)} · {e.divisionName}
                       </Text>
-                      <Text style={styles.divMeta}>{e.clubName || '기본클럽'}</Text>
+                      <Text style={styles.divMeta}>{e.clubName && e.clubName !== '기본클럽' && e.clubName !== '기본동호회' ? e.clubName : '기본동호회'}</Text>
                     </View>
                     {renderStatusPill(e.status)}
                     {!isClosed && (canApprove || e.status === 'pending') && (
@@ -1088,7 +1088,7 @@ export default function TournamentRegistrationScreen({
                           [개인] {formatShortPlayerName(item.realName || item.name, item.grade)}
                         </Text>
                         <Text style={styles.divMeta}>
-                          {item.divisionName} · {item.clubName || '기본클럽'}
+                          {item.divisionName} · {item.clubName && item.clubName !== '기본클럽' && item.clubName !== '기본동호회' ? item.clubName : '기본동호회'}
                         </Text>
                       </View>
                       <View style={styles.row}>

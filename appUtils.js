@@ -386,7 +386,9 @@ export const secondaryAuth = getAuth(secondaryApp);
 export const DEFAULT_CLUB_KEY = '__DEFAULT_CLUB__';
 
 export function getDisplayClubName(clubKey, t) {
-  if (!clubKey || clubKey === DEFAULT_CLUB_KEY) return t('defaultClub');
+  if (!clubKey || clubKey === DEFAULT_CLUB_KEY || clubKey === '기본클럽' || clubKey === '기본동호회') {
+    return t('defaultClub');
+  }
   return clubKey;
 }
 
@@ -688,7 +690,7 @@ export function sortPlayers(list) {
 }
 
 // ==========================================
-// 자동 조 편성 마법사 알고리즘 (부수 균등 · 클럽 분산 · 동급 랜덤)
+// 자동 조 편성 마법사 알고리즘 (부수 균등 · 동호회 분산 · 동급 랜덤)
 // ==========================================
 
 // 선수의 유효 실력 점수 산정 (숫자가 낮을수록 상위 실력)
@@ -818,7 +820,7 @@ export function calculateGroupSplitPlan(totalPlayers, splitMode, inputValue, rem
   };
 }
 
-// 단일 조의 평균 부수 및 클럽 중복 현황 계산 (미리보기 및 수동 맞교환 시 실시간 재계산용)
+// 단일 조의 평균 부수 및 동호회 중복 현황 계산 (미리보기 및 수동 맞교환 시 실시간 재계산용)
 export function computeGroupPreviewStats(playerNames, playerLookupMap, useDetailRating = true) {
   const names = Array.isArray(playerNames) ? playerNames : [];
   let sum = 0;
@@ -833,7 +835,7 @@ export function computeGroupPreviewStats(playerNames, playerLookupMap, useDetail
       ratedCount += 1;
     }
     const club = (rec.club || '').trim() || DEFAULT_CLUB_KEY;
-    if (club !== DEFAULT_CLUB_KEY) {
+    if (club !== DEFAULT_CLUB_KEY && club !== '기본클럽' && club !== '기본동호회') {
       clubCounts[club] = (clubCounts[club] || 0) + 1;
     }
   });
@@ -853,7 +855,7 @@ export function computeGroupPreviewStats(playerNames, playerLookupMap, useDetail
   };
 }
 
-// 클럽 분산 + 부수 균등 스네이크 + 동급 랜덤 자동 조 편성 실행
+// 동호회 분산 + 부수 균등 스네이크 + 동급 랜덤 자동 조 편성 실행
 export function autoGenerateLeagueGroups(selectedPlayerRecords, options = {}) {
   const {
     groupCount = 1,
@@ -923,12 +925,12 @@ export function autoGenerateLeagueGroups(selectedPlayerRecords, options = {}) {
     pot++;
   }
 
-  // 같은 클럽 분산 최적화 (기본클럽 제외, 실력 균형을 해치지 않는 범위에서 최적 맞교환)
+  // 같은 동호회 분산 최적화 (기본동호회 제외, 실력 균형을 해치지 않는 범위에서 최적 맞교환)
   const calcGroupConflict = (arr) => {
     const counts = {};
     for (let i = 0; i < arr.length; i++) {
       const c = arr[i].club || DEFAULT_CLUB_KEY;
-      if (c === DEFAULT_CLUB_KEY) continue;
+      if (c === DEFAULT_CLUB_KEY || c === '기본클럽' || c === '기본동호회') continue;
       counts[c] = (counts[c] || 0) + 1;
     }
     let pairs = 0;
@@ -1476,23 +1478,23 @@ export const translations = {
     backToTournaments: '◀ 대회 목록',
     manualTitle: '앱 사용 설명서',
     playerManagerTitle: '선수 관리 DB (전체 공용)',
-    addClubBtn: '+ 클럽',
+    addClubBtn: '+ 동호회',
     newPlayerModalBtn: '+ 새 선수 등록',
     export: '내보내기',
     all: '전체',
-    defaultClub: '기본클럽',
-    addingToClubHint: '현재 [{club}] 탭 기준입니다. (새 선수 등록 창에서 클럽·팀명·세부부수 입력 가능)',
+    defaultClub: '기본동호회',
+    addingToClubHint: '현재 [{club}] 탭 기준입니다. (새 선수 등록 창에서 동호회·팀명·세부부수 입력 가능)',
     add: '추가',
     edit: '수정',
     import: '일괄 추가',
-    searchPlayerPlaceholder: '이름, 부수, 클럽, 팀명, 비고 검색...',
+    searchPlayerPlaceholder: '이름, 부수, 동호회, 팀명, 비고 검색...',
     clearSearch: '지우기',
     noSearchResults: "'{query}'에 대한 검색 결과가 없습니다.",
     previewDisplayName: '미리보기: [{club}] {name}',
     playerNameLabel: '이름과 부수 (예: 홍길동6 또는 1홍길동)',
     playerNamePlaceholder: '예: 홍길동6',
-    playerClubLabel: '소속 클럽',
-    playerClubPlaceholder: '미입력 시 기본클럽으로 저장',
+    playerClubLabel: '소속 동호회',
+    playerClubPlaceholder: '미입력 시 기본동호회로 저장',
     playerTeamLabel: '팀명 (단체전 구분)',
     playerTeamPlaceholder: '예: 부여 (개인전 전용이면 비워둠)',
     playerDetailRatingLabel: '세부 부수 조정 (부수.0 ~ 부수.9 · 운영자 전용 열람)',
@@ -1504,12 +1506,12 @@ export const translations = {
     saveChanges: '수정 완료',
     exportSelectTitle: '내보낼 대상 선택',
     exportAllPlayers: '전체 선수 명단',
-    newClubTitle: '새 클럽 추가',
-    clubNamePlaceholder: '클럽 이름 입력 (예: 굿뜨래)',
+    newClubTitle: '새 동호회 추가',
+    clubNamePlaceholder: '동호회 이름 입력 (예: 굿뜨래)',
     notice: '알림',
     enterName: '이름을 입력해주세요.',
     alreadyRegistered: '이미 등록된 선수입니다.',
-    clubCreateHint: '새 클럽 탭이 선택되었습니다. 선수를 추가하면 클럽이 생성됩니다.',
+    clubCreateHint: '새 동호회 탭이 선택되었습니다. 선수를 추가하면 동호회가 생성됩니다.',
     noPlayerImport: '가져올 선수 명단이 없습니다.',
     importConfirmTitle: '선수 명단 일괄 추가',
     importConfirmMsg: '총 {count}명의 선수를 [{club}] 탭에 추가하시겠습니까? (중복 선수 자동 제외)',
@@ -1522,9 +1524,9 @@ export const translations = {
     pasteModalDesc: '카톡이나 메모장에서 복사한 선수 명단을 아래에 붙여넣으세요.\n(쉼표, 띄어쓰기, 줄바꿈으로 자동 구분되며 기존 선수와 중복된 이름은 제외됩니다.)',
     pastePlaceholder: '예시: 홍길동6, 2이순신 3강감찬...',
     registeredCount: '등록된 선수: {count}명',
-    deleteClubBtn: '클럽 삭제',
-    delClubTitle: '클럽 삭제',
-    delClubMsg: '[{club}] 클럽과 소속된 선수 {count}명을 모두 삭제하시겠습니까?',
+    deleteClubBtn: '동호회 삭제',
+    delClubTitle: '동호회 삭제',
+    delClubMsg: '[{club}] 동호회와 소속된 선수 {count}명을 모두 삭제하시겠습니까?',
     delete: '삭제',
     noPlayersInClub: '등록된 선수가 없습니다.',
     minPlayersReq: '최소 3명 이상 선택해주세요.',
@@ -1656,7 +1658,7 @@ export const translations = {
     bracketLockedAlertDesc: '이미 대진표가 생성되어 명단이나 설정을 임의로 변경할 수 없습니다.\n이름·부수 오타는 [선수 관리 DB]에서 수정하면 자동 반영되며, 대진표를 새로 짜려면 먼저 [초기화]를 눌러주세요.',
     manualSec1Title: '👥 1. 공용 선수 관리 DB',
     manualS1B1Title: '전체 대회 공용 DB:',
-    manualS1B1Desc: '한 번 등록한 클럽과 선수 명단은 개설되는 모든 대회에서 공통으로 불러와 사용할 수 있습니다.',
+    manualS1B1Desc: '한 번 등록한 동호회와 선수 명단은 개설되는 모든 대회에서 공통으로 불러와 사용할 수 있습니다.',
     manualS1B2Title: '이름 앞 숫자(부수) 자동 정렬:',
     manualS1B2Desc: "이름과 부수를 적으면(예: '홍길동6', '1홍길동') 부수순 및 가나다순으로 자동 정렬됩니다.",
     manualS1B3Title: '오타 수정 일괄 반영:',
@@ -1760,7 +1762,7 @@ export const translations = {
     staffApplyPasswordConfirmPlaceholder: '비밀번호 한 번 더 입력',
     staffApplyRoleLabel: '희망 권한 등급 *',
     staffApplyNoteLabel: '소속 / 신청 메모 (선택)',
-    staffApplyNotePlaceholder: '예: 부여군탁구협회 경기이사, 클럽 총무 등',
+    staffApplyNotePlaceholder: '예: 부여군탁구협회 경기이사, 동호회 총무 등',
     staffApplySubmitBtn: '운영자·스태프 권한 신청하기',
     staffApplyingBtn: '신청 처리 중...',
     staffApplySwitchHint: '아직 운영자·스태프 계정이 없으신가요? ',
@@ -1894,7 +1896,7 @@ export const translations = {
     regFormDesc: '참가 신청 후 운영자가 승인하면 공용 선수 DB에 자동 등록되며 대진표 편성 대상에 포함됩니다.',
     regNameFieldLabel: '이름과 부수 * (예: 홍길동6 또는 1홍길동)',
     regNamePlaceholder: '예: 홍길동6',
-    regClubFieldLabel: '소속 클럽 (미입력 시 기본클럽)',
+    regClubFieldLabel: '소속 동호회 (미입력 시 기본동호회)',
     regClubPlaceholder: '예: 굿뜨래',
     regTeamFieldLabel: '팀명 (단체전 출전 시 입력)',
     regTeamPlaceholder: '예: 부여',
@@ -2025,11 +2027,11 @@ export const translations = {
     wizErrMaxPerGroup: '리그전은 한 조당 최대 20명까지 권장합니다. (최소 {minGroups}개 조 필요)',
     wizPlanBreakdownItem: '{size}명 × {count}조',
     wizPlanSummary: '총 {count}개 조 생성 ({breakdown})',
-    wizBannerTitle: '🪄 자동 조 편성 마법사 (클럽 분산 · 부수 균등)',
+    wizBannerTitle: '🪄 자동 조 편성 마법사 (동호회 분산 · 부수 균등)',
     wizBannerDesc: '참가자 일괄 선택 후 조 개수/인원에 맞춰 세부 부수 기준 자동 랜덤 편성',
     wizOpenBtn: '열기 →',
     wizTitle: '🪄 자동 조 편성 마법사',
-    wizSubtitle: '세부 부수 우선 반영 · 스네이크 균등 배정 · 같은 클럽 분산',
+    wizSubtitle: '세부 부수 우선 반영 · 스네이크 균등 배정 · 같은 동호회 분산',
     wizStep1: '1. 선수 선택 ({count}명)',
     wizStep2: '2. 조 분할 · 옵션',
     wizStep3: '3. 미리보기 · 확정',
@@ -2037,7 +2039,7 @@ export const translations = {
     wizUnassignedBtn: '📋 미배정 전체 ({count}명)',
     wizAllDbBtn: '👥 DB 전체 ({count}명)',
     wizClearAllBtn: '✕ 전체 해제',
-    wizSearchPlaceholder: '이름, 부수, 클럽 검색...',
+    wizSearchPlaceholder: '이름, 부수, 동호회 검색...',
     wizToggleViewBtn: '현재 목록 토글',
     wizLockedHint: '🔒 이미 경기가 시작(잠금)된 조의 선수 {count}명은 중복 방지를 위해 선택에서 제외됩니다.',
     wizNoCandidates: '표시할 선수가 없습니다.',
@@ -2055,13 +2057,13 @@ export const translations = {
     wizRemainderNewGroup: '조 추가형 (조 1개 늘림)',
     wizGroupCountInputLabel: '생성할 조 개수 (최대 {max}개)',
     wizGroupCountPreset: '{count}개 조',
-    wizOptionsSecTitle: '2. 실력 균등 · 클럽 분산 옵션',
+    wizOptionsSecTitle: '2. 실력 균등 · 동호회 분산 옵션',
     wizBalanceTitle: '⚖️ 부수 균등 배정 (스네이크 + 동급 랜덤)',
     wizBalanceDesc: '켜면 부수별 스네이크로 실력을 균등 배분, 끄면 완전 랜덤 배정',
     wizDetailTitle: '🔒 세부 부수 우선 반영 (낮을수록 상위 실력)',
     wizDetailDesc: '세부 부수(예: 7.2 > 7.7) 우선, 미입력 시 부수(\'+\'는 .0 최상위 / 일반 .5) 적용',
-    wizClubTitle: '🏢 같은 클럽 분산 배치 (기본클럽 제외)',
-    wizClubDesc: '같은 소속 클럽 선수가 가급적 서로 다른 조에 배치되도록 자동 조정',
+    wizClubTitle: '🏢 같은 동호회 분산 배치 (기본동호회 제외)',
+    wizClubDesc: '같은 소속 동호회 선수가 가급적 서로 다른 조에 배치되도록 자동 조정',
     wizNamingSecTitle: '3. 조 이름 형식 및 반영 방식',
     wizNamingNum: '숫자형 (1조, 2조...)',
     wizNamingAlpha: '알파벳형 (A조, B조...)',
@@ -2071,14 +2073,14 @@ export const translations = {
     wizPreviewBtn: '🎲 자동 편성 미리보기 →',
     wizConfigCheckTitle: '편성 설정 확인',
     wizPreviewSummary: '총 {groups}개 조 · {players}명 편성됨',
-    wizNoConflicts: '✓ 모든 조 클럽 중복 없음 (분산 완료)',
-    wizHasConflicts: '⚠️ 불가피한 동클럽 중복 {count}쌍 (터치로 맞교환 가능)',
+    wizNoConflicts: '✓ 모든 조 동호회 중복 없음 (분산 완료)',
+    wizHasConflicts: '⚠️ 불가피한 같은 동호회 중복 {count}쌍 (터치로 맞교환 가능)',
     wizRedrawBtn: '🎲 다시 추첨',
     wizSwapSelectedHint: '🔄 [{group}] {player} 선택됨 — 맞바꿀 다른 조 선수를 터치하세요. (다시 터치 시 취소)',
     wizSwapDefaultHint: '※ 선수를 터치한 뒤 다른 조의 선수를 터치하면 자리를 즉시 맞교환할 수 있습니다.',
     wizAvgRating: '평균 {avg}',
-    wizConflictBadge: '⚠️ 동클럽: {list}',
-    wizClubOkBadge: '✓ 클럽 분산',
+    wizConflictBadge: '⚠️ 같은 동호회: {list}',
+    wizClubOkBadge: '✓ 동호회 분산',
     wizBackToConfigBtn: '← 설정 수정',
     wizConfirmApplyBtn: '✅ 이대로 조 편성 확정',
     wizDoneTitle: '자동 조 편성 완료',
@@ -3669,7 +3671,7 @@ export const styles = StyleSheet.create({
   },
   actionBtn: { justifyContent: 'center', alignItems: 'center' },
 
-  // --- 클럽 탭 & 선수 DB 카드 ---
+  // --- 동호회 탭 & 선수 DB 카드 ---
   clubTabChip: {
     paddingHorizontal: 13,
     paddingVertical: 6,

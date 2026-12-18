@@ -271,11 +271,15 @@ export default function TeamMatchModal({
           <View style={styles.banner}>
             <Text style={styles.formatLabel}>{formatMeta.label}</Text>
             <View style={styles.scoreHeader}>
-              <Text style={styles.teamName} numberOfLines={1}>{draft.teamAName}</Text>
+              <Text style={[styles.teamName, styles.teamNameLeft]} numberOfLines={1}>
+                {draft.teamAName}
+              </Text>
               <Text style={styles.bigScore}>
                 {draft.teamScoreA} : {draft.teamScoreB}
               </Text>
-              <Text style={styles.teamName} numberOfLines={1}>{draft.teamBName}</Text>
+              <Text style={[styles.teamName, styles.teamNameRight]} numberOfLines={1}>
+                {draft.teamBName}
+              </Text>
             </View>
             {draft.winnerTeamId && (
               <Text style={styles.winnerTag}>
@@ -400,7 +404,7 @@ export default function TeamMatchModal({
                               );
                             })}
                           </View>
-                          <View style={styles.orderCol}>
+                          <View style={[styles.orderCol, styles.orderColRight]}>
                             {teamBMembers.map((m) => {
                               const active = (sub.playersB || []).includes(m.name);
                               return (
@@ -426,7 +430,11 @@ export default function TeamMatchModal({
                         <View style={styles.sideScoreWrap}>
                           <Text
                             numberOfLines={1}
-                            style={[styles.sideTeamLabel, aWon && { color: '#1D4ED8', fontWeight: '800' }]}
+                            style={[
+                              styles.sideTeamLabel,
+                              { textAlign: 'left' },
+                              aWon && { color: '#1D4ED8', fontWeight: '800' },
+                            ]}
                           >
                             {aWon ? '🏆 ' : ''}
                             {(sub.playersA || []).length > 0
@@ -599,6 +607,8 @@ const styles = StyleSheet.create({
   formatLabel: { color: '#BFDBFE', fontSize: 12, fontWeight: '600' },
   scoreHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', width: '100%', marginTop: 6 },
   teamName: { flex: 1, color: '#FFF', fontSize: 15, fontWeight: '700', textAlign: 'center' },
+  teamNameLeft: { textAlign: 'left' },
+  teamNameRight: { textAlign: 'right' },
   bigScore: { color: '#FDE047', fontSize: 24, fontWeight: '800', marginHorizontal: 10 },
   winnerTag: { marginTop: 6, backgroundColor: '#22C55E', color: '#FFF', paddingHorizontal: 10, paddingVertical: 3, borderRadius: 12, fontSize: 12, fontWeight: '700' },
 
@@ -633,6 +643,7 @@ const styles = StyleSheet.create({
   resetSubTxt: { fontSize: 10.5, fontWeight: '700', color: '#64748B' },
   orderRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 8, marginBottom: 10 },
   orderCol: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
+  orderColRight: { justifyContent: 'flex-end' },
   playerChip: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, borderWidth: 1, borderColor: '#CBD5E0', backgroundColor: '#FFF' },
   playerChipActive: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
   playerChipActiveB: { backgroundColor: '#DC2626', borderColor: '#DC2626' },

@@ -125,11 +125,12 @@ export default function MatchAssignmentScreen({
   const [wizardVisible, setWizardVisible] = useState(false);
   const [autoTeamWizardVisible, setAutoTeamWizardVisible] = useState(false);
 
-  // 공용 선수 DB 직접 불러오기 / 단체전 팀 즉석 편성 모달 상태 (v11.0.2: 전체·클럽별·부수별·성별 선택 강화)
+  // 공용 선수 DB 직접 불러오기 / 단체전 팀 즉석 편성 모달 상태 (v11.0.2: 전체·동호회별·부수별·성별 선택 강화)
   const [dbPickerVisible, setDbPickerVisible] = useState(false);
   const [dbSearch, setDbSearch] = useState('');
   const [dbFilterStrict, setDbFilterStrict] = useState(true);
   const [dbClubFilter, setDbClubFilter] = useState('ALL');       // 'ALL' | clubName
+  const [dbClubFilterExpanded, setDbClubFilterExpanded] = useState(false); // 동호회별 필터 감추기/펼치기
   const [dbGradeFilters, setDbGradeFilters] = useState([]);      // [] = 전체 부수, [6, 7] = 다중 부수 필터
   const [dbGenderFilter, setDbGenderFilter] = useState('ALL');   // 'ALL' | 'male' | 'female'
   const [dbHideExisting, setDbHideExisting] = useState(false);   // 이미 대기/조에 등록된 선수 숨김 토글
@@ -274,13 +275,13 @@ export default function MatchAssignmentScreen({
     return `단체${num}팀`;
   };
 
-  // 클럽 키 정규화 (기본클럽 통일)
+  // 동호회 키 정규화 (기본동호회 통일 · 기존 '기본클럽' 하위 호환)
   const getDbClubLabel = (p) => {
     const c = String(p.club || '').trim();
-    return !c || c === DEFAULT_CLUB_KEY ? '기본클럽' : c;
+    return !c || c === DEFAULT_CLUB_KEY || c === '기본클럽' || c === '기본동호회' ? '기본동호회' : c;
   };
 
-  // 1차 필터(부서 조건만 / DB 전체) 적용된 기본 후보군 -> 클럽별/부수별 칩 목록 산출 기준
+  // 1차 필터(부서 조건만 / DB 전체) 적용된 기본 후보군 -> 동호회별/부수별 칩 목록 산출 기준
   const dbBaseCandidates = useMemo(() => {
     if (!currentStructure) return [];
     return normalizedDb.filter((p) => {
@@ -293,7 +294,7 @@ export default function MatchAssignmentScreen({
     });
   }, [normalizedDb, currentStructure, dbFilterStrict]);
 
-  // 사용 가능한 클럽 목록 (인원수 + 선택수 포함)
+  // 사용 가능한 동호회 목록 (인원수 + 선택수 포함)
   const dbAvailableClubs = useMemo(() => {
     const map = {};
     dbBaseCandidates.forEach((p) => {
@@ -303,8 +304,8 @@ export default function MatchAssignmentScreen({
       if (dbPickedNames.includes(p.name)) map[label].selected += 1;
     });
     return Object.values(map).sort((a, b) => {
-      if (a.label === '기본클럽') return -1;
-      if (b.label === '기본클럽') return 1;
+      if (a.label === '기본동호회') return -1;
+      if (b.label === '기본동호회') return 1;
       return a.label.localeCompare(b.label, 'ko');
     });
   }, [dbBaseCandidates, dbPickedNames]);
@@ -322,7 +323,7 @@ export default function MatchAssignmentScreen({
     return Object.values(map).sort((a, b) => a.value - b.value);
   }, [dbBaseCandidates, dbPickedNames]);
 
-  // 최종 화면 표시 후보 목록 (클럽 + 부수 + 성별 + 검색어 + 미등록 필터 적용)
+  // 최종 화면 표시 후보 목록 (동호회 + 부수 + 성별 + 검색어 + 미등록 필터 적용)
   const dbPickerCandidates = useMemo(() => {
     const q = dbSearch.trim().toLowerCase();
     return dbBaseCandidates.filter((p) => {
@@ -373,6 +374,17 @@ export default function MatchAssignmentScreen({
     setQuickTeamName('');
     setDbFilterStrict(true);
     setDbClubFilter('ALL');
+    const initialClubCount = new Set(
+      normalizedDb
+        .filter((p) => {
+          if (!currentStructure) return true;
+          const gOk = currentStructure.gender === 'mixed' || p.resolvedGender === currentStructure.gender;
+          const rOk = isGradeInRange(p.resolvedGrade, currentStructure.minGrade, currentStructure.maxGrade);
+          return gOk && rOk;
+        })
+        .map((p) => getDbClubLabel(p))
+    ).size;
+    setDbClubFilterExpanded(initialClubCount <= 6);
     setDbGradeFilters([]);
     setDbGenderFilter('ALL');
     setDbHideExisting(false);
@@ -398,6 +410,17 @@ export default function MatchAssignmentScreen({
     setDbSearch('');
     setDbFilterStrict(true);
     setDbClubFilter('ALL');
+    const initialClubCount = new Set(
+      normalizedDb
+        .filter((p) => {
+          if (!currentStructure) return true;
+          const gOk = currentStructure.gender === 'mixed' || p.resolvedGender === currentStructure.gender;
+          const rOk = isGradeInRange(p.resolvedGrade, currentStructure.minGrade, currentStructure.maxGrade);
+          return gOk && rOk;
+        })
+        .map((p) => getDbClubLabel(p))
+    ).size;
+    setDbClubFilterExpanded(initialClubCount <= 6);
     setDbGradeFilters([]);
     setDbGenderFilter('ALL');
     setDbHideExisting(false);
@@ -503,7 +526,7 @@ export default function MatchAssignmentScreen({
                 divisionName: currentStructure.name || '',
                 name: formatShortPlayerName(p.realName, p.resolvedGrade, p.gradePlus ? '+' : ''),
                 realName: p.realName || '',
-                clubName: p.club && p.club !== DEFAULT_CLUB_KEY ? p.club : '',
+                clubName: p.club && p.club !== DEFAULT_CLUB_KEY && p.club !== '기본클럽' && p.club !== '기본동호회' ? p.club : '',
                 pin: p.pin || p.scorerPin || '',
                 gender: p.resolvedGender || 'male',
                 grade: p.resolvedGrade,
@@ -541,7 +564,7 @@ export default function MatchAssignmentScreen({
             grade: p.resolvedGrade,
             gradePlus: Boolean(p.gradePlus),
             plusMinus: p.gradePlus ? '+' : '',
-            club: p.club && p.club !== DEFAULT_CLUB_KEY ? p.club : '',
+            club: p.club && p.club !== DEFAULT_CLUB_KEY && p.club !== '기본클럽' && p.club !== '기본동호회' ? p.club : '',
             pin: p.pin || p.scorerPin || '',
           })),
         ];
@@ -1199,7 +1222,7 @@ export default function MatchAssignmentScreen({
             <View style={{ flexDirection: 'row', gap: 6, marginBottom: 8 }}>
               <TextInput
                 style={[styles.modalInput, { flex: 1, marginBottom: 0 }]}
-                placeholder="선수 이름·부수·클럽 검색..."
+                placeholder="선수 이름·부수·동호회 검색..."
                 value={dbSearch}
                 onChangeText={setDbSearch}
               />
@@ -1217,34 +1240,65 @@ export default function MatchAssignmentScreen({
               </TouchableOpacity>
             </View>
 
-            {/* 1) 클럽별 선택 필터 */}
+            {/* 1) 동호회별 선택 필터 (감추기 / 펼치기) */}
             {dbAvailableClubs.length > 0 && (
               <View style={styles.filterSection}>
-                <Text style={styles.filterSectionLabel}>🏢 클럽별 필터</Text>
-                <View style={styles.chipWrap}>
+                <View style={styles.filterHeaderRow}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, flex: 1 }}>
+                    <Text style={[styles.filterSectionLabel, { marginBottom: 0 }]}>
+                      🏢 동호회별 필터 ({dbAvailableClubs.length}개)
+                    </Text>
+                    {!dbClubFilterExpanded && dbClubFilter !== 'ALL' && (
+                      <TouchableOpacity
+                        style={styles.activeFilterBadge}
+                        onPress={() => setDbClubFilter('ALL')}
+                      >
+                        <Text style={styles.activeFilterBadgeTxt}>{dbClubFilter} ✕</Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
                   <TouchableOpacity
-                    style={[styles.miniFilterChip, dbClubFilter === 'ALL' && styles.miniFilterChipOn]}
-                    onPress={() => setDbClubFilter('ALL')}
+                    style={styles.filterToggleMiniBtn}
+                    onPress={() => setDbClubFilterExpanded((v) => !v)}
                   >
-                    <Text style={[styles.miniFilterTxt, dbClubFilter === 'ALL' && styles.miniFilterTxtOn]}>
-                      전체 클럽 ({dbBaseCandidates.length})
+                    <Text style={styles.filterToggleMiniTxt}>
+                      {dbClubFilterExpanded ? '감추기 ▲' : '펼치기 ▼'}
                     </Text>
                   </TouchableOpacity>
-                  {dbAvailableClubs.map((c) => {
-                    const active = dbClubFilter === c.label;
-                    return (
+                </View>
+
+                {dbClubFilterExpanded && (
+                  <ScrollView
+                    style={{ maxHeight: 150, marginTop: 6 }}
+                    nestedScrollEnabled
+                    showsVerticalScrollIndicator
+                  >
+                    <View style={styles.chipWrap}>
                       <TouchableOpacity
-                        key={`club-${c.label}`}
-                        style={[styles.miniFilterChip, active && styles.miniFilterChipOn]}
-                        onPress={() => setDbClubFilter(active ? 'ALL' : c.label)}
+                        style={[styles.miniFilterChip, dbClubFilter === 'ALL' && styles.miniFilterChipOn]}
+                        onPress={() => setDbClubFilter('ALL')}
                       >
-                        <Text style={[styles.miniFilterTxt, active && styles.miniFilterTxtOn]}>
-                          {c.label} ({c.selected > 0 ? `${c.selected}/${c.total}` : c.total})
+                        <Text style={[styles.miniFilterTxt, dbClubFilter === 'ALL' && styles.miniFilterTxtOn]}>
+                          전체 동호회 ({dbBaseCandidates.length})
                         </Text>
                       </TouchableOpacity>
-                    );
-                  })}
-                </View>
+                      {dbAvailableClubs.map((c) => {
+                        const active = dbClubFilter === c.label;
+                        return (
+                          <TouchableOpacity
+                            key={`club-${c.label}`}
+                            style={[styles.miniFilterChip, active && styles.miniFilterChipOn]}
+                            onPress={() => setDbClubFilter(active ? 'ALL' : c.label)}
+                          >
+                            <Text style={[styles.miniFilterTxt, active && styles.miniFilterTxtOn]}>
+                              {c.label} ({c.selected > 0 ? `${c.selected}/${c.total}` : c.total})
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </ScrollView>
+                )}
               </View>
             )}
 
@@ -1353,7 +1407,7 @@ export default function MatchAssignmentScreen({
             </View>
 
             {/* 4) 후보 선수 목록 (단체전: 이름·부수·팀이름 표시 & 타 팀 중복 차단) */}
-            <ScrollView style={{ maxHeight: 260 }}>
+            <ScrollView style={{ maxHeight: dbClubFilterExpanded ? 190 : 360, flexShrink: 1, minHeight: 130 }}>
               {dbPickerCandidates.length === 0 ? (
                 <Text style={{ color: '#94A3B8', textAlign: 'center', paddingVertical: 20 }}>
                   조건에 맞는 선수가 없습니다. 필터를 조정하거나 [DB 전체]를 눌러 확인해 보세요.
@@ -1371,7 +1425,7 @@ export default function MatchAssignmentScreen({
                         : p.teamName
                         ? ` · ${p.teamName}`
                         : ''
-                      : p.club && p.club !== DEFAULT_CLUB_KEY
+                      : p.club && p.club !== DEFAULT_CLUB_KEY && p.club !== '기본클럽' && p.club !== '기본동호회'
                       ? ` · ${p.club}`
                       : '';
                     return (
@@ -1553,4 +1607,9 @@ const styles = StyleSheet.create({
   miniEditTxt: { fontSize: 11, fontWeight: '700', color: '#1D4ED8' },
   miniDelBtn: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5' },
   miniDelTxt: { fontSize: 11, fontWeight: '700', color: '#DC2626' },
+  filterHeaderRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 6 },
+  filterToggleMiniBtn: { paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#93C5FD' },
+  filterToggleMiniTxt: { fontSize: 11, fontWeight: '700', color: '#1D4ED8' },
+  activeFilterBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: '#2563EB' },
+  activeFilterBadgeTxt: { fontSize: 11, fontWeight: '700', color: '#FFFFFF' },
 });

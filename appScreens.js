@@ -194,7 +194,7 @@ export function PlayerManagerScreen(props) {
   const isAdmin = props.isAdmin ?? authCtx.isAdmin ?? (userRole === 'admin' || isSuperAdmin);
   const canManage = isSuperAdmin || isAdmin;
 
-  // 전역 선수 DB 및 클럽 상태 연결 (props 및 Context 양쪽 모두 호환)
+  // 전역 선수 DB 및 동호회 상태 연결 (props 및 Context 양쪽 모두 호환)
   const rawPlayers = props.globalPlayers ?? props.players ?? tourneyCtx.globalPlayers ?? [];
   const setGlobalPlayers = props.setGlobalPlayers ?? props.onUpdatePlayers ?? tourneyCtx.setGlobalPlayers;
   const rawClubs = props.globalClubs ?? props.clubs ?? tourneyCtx.globalClubs ?? [];
@@ -207,7 +207,7 @@ export function PlayerManagerScreen(props) {
     return sortPlayers((rawPlayers || []).map(normalizePlayerRecord).filter((p) => p.name));
   }, [rawPlayers]);
 
-  // 전체 클럽 목록 정리 (기본클럽 항상 맨 앞 배치)
+  // 전체 동호회 목록 정리 (기본동호회 항상 맨 앞 배치)
   const allClubs = useMemo(() => {
     const set = new Set([DEFAULT_CLUB_KEY]);
     (rawClubs || []).forEach((c) => {
@@ -242,7 +242,7 @@ export function PlayerManagerScreen(props) {
   const [inputScorerScope, setInputScorerScope] = useState('own'); // 'own' (기본값) | 'all'
   const [inputScorerPin, setInputScorerPin] = useState('');
 
-  // 클럽 추가 / 일괄 추가(새 선수 등록 연동) / 내보내기 모달 상태
+  // 동호회 추가 / 일괄 추가(새 선수 등록 연동) / 내보내기 모달 상태
   const [clubModalVisible, setClubModalVisible] = useState(false);
   const [newClubName, setNewClubName] = useState('');
   const [pasteModalVisible, setPasteModalVisible] = useState(false);
@@ -328,7 +328,7 @@ export function PlayerManagerScreen(props) {
       const trimmedName = formatPlayerShortName(cleanReal, resolvedGrade, finalPlus ? '+' : '');
       const rawClub = String(club || '').trim();
       const finalClub =
-        !rawClub || rawClub === DEFAULT_CLUB_KEY || rawClub === '기본클럽' || rawClub === t('defaultClub')
+        !rawClub || rawClub === DEFAULT_CLUB_KEY || rawClub === '기본클럽' || rawClub === '기본동호회' || rawClub === t('defaultClub')
           ? DEFAULT_CLUB_KEY
           : rawClub;
       const rawDetailClean = sanitizeDetailRating(detailRating);
@@ -428,7 +428,7 @@ export function PlayerManagerScreen(props) {
     setPlayerModalVisible(true);
   };
 
-  // 일괄 추가 창 열기 (현재 클럽 탭과 연동 초기화)
+  // 일괄 추가 창 열기 (현재 동호회 탭과 연동 초기화)
   const openBulkPasteModal = () => {
     if (!canManage) return;
     setBulkInputMode('auto');
@@ -522,7 +522,7 @@ export function PlayerManagerScreen(props) {
       return;
     }
 
-    // 새 클럽명이 입력된 경우 클럽 목록에도 자동 추가
+    // 새 동호회명이 입력된 경우 동호회 목록에도 자동 추가
     if (updatedRecord.club !== DEFAULT_CLUB_KEY && !allClubs.includes(updatedRecord.club) && setGlobalClubs) {
       await setGlobalClubs([...allClubs.filter((c) => c !== DEFAULT_CLUB_KEY), updatedRecord.club]);
     }
@@ -540,7 +540,7 @@ export function PlayerManagerScreen(props) {
       await setGlobalPlayers(sortPlayers(nextList));
     }
 
-    // 이름(부수)이나 클럽 변경 시 전체 대회 대진표·참가 명단에도 자동 동기화
+    // 이름(부수)이나 동호회 변경 시 전체 대회 대진표·참가 명단에도 자동 동기화
     if (
       editingTarget &&
       onRenameGlobalPlayer &&
@@ -570,7 +570,7 @@ export function PlayerManagerScreen(props) {
     );
   };
 
-  // 새 클럽 추가
+  // 새 동호회 추가
   const handleAddClub = () => {
     const trimmed = newClubName.trim();
     if (!trimmed) return;
@@ -583,7 +583,7 @@ export function PlayerManagerScreen(props) {
     showNotice(t('notice'), t('clubCreateHint'));
   };
 
-  // 선택된 클럽 삭제
+  // 선택된 동호회 삭제
   const handleDeleteCurrentClub = () => {
     if (!canManage || selectedClub === 'ALL' || selectedClub === DEFAULT_CLUB_KEY) return;
     const clubPlayers = normalizedPlayers.filter((p) => p.club === selectedClub);
@@ -669,7 +669,7 @@ export function PlayerManagerScreen(props) {
         } else if (/^(부수|등급|급수|부|grade|division|class)$/.test(k)) {
           map.division = idx;
           hits += 1;
-        } else if (/^(클럽|소속|소속클럽|동호회|club)$/.test(k)) {
+        } else if (/^(클럽|소속|소속클럽|소속동호회|동호회|club)$/.test(k)) {
           map.club = idx;
           hits += 1;
         } else if (/^(팀|팀명|단체팀|team|teamname)$/.test(k)) {
@@ -725,6 +725,7 @@ export function PlayerManagerScreen(props) {
       bulkDefaultClub.trim() &&
       bulkDefaultClub.trim() !== DEFAULT_CLUB_KEY &&
       bulkDefaultClub.trim() !== '기본클럽' &&
+      bulkDefaultClub.trim() !== '기본동호회' &&
       bulkDefaultClub.trim() !== t('defaultClub')
         ? bulkDefaultClub.trim()
         : DEFAULT_CLUB_KEY;
@@ -879,7 +880,7 @@ export function PlayerManagerScreen(props) {
     t
   ]);
 
-  // 일괄 추가 실행 (신규 클럽 자동 생성 + 트랜잭션 기반 선수 일괄 저장)
+  // 일괄 추가 실행 (신규 동호회 자동 생성 + 트랜잭션 기반 선수 일괄 저장)
   const handleBulkPaste = () => {
     const { parsedTotal, newRecords, updateRecords, newClubs } = bulkParsePreview;
     if (parsedTotal === 0) {
@@ -904,7 +905,7 @@ export function PlayerManagerScreen(props) {
     }
     if (clubsToCreate.length > 0) {
       summaryLines.push(
-        `• 신규 클럽 자동 등록: ${clubsToCreate.length}개 (${clubsToCreate.slice(0, 5).join(', ')}${
+        `• 신규 동호회 자동 등록: ${clubsToCreate.length}개 (${clubsToCreate.slice(0, 5).join(', ')}${
           clubsToCreate.length > 5 ? ' 외' : ''
         })`
       );
@@ -963,7 +964,7 @@ export function PlayerManagerScreen(props) {
           t('notice'),
           `일괄 추가 완료 — 신규 ${newRecords.length}명${
             willUpdateCount > 0 ? ` · 업데이트 ${willUpdateCount}명` : ''
-          }${clubsToCreate.length > 0 ? ` · 신규 클럽 ${clubsToCreate.length}개` : ''}`
+          }${clubsToCreate.length > 0 ? ` · 신규 동호회 ${clubsToCreate.length}개` : ''}`
         );
       },
       t('addBtn'),
@@ -1032,7 +1033,7 @@ export function PlayerManagerScreen(props) {
       </View>
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.pageContentWrap}>
-        {/* 클럽 탭 영역 */}
+        {/* 동호회 탭 영역 */}
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -1319,7 +1320,7 @@ export function PlayerManagerScreen(props) {
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
                     <Text style={{ fontSize: 13, color: '#888', width: 26 }}>{idx + 1}.</Text>
 
-                    {/* 소속 클럽 배지 */}
+                    {/* 소속 동호회 배지 */}
                     <View
                       style={{
                         backgroundColor: '#f1f3f4',
@@ -1665,7 +1666,7 @@ export function PlayerManagerScreen(props) {
                 </TouchableOpacity>
               </View>
 
-              {/* 2. 소속 클럽 (기존 클럽 빠른 선택 + 직접 입력) */}
+              {/* 2. 소속 동호회 (기존 동호회 빠른 선택 + 직접 입력) */}
               <Text style={styles.fieldLabel}>{t('playerClubLabel')}</Text>
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
                 {allClubs.map((cKey) => {
@@ -1967,7 +1968,7 @@ export function PlayerManagerScreen(props) {
         </View>
       </Modal>
 
-      {/* 새 클럽 추가 모달 */}
+      {/* 새 동호회 추가 모달 */}
       <Modal
         visible={clubModalVisible}
         transparent
@@ -2020,7 +2021,7 @@ export function PlayerManagerScreen(props) {
               {t('pasteModalTitle')} (새 선수 등록 연동)
             </Text>
             <Text style={{ fontSize: 12, color: '#64748B', lineHeight: 18, marginBottom: 12 }}>
-              엑셀·CSV(이름,부수,클럽,팀,성별,PIN,세부부수,비고) 또는 카톡 명단(홍길동6, 2이순신)을 붙여넣으면 자동 인식합니다. 누락된 항목은 아래 기본값이 적용됩니다.
+              엑셀·CSV(이름,부수,동호회,팀,성별,PIN,세부부수,비고) 또는 카톡 명단(홍길동6, 2이순신)을 붙여넣으면 자동 인식합니다. 누락된 항목은 아래 기본값이 적용됩니다.
             </Text>
 
             <ScrollView
@@ -2195,8 +2196,8 @@ export function PlayerManagerScreen(props) {
                   </TouchableOpacity>
                 </ScrollView>
 
-                {/* 기본 소속 클럽 */}
-                <Text style={styles.fieldLabel}>기본 소속 클럽</Text>
+                {/* 기본 소속 동호회 */}
+                <Text style={styles.fieldLabel}>기본 소속 동호회</Text>
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
@@ -2234,7 +2235,7 @@ export function PlayerManagerScreen(props) {
                 <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
                   <TextInput
                     style={[styles.input, { flex: 1, marginRight: 0, minHeight: 38, fontSize: 13, backgroundColor: '#FFFFFF' }]}
-                    placeholder="기본 클럽 직접 입력"
+                    placeholder="기본 동호회 직접 입력"
                     placeholderTextColor="#94A3B8"
                     value={bulkDefaultClub}
                     onChangeText={setBulkDefaultClub}
@@ -2248,7 +2249,7 @@ export function PlayerManagerScreen(props) {
                   />
                 </View>
 
-                {/* 신규 클럽 자동 등록 & 중복 처리 옵션 */}
+                {/* 신규 동호회 자동 등록 & 중복 처리 옵션 */}
                 <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
                   <TouchableOpacity
                     style={{
@@ -2273,7 +2274,7 @@ export function PlayerManagerScreen(props) {
                         color: bulkAutoAddClubs ? '#047857' : '#64748B'
                       }}
                     >
-                      신규 클럽 자동 등록
+                      신규 동호회 자동 등록
                     </Text>
                     <Text
                       style={{
@@ -2333,7 +2334,7 @@ export function PlayerManagerScreen(props) {
                 style={[styles.textAreaInput, { minHeight: 130, marginBottom: 10, fontSize: 13 }]}
                 multiline
                 placeholder={
-                  'CSV 예시:\n이름,부수,클럽,팀,성별\n김민준,3부,백제탁구클럽,번개스매시,남\n이서연,5+부,백제탁구클럽,번개스매시,여\n\n또는 간편 입력:\n홍길동6, 2이순신 3강감찬'
+                  'CSV 예시:\n이름,부수,동호회,팀,성별\n김민준,3부,백제탁구동호회,번개스매시,남\n이서연,5+부,백제탁구동호회,번개스매시,여\n\n또는 간편 입력:\n홍길동6, 2이순신 3강감찬'
                 }
                 placeholderTextColor="#94A3B8"
                 value={pasteText}
@@ -2380,7 +2381,7 @@ export function PlayerManagerScreen(props) {
                       {bulkAutoAddClubs && bulkParsePreview.newClubs.length > 0 && (
                         <View style={{ backgroundColor: '#F3E8FF', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 }}>
                           <Text style={{ fontSize: 11, fontWeight: '700', color: '#7C3AED' }}>
-                            신규 클럽 +{bulkParsePreview.newClubs.length}
+                            신규 동호회 +{bulkParsePreview.newClubs.length}
                           </Text>
                         </View>
                       )}
@@ -5044,7 +5045,7 @@ const LeagueMatchCard = React.memo(({
 });
 
 // ==========================================
-// 🪄 클럽 분산 & 부수 균등 '자동 조 편성 마법사' 모달 (운영자 전용)
+// 🪄 동호회 분산 & 부수 균등 '자동 조 편성 마법사' 모달 (운영자 전용)
 // ==========================================
 function AutoGroupWizardModal({
   visible,
@@ -5532,7 +5533,7 @@ function AutoGroupWizardModal({
                 </TouchableOpacity>
               </View>
 
-              {/* 클럽 필터 탭 */}
+              {/* 동호회 필터 탭 */}
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
@@ -5583,7 +5584,7 @@ function AutoGroupWizardModal({
                       const isInLocked = lockedPlayerNorms.has(norm);
                       const isSelected = selectedSet.has(p.name);
                       const clubLabel =
-                        p.club && p.club !== DEFAULT_CLUB_KEY ? p.club : '';
+                        p.club && p.club !== DEFAULT_CLUB_KEY && p.club !== '기본클럽' && p.club !== '기본동호회' ? p.club : '';
                       const effRating = getEffectiveSkillRating(p, true);
 
                       return (
@@ -6167,7 +6168,7 @@ function AutoGroupWizardModal({
                           swapOrigin.groupIdx === gIdx &&
                           swapOrigin.playerName === pName;
                         const clubLabel =
-                          rec.club && rec.club !== DEFAULT_CLUB_KEY ? rec.club : '';
+                          rec.club && rec.club !== DEFAULT_CLUB_KEY && rec.club !== '기본클럽' && rec.club !== '기본동호회' ? rec.club : '';
                         const eff = getEffectiveSkillRating(rec, useDetailRating);
 
                         return (
@@ -7826,7 +7827,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
 
       {renderSummaryModal()}
 
-      {/* 클럽 분산 & 부수 균등 자동 조 편성 마법사 모달 */}
+      {/* 동호회 분산 & 부수 균등 자동 조 편성 마법사 모달 */}
       <AutoGroupWizardModal
         visible={isAutoWizardVisible}
         onClose={() => setIsAutoWizardVisible(false)}

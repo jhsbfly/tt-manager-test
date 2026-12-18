@@ -1,8 +1,8 @@
 // src/team/TeamAutoGroupWizardModal.js
 // v10-3: 선수·팀 매칭 화면 전용 개인전·단체전 공용 3단계 자동 조 편성 마법사
-// - 개인전: 운영자 세부 부수(detailRating) 최우선 -> 기본 부수 스네이크 + 동일 클럽 분산
-// - 단체전: 팀 부수 합산(gradeSum) 기준 스네이크 + 동일 소속 클럽(A팀/B팀 등) 분산
-// - 미리보기에서 조별 평균 부수·동클럽 중복 확인, 다시 추첨, 원터치 맞교환 지원
+// - 개인전: 운영자 세부 부수(detailRating) 최우선 -> 기본 부수 스네이크 + 동일 동호회 분산
+// - 단체전: 팀 부수 합산(gradeSum) 기준 스네이크 + 동일 소속 동호회(A팀/B팀 등) 분산
+// - 미리보기에서 조별 평균 부수·같은 동호회 중복 확인, 다시 추첨, 원터치 맞교환 지원
 
 import React, { useState, useMemo, useEffect } from 'react';
 import {
@@ -133,16 +133,16 @@ const getEntrySkillScore = (entry, isTeam, playerLookup, useDetailRating) => {
   return getEffectiveSkillRating(entry.name || '', false);
 };
 
-// 소속 클럽 키 추출 (기본클럽/미입력은 빈 문자열 -> 분산 제약 제외)
+// 소속 동호회 키 추출 (기본동호회/미입력은 빈 문자열 -> 분산 제약 제외)
 const getEntryClubKey = (entry, isTeam, playerLookup) => {
   const direct = String(entry.clubName || entry.club || '').trim();
-  if (direct && direct !== DEFAULT_CLUB_KEY && direct !== '기본클럽') return direct;
+  if (direct && direct !== DEFAULT_CLUB_KEY && direct !== '기본클럽' && direct !== '기본동호회') return direct;
   if (!isTeam) {
     const dbRec =
       playerLookup[normalizeName(entry.name)] ||
       playerLookup[normalizeName(entry.realName)];
     const dbClub = String(dbRec?.club || '').trim();
-    if (dbClub && dbClub !== DEFAULT_CLUB_KEY && dbClub !== '기본클럽') return dbClub;
+    if (dbClub && dbClub !== DEFAULT_CLUB_KEY && dbClub !== '기본클럽' && dbClub !== '기본동호회') return dbClub;
   }
   return '';
 };
@@ -165,7 +165,7 @@ const calcGroupConflictPairs = (entries, isTeam, playerLookup) => {
   return { pairs, conflicts };
 };
 
-// 스네이크 균등 + 동급 랜덤 + 동일 클럽 분산 자동 조 편성 알고리즘
+// 스네이크 균등 + 동급 랜덤 + 동일 동호회 분산 자동 조 편성 알고리즘
 const runWizardAlgorithm = ({
   selectedEntries,
   sizes,
@@ -219,7 +219,7 @@ const runWizardAlgorithm = ({
     pot += 1;
   }
 
-  // 동일 클럽 분산 최적화 (실력 편차 허용 범위 내 최적 맞교환)
+  // 동일 동호회 분산 최적화 (실력 편차 허용 범위 내 최적 맞교환)
   if (avoidSameClub && k > 1) {
     const maxAllowedDiff = balanceSkill ? (isTeam ? 4.0 : 1.5) : 99999;
     for (let iter = 0; iter < 250; iter += 1) {
@@ -468,7 +468,7 @@ export default function TeamAutoGroupWizardModal({
             <View style={{ flex: 1 }}>
               <Text style={styles.title}>🪄 자동 조 편성 마법사 ({isTeam ? '단체전' : '개인전'})</Text>
               <Text style={styles.subtitle}>
-                {structure?.name} · {isTeam ? '팀 부수 합산 균등 + 클럽 분산' : '세부 부수 균등 + 클럽 분산'}
+                {structure?.name} · {isTeam ? '팀 부수 합산 균등 + 동호회 분산' : '세부 부수 균등 + 동호회 분산'}
               </Text>
             </View>
             <TouchableOpacity onPress={onClose} style={{ padding: 6 }}>
@@ -521,7 +521,7 @@ export default function TeamAutoGroupWizardModal({
 
               <TextInput
                 style={styles.input}
-                placeholder={isTeam ? '팀명 · 클럽 · 팀원 검색...' : '선수명 · 클럽 검색...'}
+                placeholder={isTeam ? '팀명 · 동호회 · 팀원 검색...' : '선수명 · 동호회 검색...'}
                 value={searchQuery}
                 onChangeText={setSearchQuery}
               />
@@ -684,7 +684,7 @@ export default function TeamAutoGroupWizardModal({
                 </Text>
               </View>
 
-              <Text style={styles.label}>2. 실력 균등 · 클럽 분산 옵션</Text>
+              <Text style={styles.label}>2. 실력 균등 · 동호회 분산 옵션</Text>
               <TouchableOpacity
                 style={[styles.optCard, balanceSkill && styles.optCardBlue]}
                 onPress={() => setBalanceSkill((v) => !v)}
@@ -729,12 +729,12 @@ export default function TeamAutoGroupWizardModal({
               >
                 <View style={{ flex: 1 }}>
                   <Text style={[styles.optTitle, { color: '#15803D' }]}>
-                    🏢 같은 소속 클럽 분산 배치 (기본클럽 제외)
+                    🏢 같은 소속 동호회 분산 배치 (기본동호회 제외)
                   </Text>
                   <Text style={styles.optDesc}>
                     {isTeam
-                      ? '같은 클럽 A팀·B팀이 예선 같은 조에 몰리지 않게 자동 조정합니다.'
-                      : '같은 클럽 선수들이 가급적 다른 조에 배치되도록 자동 조정합니다.'}
+                      ? '같은 동호회 A팀·B팀이 예선 같은 조에 몰리지 않게 자동 조정합니다.'
+                      : '같은 동호회 선수들이 가급적 다른 조에 배치되도록 자동 조정합니다.'}
                   </Text>
                 </View>
                 <Text style={[styles.optState, avoidSameClub && { color: '#15803D' }]}>
@@ -793,8 +793,8 @@ export default function TeamAutoGroupWizardModal({
                     }}
                   >
                     {totalConflicts === 0
-                      ? '✓ 모든 조 동일 클럽 중복 없음 (분산 완료)'
-                      : `⚠️ 동클럽 중복 ${totalConflicts}쌍 (터치해 맞교환 가능)`}
+                      ? '✓ 모든 조 동일 동호회 중복 없음 (분산 완료)'
+                      : `⚠️ 같은 동호회 중복 ${totalConflicts}쌍 (터치해 맞교환 가능)`}
                   </Text>
                 </View>
                 <TouchableOpacity style={styles.redrawBtn} onPress={handleGeneratePreview}>
@@ -828,10 +828,10 @@ export default function TeamAutoGroupWizardModal({
                           )}
                           {st.conflicts.length > 0 ? (
                             <Text style={styles.warnBadge}>
-                              동클럽: {st.conflicts.map((c) => `${c.club}(${c.count})`).join(', ')}
+                              같은 동호회: {st.conflicts.map((c) => `${c.club}(${c.count})`).join(', ')}
                             </Text>
                           ) : (
-                            <Text style={styles.okBadge}>✓ 클럽 분산</Text>
+                            <Text style={styles.okBadge}>✓ 동호회 분산</Text>
                           )}
                         </View>
                       </View>
