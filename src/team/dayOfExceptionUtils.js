@@ -158,7 +158,7 @@ export const substituteWithdrawnEntry = ({ groups, leagueMatches, oldId, newEntr
 
 // 5. [현장추가 2순위] 기존 예선 조에 추가 편입 (기존 매치 100% 보존, 신규 매치만 후미 추가)
 export const appendWalkInToGroup = ({ groups, leagueMatches, targetGroupId, newEntry, structure }) => {
-  const formatId = structure?.teamConfig?.formatId || 'BO3_SDS';
+  const formatId = structure?.teamConfig?.formatId || 'BO3_SSS';
   const targetGroup = groups.find((g) => g.groupId === targetGroupId);
   if (!targetGroup) return { ok: false, error: '대상 조를 찾을 수 없습니다.' };
 
@@ -226,7 +226,7 @@ export const fillKnockoutByeSlot = (rounds, matchIdx, newEntry, formatId) => {
 
   const newName = `${newEntry.teamName || newEntry.name} (현장)`;
   const emptyIsA = !r1Match.teamAId;
-  const format = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SDS;
+  const format = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
 
   cloned[0].matches[matchIdx] = createInitialTeamMatch({
     matchId: r1Match.matchId,

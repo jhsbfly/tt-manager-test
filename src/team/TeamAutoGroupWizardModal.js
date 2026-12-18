@@ -16,7 +16,7 @@ import {
   Platform,
   StyleSheet,
 } from 'react-native';
-import { formatShortPlayerName, getGradeLabel } from './teamDivisionUtils';
+import { formatShortPlayerName, formatTeamWithMembers, getGradeLabel } from './teamDivisionUtils';
 import {
   DEFAULT_CLUB_KEY,
   normalizeName,
@@ -450,7 +450,7 @@ export default function TeamAutoGroupWizardModal({
 
   const renderEntryChipLabel = (e) => {
     if (isTeam) {
-      return `${e.teamName} (합 ${e.gradeSum ?? '-'}부${e.clubName ? ` · ${e.clubName}` : ''})`;
+      return formatTeamWithMembers(e);
     }
     const shortN = formatShortPlayerName(e.realName || e.name, e.grade);
     const club = getEntryClubKey(e, false, playerLookup);

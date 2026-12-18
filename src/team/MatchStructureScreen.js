@@ -96,7 +96,7 @@ export default function MatchStructureScreen({
           ? {
               minPlayers: 3,
               maxPlayers: 4,
-              formatId: 'BO3_SDS',
+              formatId: 'BO3_SSS',
               stopOnDecided: true,
               gradeSumLimit: { enabled: false, minSum: null, maxSum: null, calcMode: 'top3' },
             }

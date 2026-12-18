@@ -417,14 +417,14 @@ export function splitPlayerNameAndGrade(rawName, explicitGrade = null) {
 
   if (Number.isNaN(grade)) grade = null;
 
-  // 1) 괄호 형태: 박상일(6), 박상일(6부), 박상일(8+), 홍길동(선), 홍길동(선수부)
-  const parenMatch = raw.match(/^(.+?)\s*\(\s*(선수부|선|\d+)\s*부?\s*([+-])?\s*\)$/);
+  // 1) 괄호 형태: 박상일(6), 박상일(6부), 박상일(5+부), 박상일(5부+), 박상일(5+), 홍길동(선), 홍길동(선수부)
+  const parenMatch = raw.match(/^(.+?)\s*\(\s*(선수부|선|\d+)\s*([+-])?\s*부?\s*([+-])?\s*\)$/);
   if (parenMatch) {
     realName = parenMatch[1].trim();
     if (grade === null) {
       grade = parenMatch[2].includes('선') ? 0 : Math.min(15, parseInt(parenMatch[2], 10));
     }
-    plusMinus = parenMatch[3] || '';
+    plusMinus = parenMatch[3] || parenMatch[4] || '';
     return { realName, grade, plusMinus };
   }
 
@@ -453,34 +453,46 @@ export function splitPlayerNameAndGrade(rawName, explicitGrade = null) {
   return { realName, grade, plusMinus };
 }
 
-// 대진표·리그표용 짧은 표기: 박상일(6), 홍길동(선), 조영임(8+)
+// 대진표·리그표용 짧은 표기: 박상일(6), 김태민(5+), 홍길동(선)
 export function formatPlayerShortName(realName, grade = null, plusMinus = '') {
   const clean = String(realName || '').trim();
   if (!clean) return '';
   if (grade === null || grade === undefined || grade === '') return clean;
   const num = Number(grade);
   if (Number.isNaN(num)) return clean;
-  const gShort = num === 0 ? '선' : `${num}${plusMinus || ''}`;
+  const pm = plusMinus === true ? '+' : String(plusMinus || '');
+  const gShort = num === 0 ? `선${pm}` : `${num}${pm}`;
   return `${clean}(${gShort})`;
 }
 
-// 선수 관리 DB 목록·미리보기용 풀 표기: 박상일(6부), 홍길동(선수부)
+// 선수 관리 DB 목록·미리보기용 풀 표기: 박상일(6부), 김태민(5+부), 홍길동(선수부)
 export function formatPlayerDbLabel(playerOrName) {
   if (!playerOrName) return '';
   if (typeof playerOrName === 'string') {
     const parsed = splitPlayerNameAndGrade(playerOrName, null);
     if (parsed.grade === null) return parsed.realName;
-    const gLabel = parsed.grade === 0 ? '선수부' : `${parsed.grade}부${parsed.plusMinus || ''}`;
+    const gLabel =
+      parsed.grade === 0
+        ? `선수부${parsed.plusMinus || ''}`
+        : `${parsed.grade}${parsed.plusMinus || ''}부`;
     return `${parsed.realName}(${gLabel})`;
   }
-  const parsed = splitPlayerNameAndGrade(playerOrName.realName || playerOrName.name, playerOrName.grade);
+  const parsed = splitPlayerNameAndGrade(playerOrName.name || playerOrName.realName, playerOrName.grade);
   const rName = (playerOrName.realName || parsed.realName || playerOrName.name || '').trim();
   const gVal =
     playerOrName.grade !== null && playerOrName.grade !== undefined && playerOrName.grade !== ''
       ? Number(playerOrName.grade)
       : parsed.grade;
   if (gVal === null || Number.isNaN(gVal)) return rName;
-  const gLabel = gVal === 0 ? '선수부' : `${gVal}부${parsed.plusMinus || ''}`;
+  const pm =
+    playerOrName.gradePlus === true
+      ? '+'
+      : playerOrName.gradePlus === false
+      ? ''
+      : playerOrName.plusMinus !== undefined
+      ? String(playerOrName.plusMinus || '')
+      : parsed.plusMinus || '';
+  const gLabel = gVal === 0 ? `선수부${pm}` : `${gVal}${pm}부`;
   return `${rName}(${gLabel})`;
 }
 
@@ -585,10 +597,13 @@ export function canPlayerScoreMatch(match, authState, stage = 'any') {
 export function normalizePlayerRecord(item) {
   if (typeof item === 'string') {
     const parsed = splitPlayerNameAndGrade(item.trim(), null);
+    const isPlus = parsed.plusMinus === '+';
     return {
       name: item.trim(),
       realName: parsed.realName,
       grade: parsed.grade,
+      gradePlus: isPlus,
+      plusMinus: parsed.plusMinus || '',
       gender: 'male',
       club: DEFAULT_CLUB_KEY,
       teamName: '',
@@ -609,13 +624,26 @@ export function normalizePlayerRecord(item) {
   const parsed = splitPlayerNameAndGrade(rawName || item?.realName || '', explicitGrade);
   const finalRealName = (item?.realName || parsed.realName || rawName).trim();
   const finalGrade = explicitGrade !== null && !Number.isNaN(explicitGrade) ? explicitGrade : parsed.grade;
-  const finalName = rawName || formatPlayerShortName(finalRealName, finalGrade, parsed.plusMinus);
+  const finalGradePlus =
+    item?.gradePlus !== undefined
+      ? Boolean(item.gradePlus)
+      : item?.plusMinus !== undefined
+      ? item.plusMinus === '+'
+      : parsed.plusMinus === '+';
+  const finalPlusMinus = finalGradePlus
+    ? '+'
+    : item?.plusMinus === '-' || parsed.plusMinus === '-'
+    ? '-'
+    : '';
+  const finalName = rawName || formatPlayerShortName(finalRealName, finalGrade, finalPlusMinus);
   const cleanPin = String(item?.pin || item?.scorerPin || '').replace(/[^0-9]/g, '').slice(0, 4);
 
   return {
     name: finalName,
     realName: finalRealName,
     grade: finalGrade,
+    gradePlus: finalGradePlus,
+    plusMinus: finalPlusMinus,
     gender: item?.gender === 'female' ? 'female' : 'male',
     club: (item?.club || '').trim() || DEFAULT_CLUB_KEY,
     teamName: (item?.teamName || '').trim(),
@@ -652,6 +680,9 @@ export function sortPlayers(list) {
     const numA = extractNumber(nameA);
     const numB = extractNumber(nameB);
     if (numA !== numB) return numA - numB;
+    const plusA = (typeof a === 'object' && a?.gradePlus) || nameA.includes('+') ? 0 : 1;
+    const plusB = (typeof b === 'object' && b?.gradePlus) || nameB.includes('+') ? 0 : 1;
+    if (plusA !== plusB) return plusA - plusB;
     return nameA.localeCompare(nameB, 'ko');
   });
 }
@@ -661,8 +692,8 @@ export function sortPlayers(list) {
 // ==========================================
 
 // 선수의 유효 실력 점수 산정 (숫자가 낮을수록 상위 실력)
-// 1순위: 운영자 전용 세부 부수(detailRating: .0 최상위 ~ .9 하위, 예: 7.2가 7.7보다 상위)
-// 2순위: 이름 속 부수 숫자 + 기호 보정 ('9+' -> 9.2 상위, '9' -> 9.5 보통, '9-' -> 9.8 하위)
+// 1순위: 운영자 전용 세부 부수(detailRating: .0 최상위 ~ .9 하위, 예: 5.0 최상위 > 5.5 보통 > 5.9 하위)
+// 2순위: 부수 + 기호 보정 ('5+' -> 5.0 해당 부수 최상위, '5' -> 5.5 보통, '5-' -> 5.8 하위)
 export function getEffectiveSkillRating(item, useDetailRating = true) {
   const isObj = item && typeof item === 'object';
   const rawDetail = isObj ? item.detailRating : '';
@@ -673,21 +704,28 @@ export function getEffectiveSkillRating(item, useDetailRating = true) {
     }
   }
   const name = isObj ? String(item.name || '') : String(item || '');
+  const hasPlus =
+    (isObj && (item.gradePlus === true || item.plusMinus === '+')) || name.includes('+');
+  const hasMinus =
+    (isObj && item.plusMinus === '-') || (!hasPlus && name.includes('-'));
+
   if (isObj && item.grade !== null && item.grade !== undefined && item.grade !== '') {
     const gNum = Number(item.grade);
     if (!Number.isNaN(gNum)) {
-      if (name.includes('+')) return gNum + 0.2;
-      if (name.includes('-')) return gNum + 0.8;
+      if (hasPlus) return gNum;        // 예: 5+ -> 5.0 (해당 부수 최상위)
+      if (hasMinus) return gNum + 0.8;
       return gNum + 0.5;
     }
   }
-  if (/\(\s*선(수부)?\s*\)/.test(name) || name.includes('선수부')) return 0.5;
+  if (/\(\s*선(수부)?\+?\s*\)/.test(name) || name.includes('선수부')) {
+    return hasPlus ? 0.0 : 0.5;
+  }
   const match = name.match(/([+-])?\s*(\d+)\s*([+-])?/);
   if (!match) return 9999;
   const base = parseInt(match[2], 10);
   const sign = match[3] || match[1];
-  if (sign === '+') return base + 0.2;
-  if (sign === '-') return base + 0.8;
+  if (sign === '+' || hasPlus) return base; // 예: 5+ -> 5.0 (최상위)
+  if (sign === '-' || hasMinus) return base + 0.8;
   return base + 0.5;
 }
 
@@ -1459,7 +1497,7 @@ export const translations = {
     playerTeamPlaceholder: '예: 부여 (개인전 전용이면 비워둠)',
     playerDetailRatingLabel: '세부 부수 조정 (부수.0 ~ 부수.9 · 운영자 전용 열람)',
     playerDetailRatingPlaceholder: '예: 7.2 (숫자가 낮을수록 상위 실력)',
-    playerDetailRatingGuide: '※ 숫자가 낮을수록 상위 실력입니다. (.0 최상위 · .5 보통 · .9 하위 / 예: 7.2부가 7.7부보다 실력이 높으며, 이름의 "+" 표기는 해당 부수 상위 .2로 자동 반영됩니다.)',
+    playerDetailRatingGuide: '※ 숫자가 낮을수록 상위 실력입니다. (.0 최상위 · .5 보통 · .9 하위 / 예: 7.2부가 7.7부보다 실력이 높으며, "+" 표기(예: 5+)는 해당 부수 최상위 .0(5.0)으로 자동 반영됩니다.)',
     autoGroupBtn: '🪄 자동 조 편성',
     playerNoteLabel: '비고',
     playerNotePlaceholder: '특이사항 메모 (예: 전형, 연락처 등)',
@@ -2021,7 +2059,7 @@ export const translations = {
     wizBalanceTitle: '⚖️ 부수 균등 배정 (스네이크 + 동급 랜덤)',
     wizBalanceDesc: '켜면 부수별 스네이크로 실력을 균등 배분, 끄면 완전 랜덤 배정',
     wizDetailTitle: '🔒 세부 부수 우선 반영 (낮을수록 상위 실력)',
-    wizDetailDesc: '세부 부수(예: 7.2 > 7.7) 우선, 미입력 시 이름 부수(\'+\'는 .2 상위 / 일반 .5) 적용',
+    wizDetailDesc: '세부 부수(예: 7.2 > 7.7) 우선, 미입력 시 부수(\'+\'는 .0 최상위 / 일반 .5) 적용',
     wizClubTitle: '🏢 같은 클럽 분산 배치 (기본클럽 제외)',
     wizClubDesc: '같은 소속 클럽 선수가 가급적 서로 다른 조에 배치되도록 자동 조정',
     wizNamingSecTitle: '3. 조 이름 형식 및 반영 방식',
@@ -2217,7 +2255,7 @@ export const translations = {
     playerTeamPlaceholder: 'e.g., Buyeo (Optional)',
     playerDetailRatingLabel: 'Detail Rating (0.0 ~ 9.9 · Admin Only)',
     playerDetailRatingPlaceholder: 'e.g., 7.2 (Lower number = higher skill)',
-    playerDetailRatingGuide: '※ Lower number means higher skill (.0 top · .5 average · .9 lower / e.g., 7.2 is stronger than 7.7; "+" in name counts as upper .2).',
+    playerDetailRatingGuide: '※ Lower number means higher skill (.0 top · .5 average · .9 lower / e.g., 7.2 is stronger than 7.7; "+" marks the top .0 of that division, e.g., 5+ = 5.0).',
     autoGroupBtn: '🪄 Auto Group',
     playerNoteLabel: 'Note',
     playerNotePlaceholder: 'Additional notes',
@@ -2779,7 +2817,7 @@ export const translations = {
     wizBalanceTitle: '⚖️ Skill Balance (Snake + Random within Tier)',
     wizBalanceDesc: 'ON balances skill via snake seeding; OFF assigns purely randomly',
     wizDetailTitle: '🔒 Use Detail Rating First (Lower = Stronger)',
-    wizDetailDesc: 'Uses detail rating (e.g., 7.2 > 7.7) first; falls back to name division (\'+\'=.2, normal=.5)',
+    wizDetailDesc: 'Uses detail rating (e.g., 7.2 > 7.7) first; falls back to name division (\'+\'=.0 top, normal=.5)',
     wizClubTitle: '🏢 Separate Same Club (Excludes Default Club)',
     wizClubDesc: 'Automatically minimizes teammates from the same club in the same group',
     wizNamingSecTitle: '3. Group Naming & Apply Mode',

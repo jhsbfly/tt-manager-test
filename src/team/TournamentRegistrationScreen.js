@@ -128,6 +128,7 @@ export default function TournamentRegistrationScreen({
   const [pinCode, setPinCode] = useState('');
   const [gender, setGender] = useState('male');
   const [grade, setGrade] = useState(6);
+  const [gradePlus, setGradePlus] = useState(false);
   const [gradeText, setGradeText] = useState('6');
   const [showApplicantSuggest, setShowApplicantSuggest] = useState(false);
 
@@ -171,11 +172,13 @@ export default function TournamentRegistrationScreen({
         : parsed.grade !== null
         ? parsed.grade
         : 6;
+    const isPlus = Boolean(dbPlayer.gradePlus || dbPlayer.plusMinus === '+' || parsed.plusMinus === '+');
     setRealName(dbPlayer.realName || parsed.realName || dbPlayer.name);
     setClubName(dbPlayer.club && dbPlayer.club !== DEFAULT_CLUB_KEY ? dbPlayer.club : '');
     setGender(dbPlayer.gender === 'female' ? 'female' : 'male');
     setGrade(resolvedGrade);
-    setGradeText(resolvedGrade === 0 ? '선수부' : String(resolvedGrade));
+    setGradePlus(isPlus);
+    setGradeText(resolvedGrade === 0 ? `선수부${isPlus ? '+' : ''}` : `${resolvedGrade}${isPlus ? '+' : ''}`);
     if (dbPlayer.pin || dbPlayer.scorerPin) {
       setPinCode(dbPlayer.pin || dbPlayer.scorerPin);
     }
@@ -229,8 +232,8 @@ export default function TournamentRegistrationScreen({
   );
 
   const applicantShortName = useMemo(
-    () => formatPlayerShortName(realName.trim(), grade),
-    [realName, grade]
+    () => formatPlayerShortName(realName.trim(), grade, gradePlus ? '+' : ''),
+    [realName, grade, gradePlus]
   );
 
   const allTeamMembers = useMemo(
@@ -317,7 +320,7 @@ export default function TournamentRegistrationScreen({
     }
 
     const initialStatus = canApprove ? 'approved' : 'pending';
-    const shortDisplayName = formatPlayerShortName(cleanRealName, grade);
+    const shortDisplayName = formatPlayerShortName(cleanRealName, grade, gradePlus ? '+' : '');
     const playersForDbSync = [];
 
     try {
@@ -338,12 +341,16 @@ export default function TournamentRegistrationScreen({
           pin: cleanPin,
           gender,
           grade,
+          gradePlus,
+          plusMinus: gradePlus ? '+' : '',
           status: initialStatus,
           createdAt: serverTimestamp(),
         });
         playersForDbSync.push({
           realName: cleanRealName,
           grade,
+          gradePlus,
+          plusMinus: gradePlus ? '+' : '',
           gender,
           club: clubName.trim(),
           pin: cleanPin,
@@ -707,6 +714,7 @@ export default function TournamentRegistrationScreen({
                   onChangeText={(v) => {
                     setGradeText(v);
                     setGrade(parseGradeInput(v, grade));
+                    setGradePlus(String(v).includes('+'));
                   }}
                 />
               </View>
@@ -717,7 +725,7 @@ export default function TournamentRegistrationScreen({
                     style={[styles.gradePill, { marginRight: 0 }, grade === g.value && styles.chipActive]}
                     onPress={() => {
                       setGrade(g.value);
-                      setGradeText(g.value === 0 ? '선수부' : String(g.value));
+                      setGradeText(g.value === 0 ? `선수부${gradePlus ? '+' : ''}` : `${g.value}${gradePlus ? '+' : ''}`);
                     }}
                   >
                     <Text style={[styles.gradePillText, grade === g.value && styles.chipTextActive]}>
@@ -725,6 +733,26 @@ export default function TournamentRegistrationScreen({
                     </Text>
                   </TouchableOpacity>
                 ))}
+                <TouchableOpacity
+                  style={[
+                    styles.gradePill,
+                    {
+                      marginRight: 0,
+                      paddingHorizontal: 14,
+                      borderColor: '#DC2626',
+                      backgroundColor: gradePlus ? '#DC2626' : '#FEF2F2',
+                    },
+                  ]}
+                  onPress={() => {
+                    const nextPlus = !gradePlus;
+                    setGradePlus(nextPlus);
+                    setGradeText(grade === 0 ? `선수부${nextPlus ? '+' : ''}` : `${grade}${nextPlus ? '+' : ''}`);
+                  }}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: gradePlus ? '#FFF' : '#DC2626' }}>
+                    {gradePlus ? '✓ +' : '+'}
+                  </Text>
+                </TouchableOpacity>
               </View>
             </View>
 

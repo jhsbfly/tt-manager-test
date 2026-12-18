@@ -423,7 +423,8 @@ export default function App() {
             raw.grade !== undefined && raw.grade !== null && raw.grade !== ''
               ? Number(raw.grade)
               : parsed.grade;
-          const shortName = formatPlayerShortName(cleanReal, finalGrade, parsed.plusMinus);
+          const isPlus = Boolean(raw.gradePlus || raw.plusMinus === '+' || parsed.plusMinus === '+');
+          const shortName = formatPlayerShortName(cleanReal, finalGrade, isPlus ? '+' : parsed.plusMinus);
           const cleanPin = String(raw.pin || '').replace(/[^0-9]/g, '').slice(0, 4);
           const targetClub = String(raw.club || '').trim() || DEFAULT_CLUB_KEY;
 
@@ -438,6 +439,8 @@ export default function App() {
             name: shortName,
             realName: cleanReal,
             grade: finalGrade !== null ? finalGrade : existing?.grade ?? null,
+            gradePlus: isPlus,
+            plusMinus: isPlus ? '+' : '',
             gender: raw.gender || existing?.gender || 'male',
             club: targetClub !== DEFAULT_CLUB_KEY ? targetClub : existing?.club || DEFAULT_CLUB_KEY,
             teamName: String(raw.teamName || '').trim() || existing?.teamName || '',

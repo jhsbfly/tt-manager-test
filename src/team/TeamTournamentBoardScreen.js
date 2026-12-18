@@ -85,8 +85,8 @@ export default function TeamTournamentBoardScreen({
   const [showExceptionModal, setShowExceptionModal] = useState(false);
 
   const structureId = structure?.structureId;
-  const formatId = structure?.teamConfig?.formatId || 'BO3_SDS';
-  const formatMeta = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SDS;
+  const formatId = structure?.teamConfig?.formatId || 'BO3_SSS';
+  const formatMeta = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
   const advancePerGroup = structure?.advancePerGroup || 2;
   const autoLockMinutes =
     tournament?.autoLockMinutes ??

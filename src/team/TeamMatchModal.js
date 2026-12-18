@@ -104,7 +104,7 @@ export default function TeamMatchModal({
 
   if (!draft) return null;
 
-  const formatMeta = TEAM_MATCH_FORMATS[draft.formatId] || TEAM_MATCH_FORMATS.BO3_SDS;
+  const formatMeta = TEAM_MATCH_FORMATS[draft.formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
 
   const handleSetSubScore = (order, scoreA, scoreB) => {
     if (effectiveReadOnly || isSaving) return;

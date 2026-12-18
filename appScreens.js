@@ -227,6 +227,7 @@ export function PlayerManagerScreen(props) {
   const [editingTarget, setEditingTarget] = useState(null); // null이면 신규 등록, 객체면 수정
   const [inputRealName, setInputRealName] = useState('');
   const [inputGrade, setInputGrade] = useState(6);          // null 또는 0(선수부)~15(15부)
+  const [inputGradePlus, setInputGradePlus] = useState(false); // true면 '+' 최상위 (예: 5+ = 5.0)
   const [inputGradeText, setInputGradeText] = useState('6');
   const [inputGender, setInputGender] = useState('male');   // 'male' | 'female'
   const [inputClub, setInputClub] = useState('');
@@ -276,6 +277,7 @@ export function PlayerManagerScreen(props) {
     setEditingTarget(null);
     setInputRealName('');
     setInputGrade(6);
+    setInputGradePlus(false);
     setInputGradeText('6');
     setInputGender('male');
     setInputClub(
@@ -290,18 +292,31 @@ export function PlayerManagerScreen(props) {
     setPlayerModalVisible(true);
   };
 
-  // 기존 선수 수정 창 열기 (기존 '박상일6' 레코드도 성명 '박상일' + 부수 '6'으로 자동 분리)
+  // 기존 선수 수정 창 열기 (기존 '박상일6', '조영임8+' 레코드도 성명 + 부수 + '+'로 자동 분리)
   const openEditPlayerModal = (player) => {
     if (!canManage) return;
-    const parsed = splitPlayerNameAndGrade(player.realName || player.name, player.grade);
+    const parsed = splitPlayerNameAndGrade(player.name || player.realName, player.grade);
     const resolvedG =
       player.grade !== null && player.grade !== undefined && player.grade !== ''
         ? Number(player.grade)
         : parsed.grade;
+    const resolvedPlus =
+      player.gradePlus !== undefined
+        ? Boolean(player.gradePlus)
+        : player.plusMinus !== undefined
+        ? player.plusMinus === '+'
+        : parsed.plusMinus === '+';
     setEditingTarget(player);
     setInputRealName(player.realName || parsed.realName || player.name);
     setInputGrade(resolvedG);
-    setInputGradeText(resolvedG === null ? '' : resolvedG === 0 ? '선수부' : String(resolvedG));
+    setInputGradePlus(resolvedPlus);
+    setInputGradeText(
+      resolvedG === null
+        ? ''
+        : resolvedG === 0
+        ? `선수부${resolvedPlus ? '+' : ''}`
+        : `${resolvedG}${resolvedPlus ? '+' : ''}`
+    );
     setInputGender(player.gender === 'female' ? 'female' : 'male');
     setInputClub(player.club === DEFAULT_CLUB_KEY ? '' : player.club);
     setInputTeamName(player.teamName || '');
@@ -321,11 +336,13 @@ export function PlayerManagerScreen(props) {
       return;
     }
 
-    const trimmedName = formatPlayerShortName(cleanReal, inputGrade);
+    const finalPlus = inputGrade !== null && inputGradePlus;
+    const trimmedName = formatPlayerShortName(cleanReal, inputGrade, finalPlus ? '+' : '');
     const finalClub = inputClub.trim() || DEFAULT_CLUB_KEY;
     const finalTeam = inputTeamName.trim();
+    const rawDetailClean = sanitizeDetailRating(inputDetailRating);
     const finalDetailRating = canManage
-      ? sanitizeDetailRating(inputDetailRating)
+      ? rawDetailClean || (finalPlus && inputGrade !== null ? `${inputGrade}.0` : '')
       : editingTarget?.detailRating || '';
     const finalNote = inputNote.trim();
     const finalIsScorer = canManage ? Boolean(inputIsScorer) : Boolean(editingTarget?.isScorer);
@@ -359,6 +376,8 @@ export function PlayerManagerScreen(props) {
       name: trimmedName,
       realName: cleanReal,
       grade: inputGrade,
+      gradePlus: finalPlus,
+      plusMinus: finalPlus ? '+' : '',
       gender: inputGender,
       club: finalClub,
       teamName: finalTeam,
@@ -879,12 +898,25 @@ export function PlayerManagerScreen(props) {
               >
                 <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#1A73E8' }}>
                   DB 표기: [{inputClub.trim() || t('defaultClub')}]{' '}
-                  {formatPlayerDbLabel({ realName: inputRealName.trim() || '박상일', grade: inputGrade })}
+                  {formatPlayerDbLabel({
+                    realName: inputRealName.trim() || '박상일',
+                    grade: inputGrade,
+                    gradePlus: inputGrade !== null && inputGradePlus
+                  })}
                   {inputTeamName.trim() ? ` · [${inputTeamName.trim()}]` : ''}
                 </Text>
                 <Text style={{ fontSize: 11, color: '#475569', marginTop: 3 }}>
-                  대진표 짧은 표기: {formatPlayerShortName(inputRealName.trim() || '박상일', inputGrade)}
-                  {canManage && inputDetailRating.trim() ? t('detailPreviewSuffix', { val: inputDetailRating.trim() }) : ''}
+                  대진표 짧은 표기:{' '}
+                  {formatPlayerShortName(
+                    inputRealName.trim() || '박상일',
+                    inputGrade,
+                    inputGrade !== null && inputGradePlus ? '+' : ''
+                  )}
+                  {canManage && (inputDetailRating.trim() || (inputGrade !== null && inputGradePlus))
+                    ? t('detailPreviewSuffix', {
+                        val: inputDetailRating.trim() || `${inputGrade}.0`
+                      })
+                    : ''}
                 </Text>
               </View>
 
@@ -938,13 +970,22 @@ export function PlayerManagerScreen(props) {
                   onChangeText={(txt) => {
                     setInputGradeText(txt);
                     const s = txt.trim();
+                    const hasPlus = s.includes('+');
                     if (!s) {
                       setInputGrade(null);
+                      setInputGradePlus(false);
                     } else if (s.includes('선')) {
                       setInputGrade(0);
+                      setInputGradePlus(hasPlus);
+                      if (hasPlus) setInputDetailRating('0.0');
                     } else {
                       const n = parseInt(s.replace(/[^0-9]/g, ''), 10);
-                      if (!Number.isNaN(n)) setInputGrade(Math.max(0, Math.min(15, n)));
+                      if (!Number.isNaN(n)) {
+                        const clamped = Math.max(0, Math.min(15, n));
+                        setInputGrade(clamped);
+                        setInputGradePlus(hasPlus);
+                        if (hasPlus) setInputDetailRating(`${clamped}.0`);
+                      }
                     }
                   }}
                 />
@@ -958,6 +999,7 @@ export function PlayerManagerScreen(props) {
                   ]}
                   onPress={() => {
                     setInputGrade(null);
+                    setInputGradePlus(false);
                     setInputGradeText('');
                   }}
                 >
@@ -976,8 +1018,16 @@ export function PlayerManagerScreen(props) {
                         active && { backgroundColor: '#1A73E8', borderColor: '#1A73E8' }
                       ]}
                       onPress={() => {
+                        const prevAutoZero = inputGrade !== null ? `${inputGrade}.0` : '';
                         setInputGrade(g.value);
-                        setInputGradeText(g.value === 0 ? '선수부' : String(g.value));
+                        setInputGradeText(
+                          g.value === 0
+                            ? `선수부${inputGradePlus ? '+' : ''}`
+                            : `${g.value}${inputGradePlus ? '+' : ''}`
+                        );
+                        if (inputGradePlus && (!inputDetailRating || inputDetailRating === prevAutoZero)) {
+                          setInputDetailRating(`${g.value}.0`);
+                        }
                       }}
                     >
                       <Text style={{ fontSize: 12, fontWeight: 'bold', color: active ? '#fff' : '#444' }}>
@@ -986,6 +1036,44 @@ export function PlayerManagerScreen(props) {
                     </TouchableOpacity>
                   );
                 })}
+                {/* 부수 최상위(+ = .0) 빨간색 토글 버튼 */}
+                <TouchableOpacity
+                  style={[
+                    styles.smallTag,
+                    {
+                      marginRight: 0,
+                      paddingHorizontal: 14,
+                      borderColor: '#DC2626',
+                      backgroundColor: inputGradePlus ? '#DC2626' : '#FEF2F2'
+                    }
+                  ]}
+                  onPress={() => {
+                    const targetGrade = inputGrade === null ? 6 : inputGrade;
+                    const nextPlus = !inputGradePlus;
+                    if (inputGrade === null) setInputGrade(targetGrade);
+                    setInputGradePlus(nextPlus);
+                    setInputGradeText(
+                      targetGrade === 0
+                        ? `선수부${nextPlus ? '+' : ''}`
+                        : `${targetGrade}${nextPlus ? '+' : ''}`
+                    );
+                    if (nextPlus) {
+                      setInputDetailRating(`${targetGrade}.0`);
+                    } else if (inputDetailRating === `${targetGrade}.0`) {
+                      setInputDetailRating('');
+                    }
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: '800',
+                      color: inputGradePlus ? '#FFFFFF' : '#DC2626'
+                    }}
+                  >
+                    {inputGradePlus ? '✓ +' : '+'}
+                  </Text>
+                </TouchableOpacity>
               </View>
 
               {/* 2. 소속 클럽 (기존 클럽 빠른 선택 + 직접 입력) */}

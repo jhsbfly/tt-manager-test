@@ -242,8 +242,8 @@ export const buildGroupLeagueScorecardsHtml = ({
   leagueMatches = [],
   targetGroupId = null,
 }) => {
-  const formatId = structure?.teamConfig?.formatId || 'BO3_SDS';
-  const formatMeta = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SDS;
+  const formatId = structure?.teamConfig?.formatId || 'BO3_SSS';
+  const formatMeta = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
   const printGroups = targetGroupId
     ? groups.filter((g) => g.groupId === targetGroupId)
     : groups;
@@ -341,8 +341,8 @@ export const buildMatchOrderAndScorecardHtml = ({
   teamAMembers = [],
   teamBMembers = [],
 }) => {
-  const formatId = match?.formatId || structure?.teamConfig?.formatId || 'BO3_SDS';
-  const formatMeta = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SDS;
+  const formatId = match?.formatId || structure?.teamConfig?.formatId || 'BO3_SSS';
+  const formatMeta = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
   const subMatches = match?.subMatches || [];
 
   const renderOrderSlip = (sideLabel, teamName, members, prefilledKey) => {

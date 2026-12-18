@@ -86,7 +86,7 @@ const makeQuickTeamDivisions = () => [
     teamConfig: {
       minPlayers: 3,
       maxPlayers: 4,
-      formatId: 'BO3_SDS',
+      formatId: 'BO3_SSS',
       stopOnDecided: true,
       gradeSumLimit: {
         enabled: false,
@@ -116,7 +116,7 @@ const makeOpenTeamDivisions = () => [
     teamConfig: {
       minPlayers: 3,
       maxPlayers: 4,
-      formatId: 'BO3_SDS',
+      formatId: 'BO3_SSS',
       stopOnDecided: true,
       gradeSumLimit: {
         enabled: true,

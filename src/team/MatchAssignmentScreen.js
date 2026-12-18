@@ -18,13 +18,17 @@ import {
   getDoc,
   addDoc,
   setDoc,
+  updateDoc,
+  deleteDoc,
   writeBatch,
   serverTimestamp,
 } from 'firebase/firestore';
 import TeamAutoGroupWizardModal from './TeamAutoGroupWizardModal';
+import AutoTeamBuilderWizardModal from './AutoTeamBuilderWizardModal';
 import {
   getGradeLabel,
   formatShortPlayerName,
+  formatTeamWithMembers,
   isGradeInRange,
   validateTeamEntry,
   buildInitialStructures,
@@ -43,6 +47,24 @@ const notify = (t, m) => {
   if (Platform.OS === 'web' && typeof window !== 'undefined') window.alert(`${t}\n\n${m}`);
   else Alert.alert(t, m);
 };
+
+const askConfirm = (title, msg, onYes) => {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    if (window.confirm(`${title}\n\n${msg}`)) onYes();
+  } else {
+    Alert.alert(title, msg, [
+      { text: '취소', style: 'cancel' },
+      { text: '확인', style: 'destructive', onPress: onYes },
+    ]);
+  }
+};
+
+const normKey = (s) =>
+  String(s || '')
+    .replace(/\((선수부|선|\d+부?|\d+[+-]?)\)\s*$/g, '')
+    .replace(/\s+/g, '')
+    .trim()
+    .toLowerCase();
 
 // Firestore 저장 전 undefined 값 재귀 제거 (Timestamp / serverTimestamp 객체는 원형 보존)
 const sanitizeFirestoreData = (val) => {
@@ -94,8 +116,9 @@ export default function MatchAssignmentScreen({
   const [groupsByStructure, setGroupsByStructure] = useState({});
   const [picked, setPicked] = useState(null);
 
-  // v10-3 자동 조 편성 마법사 모달 상태
+  // v10-3 자동 조 편성 마법사 & v11.1 단체전 자동 팀편성 마법사 모달 상태
   const [wizardVisible, setWizardVisible] = useState(false);
+  const [autoTeamWizardVisible, setAutoTeamWizardVisible] = useState(false);
 
   // 공용 선수 DB 직접 불러오기 / 단체전 팀 즉석 편성 모달 상태 (v11.0.2: 전체·클럽별·부수별·성별 선택 강화)
   const [dbPickerVisible, setDbPickerVisible] = useState(false);
@@ -108,6 +131,8 @@ export default function MatchAssignmentScreen({
   const [dbPickedNames, setDbPickedNames] = useState([]);
   const [dbImporting, setDbImporting] = useState(false);
   const [quickTeamName, setQuickTeamName] = useState('');
+  const [editingTeamEntry, setEditingTeamEntry] = useState(null);      // null=신규 팀 편성, teamObj=기존 팀 수정
+  const [customTeamMembers, setCustomTeamMembers] = useState([]);      // DB에 없는 팀원 보존용
 
   useEffect(() => {
     if (activeStructures.length > 0 && !activeStructures.some((s) => s.structureId === activeStructureId)) {
@@ -125,12 +150,15 @@ export default function MatchAssignmentScreen({
         .map(normalizePlayerRecord)
         .filter((p) => p.name)
         .map((p) => {
-          const parsed = splitPlayerNameAndGrade(p.name, p.grade);
+          const parsed = splitPlayerNameAndGrade(p.name || p.realName, p.grade);
           const g = p.grade !== null && p.grade !== undefined ? Number(p.grade) : parsed.grade ?? 6;
+          const isPlus = Boolean(p.gradePlus || p.plusMinus === '+' || parsed.plusMinus === '+');
           return {
             ...p,
             realName: p.realName || parsed.realName || p.name,
             resolvedGrade: g,
+            gradePlus: isPlus,
+            plusMinus: isPlus ? '+' : p.plusMinus || '',
             resolvedGender: p.gender === 'female' ? 'female' : 'male',
           };
         }),
@@ -186,22 +214,59 @@ export default function MatchAssignmentScreen({
     [currentPool, assignedIds]
   );
 
-  // 현재 부서(개인전)에 이미 등록된 선수 식별 셋 (중복 불러오기 방지 표시용)
+  // 현재 부서(개인전)에 이미 등록된 선수 식별 셋
   const existingIndNameSet = useMemo(() => {
     const set = new Set();
     if (currentStructure?.eventType !== 'individual') return set;
     (currentPool || []).forEach((e) => {
-      if (e.realName) set.add(String(e.realName).replace(/\s+/g, '').toLowerCase());
-      if (e.name) set.add(String(e.name).replace(/\s+/g, '').toLowerCase());
+      const k1 = normKey(e.realName || e.name);
+      if (k1) set.add(k1);
     });
     return set;
   }, [currentStructure?.eventType, currentPool]);
 
+  // 현재 부서(단체전)에서 이미 다른 팀에 편성된 선수 -> 소속 팀명 맵 (수정 중인 본인 팀 제외)
+  const assignedTeamMap = useMemo(() => {
+    const map = {};
+    if (currentStructure?.eventType !== 'team') return map;
+    (currentPool || []).forEach((team) => {
+      if (editingTeamEntry && team.id === editingTeamEntry.id) return;
+      (team.members || []).forEach((m) => {
+        const k = normKey(m.realName || m.name);
+        if (k) map[k] = team.teamName || '편성됨';
+      });
+    });
+    return map;
+  }, [currentStructure?.eventType, currentPool, editingTeamEntry]);
+
+  const getPlayerAssignedTeamName = (p) => {
+    if (currentStructure?.eventType !== 'team') return '';
+    const k = normKey(p.realName || p.name);
+    return (k && assignedTeamMap[k]) || '';
+  };
+
+  // 이미 개인전 등록되었거나(개인전) 다른 팀에 중복 배정된(단체전) 선수 판별
   const isPlayerAlreadyRegistered = (p) => {
-    if (currentStructure?.eventType !== 'individual') return false;
-    const n1 = String(p.realName || '').replace(/\s+/g, '').toLowerCase();
-    const n2 = String(p.name || '').replace(/\s+/g, '').toLowerCase();
-    return (n1 && existingIndNameSet.has(n1)) || (n2 && existingIndNameSet.has(n2));
+    if (currentStructure?.eventType === 'individual') {
+      const k = normKey(p.realName || p.name);
+      return Boolean(k && existingIndNameSet.has(k));
+    }
+    if (currentStructure?.eventType === 'team') {
+      return Boolean(getPlayerAssignedTeamName(p));
+    }
+    return false;
+  };
+
+  // 미입력 시 '단체1팀', '단체2팀', ... 중복 없는 순번 자동 생성
+  const getNextAutoTeamName = () => {
+    const usedNums = new Set();
+    (currentPool || []).forEach((t) => {
+      const m = String(t.teamName || '').trim().match(/^단체(\d+)팀$/);
+      if (m) usedNums.add(parseInt(m[1], 10));
+    });
+    let num = 1;
+    while (usedNums.has(num)) num += 1;
+    return `단체${num}팀`;
   };
 
   // 클럽 키 정규화 (기본클럽 통일)
@@ -263,11 +328,13 @@ export default function MatchAssignmentScreen({
       if (!q) return true;
       const clubLabel = getDbClubLabel(p).toLowerCase();
       const gradeLabel = getGradeLabel(p.resolvedGrade).toLowerCase();
+      const teamLabel = (getPlayerAssignedTeamName(p) || p.teamName || '').toLowerCase();
       return (
         p.realName.toLowerCase().includes(q) ||
         p.name.toLowerCase().includes(q) ||
         clubLabel.includes(q) ||
-        gradeLabel.includes(q)
+        gradeLabel.includes(q) ||
+        teamLabel.includes(q)
       );
     });
   }, [
@@ -278,13 +345,14 @@ export default function MatchAssignmentScreen({
     dbHideExisting,
     dbSearch,
     existingIndNameSet,
+    assignedTeamMap,
     currentStructure?.eventType,
   ]);
 
   // 현재 표시 목록 중 신규 선택 가능한 선수들
   const selectableVisibleCandidates = useMemo(
     () => dbPickerCandidates.filter((p) => !isPlayerAlreadyRegistered(p)),
-    [dbPickerCandidates, existingIndNameSet, currentStructure?.eventType]
+    [dbPickerCandidates, existingIndNameSet, assignedTeamMap, currentStructure?.eventType]
   );
 
   const isAllVisibleSelected = useMemo(() => {
@@ -293,6 +361,8 @@ export default function MatchAssignmentScreen({
   }, [selectableVisibleCandidates, dbPickedNames]);
 
   const openDbPickerModal = () => {
+    setEditingTeamEntry(null);
+    setCustomTeamMembers([]);
     setDbSearch('');
     setDbPickedNames([]);
     setQuickTeamName('');
@@ -303,6 +373,69 @@ export default function MatchAssignmentScreen({
     setDbHideExisting(false);
     setDbImporting(false);
     setDbPickerVisible(true);
+  };
+
+  // 기존 편성된 단체전 팀 수정 모달 열기
+  const openEditTeamModal = (teamEntry) => {
+    if (!teamEntry) return;
+    setEditingTeamEntry(teamEntry);
+    setQuickTeamName(teamEntry.teamName || '');
+    const matchedNames = [];
+    const leftovers = [];
+    (teamEntry.members || []).forEach((m) => {
+      const mk = normKey(m.realName || m.name);
+      const found = normalizedDb.find((p) => normKey(p.realName || p.name) === mk);
+      if (found) matchedNames.push(found.name);
+      else leftovers.push(m);
+    });
+    setDbPickedNames(matchedNames);
+    setCustomTeamMembers(leftovers);
+    setDbSearch('');
+    setDbFilterStrict(true);
+    setDbClubFilter('ALL');
+    setDbGradeFilters([]);
+    setDbGenderFilter('ALL');
+    setDbHideExisting(false);
+    setDbImporting(false);
+    setDbPickerVisible(true);
+  };
+
+  // 편성된 단체전 팀 삭제 (Firestore entries_team 삭제 + 현재 조 배정에서 제거)
+  const handleDeleteTeamEntry = (teamEntry) => {
+    if (!teamEntry?.id) return;
+    askConfirm(
+      '팀 편성 삭제',
+      `[${formatTeamWithMembers(teamEntry)}] 팀을 삭제하시겠습니까?`,
+      async () => {
+        try {
+          await deleteDoc(doc(db, 'tournaments', tournament.id, 'entries_team', teamEntry.id));
+          setGroupsByStructure((prev) => {
+            const cur = prev[activeStructureId] || [];
+            return {
+              ...prev,
+              [activeStructureId]: cur.map((g) => ({
+                ...g,
+                entries: (g.entries || []).filter((e) => e.id !== teamEntry.id),
+              })),
+            };
+          });
+          if (picked?.entry?.id === teamEntry.id) setPicked(null);
+          setDoc(
+            doc(db, 'tournaments', tournament.id),
+            {
+              entrySummary: {
+                individual: (individualEntries || []).filter((e) => e.status !== 'rejected').length,
+                team: Math.max(0, (teamEntries || []).filter((e) => e.status !== 'rejected').length - 1),
+              },
+            },
+            { merge: true }
+          ).catch(() => {});
+          notify('삭제 완료', `[${teamEntry.teamName}] 팀이 삭제되었습니다.`);
+        } catch (err) {
+          notify('삭제 오류', err.message);
+        }
+      }
+    );
   };
 
   const toggleDbPick = (playerKey) => {
@@ -363,12 +496,14 @@ export default function MatchAssignmentScreen({
               sanitizeFirestoreData({
                 divisionId: targetDivId,
                 divisionName: currentStructure.name || '',
-                name: formatShortPlayerName(p.realName, p.resolvedGrade),
+                name: formatShortPlayerName(p.realName, p.resolvedGrade, p.gradePlus ? '+' : ''),
                 realName: p.realName || '',
                 clubName: p.club && p.club !== DEFAULT_CLUB_KEY ? p.club : '',
                 pin: p.pin || p.scorerPin || '',
                 gender: p.resolvedGender || 'male',
                 grade: p.resolvedGrade,
+                gradePlus: Boolean(p.gradePlus),
+                plusMinus: p.gradePlus ? '+' : '',
                 status: 'approved',
                 createdAt: serverTimestamp(),
               })
@@ -391,46 +526,82 @@ export default function MatchAssignmentScreen({
         setDbPickerVisible(false);
         notify('DB 불러오기 완료', `공용 선수 DB에서 ${toInsert.length}명이 대기 명단에 추가되었습니다.`);
       } else {
-        // 단체전 팀 즉석 편성
-        const members = pickedObjs.map((p) => ({
-          name: formatShortPlayerName(p.realName, p.resolvedGrade),
-          realName: p.realName,
-          gender: p.resolvedGender,
-          grade: p.resolvedGrade,
-          club: p.club && p.club !== DEFAULT_CLUB_KEY ? p.club : '',
-          pin: p.pin || p.scorerPin || '',
-        }));
+        // 단체전 팀 신규 편성 또는 기존 팀 수정 (기본 팀명: 단체1팀, 단체2팀...)
+        const members = [
+          ...customTeamMembers,
+          ...pickedObjs.map((p) => ({
+            name: formatShortPlayerName(p.realName, p.resolvedGrade, p.gradePlus ? '+' : ''),
+            realName: p.realName,
+            gender: p.resolvedGender,
+            grade: p.resolvedGrade,
+            gradePlus: Boolean(p.gradePlus),
+            plusMinus: p.gradePlus ? '+' : '',
+            club: p.club && p.club !== DEFAULT_CLUB_KEY ? p.club : '',
+            pin: p.pin || p.scorerPin || '',
+          })),
+        ];
+        if (members.length === 0) {
+          notify('선택 확인', '팀에 포함할 선수를 선택해 주세요.');
+          setDbImporting(false);
+          return;
+        }
         const check = validateTeamEntry(members, currentStructure);
-        const tName =
-          quickTeamName.trim() ||
-          `${members[0]?.club || '부여'} ${teamEntries.length + 1}팀`;
+        const tName = quickTeamName.trim() || editingTeamEntry?.teamName || getNextAutoTeamName();
+
+        const payload = sanitizeFirestoreData({
+          divisionId: editingTeamEntry?.divisionId || targetDivId,
+          divisionName: currentStructure.name || '',
+          teamName: tName,
+          clubName: members[0]?.club || '',
+          captainName: members[0]?.name || '',
+          captainRealName: members[0]?.realName || '',
+          captainPin: members[0]?.pin || '',
+          gradeSum: check.gradeSum,
+          members,
+          status: 'approved',
+          updatedAt: serverTimestamp(),
+        });
 
         const doSaveTeam = async () => {
-          await addDoc(collection(db, 'tournaments', tournament.id, 'entries_team'), {
-            divisionId: targetDivId,
-            divisionName: currentStructure.name,
-            teamName: tName,
-            clubName: members[0]?.club || '',
-            captainName: members[0]?.name || '',
-            captainRealName: members[0]?.realName || '',
-            captainPin: members[0]?.pin || '',
-            gradeSum: check.gradeSum,
-            members,
-            status: 'approved',
-            createdAt: serverTimestamp(),
-          });
-          setDoc(
-            doc(db, 'tournaments', tournament.id),
-            {
-              entrySummary: {
-                individual: (individualEntries || []).filter((e) => e.status !== 'rejected').length,
-                team: (teamEntries || []).filter((e) => e.status !== 'rejected').length + 1,
+          if (editingTeamEntry?.id) {
+            await updateDoc(
+              doc(db, 'tournaments', tournament.id, 'entries_team', editingTeamEntry.id),
+              payload
+            );
+            const updatedEntry = { ...editingTeamEntry, ...payload, id: editingTeamEntry.id };
+            setGroupsByStructure((prev) => {
+              const cur = prev[activeStructureId] || [];
+              return {
+                ...prev,
+                [activeStructureId]: cur.map((g) => ({
+                  ...g,
+                  entries: (g.entries || []).map((e) =>
+                    e.id === editingTeamEntry.id ? updatedEntry : e
+                  ),
+                })),
+              };
+            });
+            setDbPickerVisible(false);
+            setEditingTeamEntry(null);
+            notify('팀 수정 완료', `[${formatTeamWithMembers(updatedEntry)}] 정보가 수정되었습니다.`);
+          } else {
+            await addDoc(collection(db, 'tournaments', tournament.id, 'entries_team'), {
+              ...payload,
+              createdAt: serverTimestamp(),
+            });
+            setDoc(
+              doc(db, 'tournaments', tournament.id),
+              {
+                entrySummary: {
+                  individual: (individualEntries || []).filter((e) => e.status !== 'rejected').length,
+                  team: (teamEntries || []).filter((e) => e.status !== 'rejected').length + 1,
+                },
               },
-            },
-            { merge: true }
-          ).catch(() => {});
-          setDbPickerVisible(false);
-          notify('팀 편성 완료', `[${tName}] 팀이 단체전 대기 명단에 추가되었습니다.`);
+              { merge: true }
+            ).catch(() => {});
+            setDbPickerVisible(false);
+            notify('팀 편성 완료', `[${tName}] 팀이 단체전 대기 명단에 추가되었습니다.`);
+          }
         };
 
         if (!check.isValid) {
@@ -641,10 +812,10 @@ export default function MatchAssignmentScreen({
     await persistAssignment();
   };
 
-  // 대진표·매칭 슬롯용 짧은 표기: 박상일(6)
+  // 대진표·매칭 슬롯용 표기: 개인전 '박상일(6)', 단체전 '단체1팀(김태민5, 박상일6, 신사임당6 · 합17부)'
   const renderEntryLabel = (entry) => {
     if (currentStructure?.eventType === 'team') {
-      return `${entry.teamName} (합 ${entry.gradeSum ?? '-'}부)`;
+      return formatTeamWithMembers(entry);
     }
     const shortName = formatShortPlayerName(entry.realName || entry.name, entry.grade);
     return entry.clubName ? `${shortName} · ${entry.clubName}` : shortName;
@@ -689,10 +860,18 @@ export default function MatchAssignmentScreen({
         <TouchableOpacity style={styles.dbImportBtn} onPress={openDbPickerModal}>
           <Text style={styles.dbImportTxt}>
             {currentStructure.eventType === 'team'
-              ? '+ DB 선수로 팀 편성'
+              ? '+ 수동 팀 편성'
               : '👥 선수 DB 불러오기'}
           </Text>
         </TouchableOpacity>
+        {currentStructure.eventType === 'team' && (
+          <TouchableOpacity
+            style={styles.autoTeamBtn}
+            onPress={() => setAutoTeamWizardVisible(true)}
+          >
+            <Text style={styles.autoTeamTxt}>🪄 자동 팀편성 마법사</Text>
+          </TouchableOpacity>
+        )}
         <TouchableOpacity
           style={styles.wizardBtn}
           onPress={() => {
@@ -750,6 +929,37 @@ export default function MatchAssignmentScreen({
             ) : (
               unassignedEntries.map((entry) => {
                 const isPicked = picked?.entry.id === entry.id;
+                if (currentStructure.eventType === 'team') {
+                  return (
+                    <View
+                      key={entry.id}
+                      style={[styles.teamPoolItem, isPicked && styles.teamPoolItemPicked]}
+                    >
+                      <TouchableOpacity
+                        style={{ flex: 1 }}
+                        onPress={() => handleTapEntry(entry, null)}
+                      >
+                        <Text style={[styles.entryChipText, isPicked && styles.entryChipTextPicked]}>
+                          {renderEntryLabel(entry)}
+                        </Text>
+                      </TouchableOpacity>
+                      <View style={styles.inlineActionRow}>
+                        <TouchableOpacity
+                          style={styles.miniEditBtn}
+                          onPress={() => openEditTeamModal(entry)}
+                        >
+                          <Text style={styles.miniEditTxt}>수정</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.miniDelBtn}
+                          onPress={() => handleDeleteTeamEntry(entry)}
+                        >
+                          <Text style={styles.miniDelTxt}>삭제</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  );
+                }
                 return (
                   <TouchableOpacity
                     key={entry.id}
@@ -789,19 +999,39 @@ export default function MatchAssignmentScreen({
               group.entries.map((entry, idx) => {
                 const isPicked = picked?.entry.id === entry.id;
                 return (
-                  <TouchableOpacity
+                  <View
                     key={entry.id}
                     style={[styles.slotRow, isPicked && styles.slotRowPicked]}
-                    onPress={() => handleTapEntry(entry, group.groupId)}
                   >
-                    <Text style={styles.slotIndex}>{idx + 1}</Text>
-                    <Text style={styles.slotName}>{renderEntryLabel(entry)}</Text>
-                    <Text style={styles.swapHint}>
-                      {picked && picked.entry.id !== entry.id && picked.sourceGroupId
-                        ? '터치해 맞교환'
-                        : '선택'}
-                    </Text>
-                  </TouchableOpacity>
+                    <TouchableOpacity
+                      style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }}
+                      onPress={() => handleTapEntry(entry, group.groupId)}
+                    >
+                      <Text style={styles.slotIndex}>{idx + 1}</Text>
+                      <Text style={styles.slotName}>{renderEntryLabel(entry)}</Text>
+                      <Text style={styles.swapHint}>
+                        {picked && picked.entry.id !== entry.id && picked.sourceGroupId
+                          ? '맞교환'
+                          : '선택'}
+                      </Text>
+                    </TouchableOpacity>
+                    {currentStructure.eventType === 'team' && (
+                      <View style={[styles.inlineActionRow, { marginLeft: 8 }]}>
+                        <TouchableOpacity
+                          style={styles.miniEditBtn}
+                          onPress={() => openEditTeamModal(entry)}
+                        >
+                          <Text style={styles.miniEditTxt}>수정</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.miniDelBtn}
+                          onPress={() => handleDeleteTeamEntry(entry)}
+                        >
+                          <Text style={styles.miniDelTxt}>삭제</Text>
+                        </TouchableOpacity>
+                      </View>
+                    )}
+                  </View>
                 );
               })
             )}
@@ -816,6 +1046,21 @@ export default function MatchAssignmentScreen({
           </Text>
         </TouchableOpacity>
       </View>
+
+      {/* v11.1 단체전 자동 팀편성 마법사 모달 */}
+      {currentStructure.eventType === 'team' && (
+        <AutoTeamBuilderWizardModal
+          visible={autoTeamWizardVisible}
+          db={db}
+          tournament={tournament}
+          structure={currentStructure}
+          playerDB={playerDB}
+          existingTeams={currentPool}
+          individualEntriesCount={(individualEntries || []).filter((e) => e.status !== 'rejected').length}
+          onTeamsCreated={() => setPicked(null)}
+          onClose={() => setAutoTeamWizardVisible(false)}
+        />
+      )}
 
       {/* v10-3 개인전·단체전 공용 자동 조 편성 마법사 모달 */}
       <TeamAutoGroupWizardModal
@@ -840,21 +1085,45 @@ export default function MatchAssignmentScreen({
             <View style={styles.groupHeader}>
               <Text style={styles.modalTitle}>
                 {currentStructure.eventType === 'team'
-                  ? '👥 공용 DB 선수로 단체전 팀 편성'
+                  ? editingTeamEntry
+                    ? `✏️ 단체전 팀 수정 (${editingTeamEntry.teamName})`
+                    : '👥 공용 DB 선수로 단체전 팀 편성'
                   : '👥 공용 선수 DB에서 참가자 불러오기'}
               </Text>
-              <TouchableOpacity onPress={() => setDbPickerVisible(false)}>
+              <TouchableOpacity onPress={() => { setDbPickerVisible(false); setEditingTeamEntry(null); }}>
                 <Text style={{ fontSize: 16, fontWeight: '700', color: '#64748B' }}>✕</Text>
               </TouchableOpacity>
             </View>
 
             {currentStructure.eventType === 'team' && (
-              <TextInput
-                style={styles.modalInput}
-                placeholder="편성할 팀명 입력 (예: 부여굿뜨래 A)"
-                value={quickTeamName}
-                onChangeText={setQuickTeamName}
-              />
+              <>
+                <TextInput
+                  style={styles.modalInput}
+                  placeholder={`팀명 입력 (미입력 시 '${editingTeamEntry?.teamName || getNextAutoTeamName()}' 자동 명명)`}
+                  value={quickTeamName}
+                  onChangeText={setQuickTeamName}
+                />
+                {customTeamMembers.length > 0 && (
+                  <View style={styles.filterSection}>
+                    <Text style={styles.filterSectionLabel}>직접 신청 팀원 (터치 시 제외)</Text>
+                    <View style={styles.chipWrap}>
+                      {customTeamMembers.map((cm, cIdx) => (
+                        <TouchableOpacity
+                          key={`cm-${cIdx}`}
+                          style={[styles.entryChip, styles.entryChipPicked]}
+                          onPress={() =>
+                            setCustomTeamMembers((prev) => prev.filter((_, i) => i !== cIdx))
+                          }
+                        >
+                          <Text style={[styles.entryChipText, styles.entryChipTextPicked]}>
+                            {cm.name} ✕
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  </View>
+                )}
+              </>
             )}
 
             {/* 검색창 + 부서조건/DB전체 전환 */}
@@ -989,25 +1258,32 @@ export default function MatchAssignmentScreen({
                   </View>
                 )}
 
-                {currentStructure.eventType === 'individual' && existingIndNameSet.size > 0 && (
+                {((currentStructure.eventType === 'individual' && existingIndNameSet.size > 0) ||
+                  (currentStructure.eventType === 'team' && Object.keys(assignedTeamMap).length > 0)) && (
                   <TouchableOpacity
                     style={[styles.genderMiniBtn, dbHideExisting && styles.genderMiniBtnOn]}
                     onPress={() => setDbHideExisting((v) => !v)}
                   >
                     <Text style={[styles.genderMiniTxt, dbHideExisting && { color: '#FFF' }]}>
-                      {dbHideExisting ? '미등록만 표시 중' : '미등록만 보기'}
+                      {currentStructure.eventType === 'team'
+                        ? dbHideExisting
+                          ? '미배정만 표시 중'
+                          : '미배정 선수만 보기'
+                        : dbHideExisting
+                        ? '미등록만 표시 중'
+                        : '미등록만 보기'}
                     </Text>
                   </TouchableOpacity>
                 )}
               </View>
 
               <Text style={{ fontSize: 12, color: '#1D4ED8', fontWeight: '800', marginTop: 6 }}>
-                총 선택됨: {dbPickedNames.length}명 / 표시 목록: {dbPickerCandidates.length}명
-                {currentStructure.eventType === 'team' ? ' (3~4명 선택 권장)' : ''}
+                총 선택됨: {dbPickedNames.length + customTeamMembers.length}명 / 표시 목록: {dbPickerCandidates.length}명
+                {currentStructure.eventType === 'team' ? ' (3~4명 선택 권장 · 타 팀 소속 선수는 중복 선택 차단)' : ''}
               </Text>
             </View>
 
-            {/* 4) 후보 선수 목록 */}
+            {/* 4) 후보 선수 목록 (단체전: 이름·부수·팀이름 표시 & 타 팀 중복 차단) */}
             <ScrollView style={{ maxHeight: 260 }}>
               {dbPickerCandidates.length === 0 ? (
                 <Text style={{ color: '#94A3B8', textAlign: 'center', paddingVertical: 20 }}>
@@ -1017,7 +1293,18 @@ export default function MatchAssignmentScreen({
                 <View style={styles.chipWrap}>
                   {dbPickerCandidates.map((p, idx) => {
                     const alreadyAdded = isPlayerAlreadyRegistered(p);
+                    const assignedTeamName = getPlayerAssignedTeamName(p);
                     const checked = dbPickedNames.includes(p.name);
+                    const isTeamMode = currentStructure.eventType === 'team';
+                    const suffix = isTeamMode
+                      ? assignedTeamName
+                        ? ` · ${assignedTeamName}`
+                        : p.teamName
+                        ? ` · ${p.teamName}`
+                        : ''
+                      : p.club && p.club !== DEFAULT_CLUB_KEY
+                      ? ` · ${p.club}`
+                      : '';
                     return (
                       <TouchableOpacity
                         key={`dbp-${p.name}-${idx}`}
@@ -1036,9 +1323,15 @@ export default function MatchAssignmentScreen({
                             alreadyAdded && { color: '#94A3B8' },
                           ]}
                         >
-                          {alreadyAdded ? '등록됨 · ' : checked ? '✓ ' : '+ '}
+                          {alreadyAdded
+                            ? isTeamMode
+                              ? '🔒 '
+                              : '등록됨 · '
+                            : checked
+                            ? '✓ '
+                            : '+ '}
                           {formatPlayerDbLabel(p)}
-                          {p.club && p.club !== DEFAULT_CLUB_KEY ? ` · ${p.club}` : ''}
+                          {suffix}
                         </Text>
                       </TouchableOpacity>
                     );
@@ -1051,24 +1344,26 @@ export default function MatchAssignmentScreen({
               <TouchableOpacity
                 disabled={dbImporting}
                 style={[styles.clearBtn, { flex: 1, alignItems: 'center', backgroundColor: '#E2E8F0' }]}
-                onPress={() => setDbPickerVisible(false)}
+                onPress={() => { setDbPickerVisible(false); setEditingTeamEntry(null); }}
               >
                 <Text style={{ fontWeight: '700', color: '#334155' }}>취소</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                disabled={dbImporting || dbPickedNames.length === 0}
+                disabled={dbImporting || dbPickedNames.length + customTeamMembers.length === 0}
                 style={[
                   styles.confirmBtn,
                   { flex: 2, paddingVertical: 11 },
-                  (dbImporting || dbPickedNames.length === 0) && { opacity: 0.6 },
+                  (dbImporting || dbPickedNames.length + customTeamMembers.length === 0) && { opacity: 0.6 },
                 ]}
                 onPress={handleConfirmDbImport}
               >
                 <Text style={styles.confirmBtnText}>
                   {dbImporting
-                    ? '불러오는 중...'
+                    ? '저장 중...'
                     : currentStructure.eventType === 'team'
-                    ? `팀 편성 완료 (${dbPickedNames.length}명)`
+                    ? editingTeamEntry
+                      ? `팀 수정 저장 (${dbPickedNames.length + customTeamMembers.length}명)`
+                      : `팀 편성 완료 (${dbPickedNames.length}명)`
                     : `선택 선수 ${dbPickedNames.length}명 불러오기`}
                 </Text>
               </TouchableOpacity>
@@ -1109,6 +1404,8 @@ const styles = StyleSheet.create({
   toolbar: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, padding: 10, backgroundColor: '#FFF', borderBottomWidth: 1, borderColor: '#E2E8F0' },
   dbImportBtn: { backgroundColor: '#7C3AED', paddingHorizontal: 11, paddingVertical: 9, borderRadius: 8 },
   dbImportTxt: { color: '#FFF', fontWeight: '700', fontSize: 12 },
+  autoTeamBtn: { backgroundColor: '#0D9488', paddingHorizontal: 12, paddingVertical: 9, borderRadius: 8 },
+  autoTeamTxt: { color: '#FFF', fontWeight: '800', fontSize: 12 },
   wizardBtn: { backgroundColor: '#6D28D9', paddingHorizontal: 12, paddingVertical: 9, borderRadius: 8 },
   wizardBtnTxt: { color: '#FFF', fontWeight: '800', fontSize: 12 },
   autoBtn: { backgroundColor: '#2563EB', paddingHorizontal: 11, paddingVertical: 9, borderRadius: 8 },
@@ -1167,5 +1464,24 @@ const styles = StyleSheet.create({
   genderMiniBtn: { paddingHorizontal: 8, paddingVertical: 5, borderRadius: 6, backgroundColor: '#FFF', borderWidth: 1, borderColor: '#CBD5E1' },
   genderMiniBtnOn: { backgroundColor: '#334155', borderColor: '#334155' },
   genderMiniTxt: { fontSize: 11, fontWeight: '700', color: '#475569' },
-  entryChipDisabled: { backgroundColor: '#F8FAFC', borderColor: '#E2E8F0', opacity: 0.7 },
+  entryChipDisabled: { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1', opacity: 0.7 },
+  teamPoolItem: {
+    width: '100%',
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderRadius: 8,
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#CBD5E0',
+    gap: 8,
+  },
+  teamPoolItemPicked: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
+  inlineActionRow: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  miniEditBtn: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#93C5FD' },
+  miniEditTxt: { fontSize: 11, fontWeight: '700', color: '#1D4ED8' },
+  miniDelBtn: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FCA5A5' },
+  miniDelTxt: { fontSize: 11, fontWeight: '700', color: '#DC2626' },
 });

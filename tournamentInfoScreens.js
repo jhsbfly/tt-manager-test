@@ -1036,6 +1036,7 @@ export function TournamentRegistrationScreen({
   // 참가 신청 폼 상태 (v10-2: 성명 + 부수 분리, 전화번호 제거 -> 4자리 PIN 단일화 + 선수 DB 자동완성)
   const [regRealName, setRegRealName] = useState('');
   const [regGrade, setRegGrade] = useState(6);
+  const [regGradePlus, setRegGradePlus] = useState(false);
   const [regGradeText, setRegGradeText] = useState('6');
   const [regGender, setRegGender] = useState('male');
   const [showDbSuggest, setShowDbSuggest] = useState(false);
@@ -1063,11 +1064,13 @@ export function TournamentRegistrationScreen({
   }, [regRealName, showDbSuggest, normalizedDbForReg]);
 
   const handlePickFromDbLegacy = (p) => {
-    const parsed = splitPlayerNameAndGrade(p.realName || p.name, p.grade);
+    const parsed = splitPlayerNameAndGrade(p.name || p.realName, p.grade);
     const gVal = p.grade !== null && p.grade !== undefined ? Number(p.grade) : parsed.grade ?? 6;
+    const isPlus = Boolean(p.gradePlus || p.plusMinus === '+' || parsed.plusMinus === '+');
     setRegRealName(p.realName || parsed.realName || p.name);
     setRegGrade(gVal);
-    setRegGradeText(gVal === 0 ? '선수부' : String(gVal));
+    setRegGradePlus(isPlus);
+    setRegGradeText(gVal === 0 ? `선수부${isPlus ? '+' : ''}` : `${gVal}${isPlus ? '+' : ''}`);
     setRegGender(p.gender === 'female' ? 'female' : 'male');
     setRegClub(p.club && p.club !== DEFAULT_CLUB_KEY ? p.club : '');
     setRegTeamName(p.teamName || '');
@@ -1176,13 +1179,15 @@ export function TournamentRegistrationScreen({
       return;
     }
 
-    const trimmedName = formatPlayerShortName(cleanReal, regGrade);
+    const trimmedName = formatPlayerShortName(cleanReal, regGrade, regGradePlus ? '+' : '');
 
     const newEntry = {
       id: `reg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: trimmedName,
       realName: cleanReal,
       grade: regGrade,
+      gradePlus: regGradePlus,
+      plusMinus: regGradePlus ? '+' : '',
       gender: regGender,
       club: regClub.trim() || DEFAULT_CLUB_KEY,
       teamName: regTeamName.trim(),
@@ -1523,7 +1528,7 @@ export function TournamentRegistrationScreen({
               <Text style={[styles.fieldLabel, { marginBottom: 0 }]}>성명 * (입력 시 공용 선수 DB 자동 검색)</Text>
               {regRealName.trim() !== '' && (
                 <Text style={{ fontSize: 11, fontWeight: '700', color: '#2563EB' }}>
-                  대진표 표기: {formatPlayerShortName(regRealName.trim(), regGrade)}
+                  대진표 표기: {formatPlayerShortName(regRealName.trim(), regGrade, regGradePlus ? '+' : '')}
                 </Text>
               )}
             </View>
@@ -1612,11 +1617,19 @@ export function TournamentRegistrationScreen({
                 onChangeText={(txt) => {
                   setRegGradeText(txt);
                   const s = txt.trim();
-                  if (!s) setRegGrade(null);
-                  else if (s.includes('선')) setRegGrade(0);
-                  else {
+                  const hasPlus = s.includes('+');
+                  if (!s) {
+                    setRegGrade(null);
+                    setRegGradePlus(false);
+                  } else if (s.includes('선')) {
+                    setRegGrade(0);
+                    setRegGradePlus(hasPlus);
+                  } else {
                     const n = parseInt(s.replace(/[^0-9]/g, ''), 10);
-                    if (!Number.isNaN(n)) setRegGrade(Math.max(0, Math.min(15, n)));
+                    if (!Number.isNaN(n)) {
+                      setRegGrade(Math.max(0, Math.min(15, n)));
+                      setRegGradePlus(hasPlus);
+                    }
                   }
                 }}
               />
@@ -1634,7 +1647,11 @@ export function TournamentRegistrationScreen({
                     ]}
                     onPress={() => {
                       setRegGrade(g.value);
-                      setRegGradeText(g.value === 0 ? '선수부' : String(g.value));
+                      setRegGradeText(
+                        g.value === 0
+                          ? `선수부${regGradePlus ? '+' : ''}`
+                          : `${g.value}${regGradePlus ? '+' : ''}`
+                      );
                     }}
                   >
                     <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFF' : '#334155' }}>
@@ -1643,6 +1660,30 @@ export function TournamentRegistrationScreen({
                   </TouchableOpacity>
                 );
               })}
+              <TouchableOpacity
+                style={[
+                  styles.smallTag,
+                  {
+                    marginRight: 0,
+                    paddingHorizontal: 14,
+                    borderColor: '#DC2626',
+                    backgroundColor: regGradePlus ? '#DC2626' : '#FEF2F2'
+                  }
+                ]}
+                onPress={() => {
+                  const target = regGrade === null ? 6 : regGrade;
+                  const nextPlus = !regGradePlus;
+                  if (regGrade === null) setRegGrade(target);
+                  setRegGradePlus(nextPlus);
+                  setRegGradeText(
+                    target === 0 ? `선수부${nextPlus ? '+' : ''}` : `${target}${nextPlus ? '+' : ''}`
+                  );
+                }}
+              >
+                <Text style={{ fontSize: 13, fontWeight: '800', color: regGradePlus ? '#FFFFFF' : '#DC2626' }}>
+                  {regGradePlus ? '✓ +' : '+'}
+                </Text>
+              </TouchableOpacity>
             </View>
 
             <Text style={styles.fieldLabel}>{t('regClubFieldLabel')}</Text>
@@ -2033,6 +2074,50 @@ export function TournamentBracketOverviewScreen({
     return leagueSessions.reduce((acc, g) => acc + (Array.isArray(g.players) ? g.players.length : 0), 0);
   }, [leagueSessions]);
 
+  const enhancedSummary = useMemo(() => {
+    if (!isEnhanced) return null;
+    let totalGroups = 0;
+    let totalInd = 0;
+    let totalTeams = 0;
+    activeStructures.forEach((str) => {
+      const groups = groupAssignmentsMap?.[str.structureId]?.groups || [];
+      totalGroups += groups.length;
+      groups.forEach((g) => {
+        const cnt = (g.entries || []).length;
+        if (str.eventType === 'team') totalTeams += cnt;
+        else totalInd += cnt;
+      });
+    });
+    return { totalGroups, totalInd, totalTeams };
+  }, [isEnhanced, activeStructures, groupAssignmentsMap]);
+
+  const formatOverviewTeamLabel = (e) => {
+    const tName = e.teamName || e.name || '팀';
+    const membersTxt = (e.members || [])
+      .map((m) => {
+        const parsed = splitPlayerNameAndGrade(m.realName || m.name, m.grade);
+        const rName = (m.realName || parsed.realName || m.name || '').trim();
+        const gVal =
+          m.grade !== null && m.grade !== undefined && m.grade !== ''
+            ? Number(m.grade)
+            : parsed.grade;
+        const pm = m.gradePlus || m.plusMinus === '+' || parsed.plusMinus === '+' ? '+' : '';
+        const gTxt =
+          gVal === null || Number.isNaN(gVal) ? '' : gVal === 0 ? `선${pm}` : `${gVal}${pm}`;
+        return `${rName}${gTxt}`;
+      })
+      .filter(Boolean)
+      .join(', ');
+    const sumTxt =
+      e.gradeSum !== null && e.gradeSum !== undefined && e.gradeSum !== ''
+        ? `합${e.gradeSum}부`
+        : '';
+    if (membersTxt && sumTxt) return `${tName}(${membersTxt} · ${sumTxt})`;
+    if (membersTxt) return `${tName}(${membersTxt})`;
+    if (sumTxt) return `${tName}(${sumTxt})`;
+    return tName;
+  };
+
   return (
     <View style={styles.screenContainer}>
       <TournamentTopNavBar
@@ -2050,7 +2135,13 @@ export function TournamentBracketOverviewScreen({
             {t('bracketOvTitle')}
           </Text>
           <Text style={{ fontSize: 13, color: '#666' }}>
-            {t('bracketOvSummary', { groups: leagueSessions.length, players: totalAssignedPlayers })}
+            {isEnhanced && enhancedSummary
+              ? `예선 총 ${enhancedSummary.totalGroups}개 조 · 배정 ${
+                  enhancedSummary.totalInd > 0 ? `개인 ${enhancedSummary.totalInd}명` : ''
+                }${enhancedSummary.totalInd > 0 && enhancedSummary.totalTeams > 0 ? ' / ' : ''}${
+                  enhancedSummary.totalTeams > 0 ? `단체 ${enhancedSummary.totalTeams}팀` : ''
+                }${enhancedSummary.totalInd === 0 && enhancedSummary.totalTeams === 0 ? '0명' : ''}`
+              : t('bracketOvSummary', { groups: leagueSessions.length, players: totalAssignedPlayers })}
           </Text>
         </View>
 
@@ -2084,10 +2175,10 @@ export function TournamentBracketOverviewScreen({
                           const namesText = entries
                             .map((e) =>
                               isTeam
-                                ? `${e.teamName}${e.gradeSum != null ? `(합${e.gradeSum}부)` : ''}`
+                                ? formatOverviewTeamLabel(e)
                                 : formatPlayerShortName(e.realName || e.name, e.grade)
                             )
-                            .join(', ');
+                            .join(isTeam ? '\n' : ', ');
                           return (
                             <View
                               key={g.groupId || gIdx}

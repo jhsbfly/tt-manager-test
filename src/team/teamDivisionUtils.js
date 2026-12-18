@@ -25,14 +25,44 @@ export const getShortGradeText = (value) => {
   return num === 0 ? '선' : String(num);
 };
 
-// 대진표·매칭용 짧은 선수 표기: 박상일(6), 홍길동(선)
-export const formatShortPlayerName = (name, grade) => {
+// 대진표·매칭용 짧은 선수 표기: 박상일(6), 김태민(5+), 홍길동(선)
+export const formatShortPlayerName = (name, grade, plusMinus = '') => {
   const clean = String(name || '').trim();
   if (!clean) return '';
-  // 이미 '(6)' 또는 '(선)' 형태가 붙어 있으면 그대로 유지
-  if (/\((선|\d+[+-]?)\)$/.test(clean)) return clean;
+  // 이미 '(6)' 또는 '(5+)' 또는 '(선)' 형태가 붙어 있으면 그대로 유지
+  if (/\((선\+?\s*|\d+[+-]?)\)$/.test(clean)) return clean;
   const gTxt = getShortGradeText(grade);
-  return gTxt !== '' ? `${clean}(${gTxt})` : clean;
+  const pm = plusMinus === true ? '+' : String(plusMinus || '');
+  return gTxt !== '' ? `${clean}(${gTxt}${pm})` : clean;
+};
+
+// 단체전 팀 표기: 팀이름(김태민5+, 박상일6, 신사임당6 · 합17부)
+export const formatTeamWithMembers = (entry) => {
+  if (!entry) return '';
+  const tName = entry.teamName || entry.name || '팀';
+  const members = Array.isArray(entry.members) ? entry.members : [];
+  const memberStr = members
+    .map((m) => {
+      const rawName = String(m.name || '');
+      const pure = String(m.realName || rawName)
+        .replace(/\((선수부|선|\d+[+-]?부?|\d+부?[+-]?)\)\s*$/g, '')
+        .trim();
+      const gTxt = getShortGradeText(m.grade);
+      const pm =
+        m.gradePlus === true || m.plusMinus === '+' || rawName.includes('+') ? '+' : '';
+      return `${pure}${gTxt}${pm}`;
+    })
+    .filter(Boolean)
+    .join(', ');
+  const sumTxt =
+    entry.gradeSum !== null && entry.gradeSum !== undefined && entry.gradeSum !== ''
+      ? `합${entry.gradeSum}부`
+      : '';
+
+  if (memberStr && sumTxt) return `${tName}(${memberStr} · ${sumTxt})`;
+  if (memberStr) return `${tName}(${memberStr})`;
+  if (sumTxt) return `${tName}(${sumTxt})`;
+  return tName;
 };
 
 export const isGradeInRange = (gradeValue, minGrade, maxGrade) => {
@@ -168,7 +198,7 @@ export const validateTeamEntry = (members, division) => {
 
 // 7. 단체전 빈 매치(세부 경기 슬롯) 생성
 export const createInitialTeamMatch = ({ matchId, stage, groupId = null, teamA, teamB, formatId }) => {
-  const format = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SDS;
+  const format = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
   return {
     matchId,
     stage,
@@ -358,7 +388,7 @@ export const autoMatchEntriesToGroups = (entries, structure) => {
 
 // 12. 조별 예선 라운드로빈(리그전) 매치 일괄 생성
 export const generateTeamLeagueMatches = (groups = [], structure) => {
-  const formatId = structure?.teamConfig?.formatId || 'BO3_SDS';
+  const formatId = structure?.teamConfig?.formatId || 'BO3_SSS';
   const matches = [];
 
   groups.forEach((group) => {
@@ -410,7 +440,7 @@ export const generateTeamKnockoutBracket = (advancingTeams = [], structure) => {
   const totalTeams = advancingTeams.length;
   if (totalTeams < 2) return [];
 
-  const formatId = structure?.teamConfig?.formatId || 'BO3_SDS';
+  const formatId = structure?.teamConfig?.formatId || 'BO3_SSS';
 
   let bracketSize = 2;
   while (bracketSize < totalTeams) bracketSize *= 2;
