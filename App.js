@@ -908,7 +908,8 @@ export default function App() {
             'entries_individual',
             'entries_team',
             'group_assignments',
-            'team_leagues'
+            'team_leagues',
+            'ind_divisions'
           ];
           await Promise.allSettled(
             subCols.map(async (subName) => {
@@ -2132,13 +2133,20 @@ export default function App() {
               db={db}
               authUser={currentUser}
               onCancel={() => setLobbyScreen('lobby')}
-              onCreated={(newId) => {
+              onCreated={(newId, meta = {}) => {
                 setLobbyScreen('lobby');
                 setSelectedTournamentId(newId);
-                setActiveTourneyTab('overview');
-                setPlaySubView('hub');
                 setRegModeTab('enhanced');
-                setOperationStep('structure');
+                // v11.0: 약식대회는 개설 직후 바로 2단계 선수·팀 매칭(자동 조 편성 마법사)으로 직행!
+                if (meta?.isQuick) {
+                  setActiveTourneyTab('operation');
+                  setOperationStep('assignment');
+                  setPlaySubView('teamDivision');
+                } else {
+                  setActiveTourneyTab('overview');
+                  setOperationStep('structure');
+                  setPlaySubView('teamDivision');
+                }
               }}
             />
           </View>
@@ -2215,26 +2223,13 @@ export default function App() {
                     style={{
                       backgroundColor: '#2563EB',
                       paddingVertical: 10,
-                      paddingHorizontal: 15,
-                      borderRadius: 11
-                    }}
-                    onPress={() => setCreateTourneyModalVisible(true)}
-                  >
-                    <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>
-                      {t('createTourneyBtn')}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={{
-                      backgroundColor: '#7C3AED',
-                      paddingVertical: 10,
-                      paddingHorizontal: 15,
+                      paddingHorizontal: 16,
                       borderRadius: 11
                     }}
                     onPress={() => setLobbyScreen('createEnhanced')}
                   >
                     <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '700' }}>
-                      {t('createEnhancedTourneyBtn')}
+                      {t('createTourneyBtn')}
                     </Text>
                   </TouchableOpacity>
                   <TouchableOpacity
@@ -2350,22 +2345,38 @@ export default function App() {
                           >
                             {item.name}
                           </Text>
-                          {Array.isArray(item.divisions) && item.divisions.length > 0 && (
-                            <View
-                              style={{
-                                backgroundColor: '#F3E8FF',
-                                borderWidth: 1,
-                                borderColor: '#D8B4FE',
-                                paddingHorizontal: 8,
-                                paddingVertical: 2,
-                                borderRadius: 999
-                              }}
-                            >
-                              <Text style={{ fontSize: 11, fontWeight: '700', color: '#7C3AED' }}>
-                                {t('enhancedTourneyBadge')}
-                              </Text>
-                            </View>
-                          )}
+                          {Array.isArray(item.divisions) && item.divisions.length > 0 && (() => {
+                            const isQuickInd =
+                              item.tournamentPreset === 'quick_individual' ||
+                              (item.divisions.length === 1 && item.divisions[0]?.eventType === 'individual');
+                            const isQuickTeam =
+                              item.tournamentPreset === 'quick_team' ||
+                              (item.divisions.length === 1 && item.divisions[0]?.eventType === 'team');
+                            const bg = isQuickInd ? '#EFF6FF' : isQuickTeam ? '#ECFDF5' : '#F3E8FF';
+                            const bd = isQuickInd ? '#93C5FD' : isQuickTeam ? '#6EE7B7' : '#D8B4FE';
+                            const fg = isQuickInd ? '#1D4ED8' : isQuickTeam ? '#047857' : '#7C3AED';
+                            const label = isQuickInd
+                              ? t('quickIndBadge')
+                              : isQuickTeam
+                              ? t('quickTeamBadge')
+                              : t('enhancedTourneyBadge');
+                            return (
+                              <View
+                                style={{
+                                  backgroundColor: bg,
+                                  borderWidth: 1,
+                                  borderColor: bd,
+                                  paddingHorizontal: 8,
+                                  paddingVertical: 2,
+                                  borderRadius: 999
+                                }}
+                              >
+                                <Text style={{ fontSize: 11, fontWeight: '700', color: fg }}>
+                                  {label}
+                                </Text>
+                              </View>
+                            );
+                          })()}
                           {Boolean(item.isClosed) && (
                             <View style={styles.statusBadgeClosed}>
                               <Text style={{ fontSize: 11, fontWeight: '700', color: '#FFFFFF' }}>
@@ -2411,8 +2422,15 @@ export default function App() {
                             }}
                           >
                             <Text style={{ fontSize: 12, color: '#047857', fontWeight: '600' }}>
-                              {t('confirmedCountText', { count: approvedCnt })}
-                              {isAdmin && pendingCnt > 0 ? t('pendingCountSuffix', { count: pendingCnt }) : ''}
+                              {item.entrySummary
+                                ? `👥 확정 개인 ${item.entrySummary.individual || 0}명${
+                                    (item.entrySummary.team || 0) > 0 || item.enableTeam
+                                      ? ` · 단체 ${item.entrySummary.team || 0}팀`
+                                      : ''
+                                  }`
+                                : `${t('confirmedCountText', { count: approvedCnt })}${
+                                    isAdmin && pendingCnt > 0 ? t('pendingCountSuffix', { count: pendingCnt }) : ''
+                                  }`}
                             </Text>
                           </View>
                         </View>
@@ -2514,7 +2532,8 @@ export default function App() {
     const handleSelectTopTab = (nextTab) => {
       setActiveTourneyTab(nextTab);
       if (nextTab === 'play') {
-        setPlaySubView('hub');
+        // v10-3: 단체전·오픈 대회는 대회보기 클릭 시 편성된 부서 통합 화면으로 바로 직행
+        setPlaySubView(isEnhancedTournament ? 'teamDivision' : 'hub');
       }
     };
 
@@ -2671,11 +2690,12 @@ export default function App() {
       );
     }
 
-    // 메뉴 3: 전체 대진표 현황 (1조: 홍길동1, 김철수2... 조별 편성 표)
+    // 메뉴 3: 전체 대진표 현황 (1조: 홍길동1, 김철수2... + 오픈·단체전 부서별 편성 표)
     if (activeTourneyTab === 'bracketOverview') {
       return (
         <TournamentBracketOverviewScreen
           tournament={activeTournament}
+          groupAssignmentsMap={groupAssignmentsMap}
           onSelectTab={handleSelectTopTab}
           onBackToList={handleBackToTournamentList}
         />
@@ -2721,6 +2741,10 @@ export default function App() {
             LegacyIndividualLeagueScreen={LeagueScreen}
             LegacyIndividualBracketScreen={TournamentScreen}
             onBackToHub={() => setPlaySubView('hub')}
+            onGoToMatching={() => {
+              setActiveTourneyTab('operation');
+              setOperationStep('assignment');
+            }}
           />
         </View>
       );

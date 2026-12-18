@@ -1545,6 +1545,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
   const canEditTourney = isAdmin && !isClosed;
   const canFullSync = !isClosed && (isAdmin || isStaffScorer || (isPlayerScorer && playerScorer?.scope === 'all'));
   const {
+    indDivisionId = null,
     globalPlayers,
     leagueSessions,
     tourneySessions,
@@ -1556,6 +1557,22 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     lastTourneySyncAt = 0,
     showSaveToast
   } = useContext(TournamentContext);
+
+  const getTargetTourneyDocRef = useCallback(
+    () =>
+      indDivisionId
+        ? doc(db, 'tournaments', activeTourneyId, 'ind_divisions', indDivisionId)
+        : doc(db, 'tournaments', activeTourneyId),
+    [activeTourneyId, indDivisionId]
+  );
+
+  const getScopedBracketDocId = useCallback(
+    (divisionName) =>
+      indDivisionId
+        ? `${toSafeDocId(indDivisionId)}__${toSafeDocId(divisionName)}`
+        : toSafeDocId(divisionName),
+    [indDivisionId]
+  );
 
   const lockMinutes = selfScoreLockMinutes !== undefined ? Number(selfScoreLockMinutes) : 5;
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -1630,7 +1647,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
       return;
     }
     const divisionKey = baseActiveSession.name;
-    const bracketRef = doc(db, 'tournaments', activeTourneyId, 'brackets', toSafeDocId(divisionKey));
+    const bracketRef = doc(db, 'tournaments', activeTourneyId, 'brackets', getScopedBracketDocId(divisionKey));
 
     // 관전자 절약 모드: 실시간 구독 대신 getDoc 1회 조회 (새로고침 버튼 누를 때 재조회)
     if (!shouldUseLiveSync) {
@@ -1720,14 +1737,14 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
 
         await Promise.all([
           setDoc(
-            doc(db, 'tournaments', activeTourneyId),
+            getTargetTourneyDocRef(),
             {
               tourneySessions: serializedSessions,
               updatedAt: serverTimestamp()
             },
             { merge: true }
           ),
-          setDoc(doc(db, 'tournaments', activeTourneyId, 'brackets', toSafeDocId(division)), {
+          setDoc(doc(db, 'tournaments', activeTourneyId, 'brackets', getScopedBracketDocId(division)), {
             division,
             sessionId: targetSession.id,
             size: targetSession.size || 4,
@@ -1829,7 +1846,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
       }
       if (activeTourneyId && targetSession.name) {
         deleteDoc(
-          doc(db, 'tournaments', activeTourneyId, 'brackets', toSafeDocId(targetSession.name))
+          doc(db, 'tournaments', activeTourneyId, 'brackets', getScopedBracketDocId(targetSession.name))
         ).catch(() => {});
       }
     };
@@ -2125,12 +2142,12 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
       setIsSavingWinner(true);
       setSyncStatus('saving');
       try {
-        const tourneyRef = doc(db, 'tournaments', activeTourneyId);
+        const tourneyRef = getTargetTourneyDocRef();
         let committedSession = null;
 
         await runTransaction(db, async (tx) => {
           const snap = await tx.get(tourneyRef);
-          if (!snap.exists() || snap.data()?.isClosed) return;
+          if (!snap.exists() || isClosed || snap.data()?.isClosed) return;
           const serverSessions = deserializeTourneySessionsFromFirestore(snap.data().tourneySessions);
           const nextSessions = serverSessions.map((s) => {
             if (s.id !== activeSession.id) return s;
@@ -2217,7 +2234,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
         // 관전용 서브컬렉션(brackets/{division})도 동기화
         if (committedSession) {
           await setDoc(
-            doc(db, 'tournaments', activeTourneyId, 'brackets', toSafeDocId(committedSession.name)),
+            doc(db, 'tournaments', activeTourneyId, 'brackets', getScopedBracketDocId(committedSession.name)),
             {
               division: committedSession.name,
               sessionId: committedSession.id,
@@ -2266,13 +2283,13 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     if (!canEditTourney || !activeTourneyId || !activeSession) return;
     setSyncStatus('saving');
     try {
-      const tourneyRef = doc(db, 'tournaments', activeTourneyId);
+      const tourneyRef = getTargetTourneyDocRef();
       const now = Date.now();
       let committedSession = null;
 
       await runTransaction(db, async (tx) => {
         const snap = await tx.get(tourneyRef);
-        if (!snap.exists() || snap.data()?.isClosed) return;
+        if (!snap.exists() || isClosed || snap.data()?.isClosed) return;
         const serverSessions = deserializeTourneySessionsFromFirestore(snap.data().tourneySessions);
         const nextSessions = serverSessions.map((s) => {
           if (s.id !== activeSession.id) return s;
@@ -2313,7 +2330,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
 
       if (committedSession) {
         await setDoc(
-          doc(db, 'tournaments', activeTourneyId, 'brackets', toSafeDocId(committedSession.name)),
+          doc(db, 'tournaments', activeTourneyId, 'brackets', getScopedBracketDocId(committedSession.name)),
           {
             division: committedSession.name,
             sessionId: committedSession.id,

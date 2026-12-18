@@ -2005,12 +2005,18 @@ export function TournamentRegistrationScreen({
 // =========================================================
 export function TournamentBracketOverviewScreen({
   tournament,
+  groupAssignmentsMap = {},
   onSelectTab,
   onBackToList
 }) {
   const { t } = useContext(TranslationContext);
   const authCtx = useContext(AuthContext) || {};
   const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
+  const isEnhanced = Array.isArray(tournament?.divisions) && tournament.divisions.length > 0;
+  const activeStructures = useMemo(
+    () => (tournament?.matchStructures || []).filter((s) => s.isActive !== false),
+    [tournament?.matchStructures]
+  );
 
   const leagueSessions = useMemo(
     () => (Array.isArray(tournament?.leagueSessions) ? tournament.leagueSessions : []),
@@ -2048,7 +2054,81 @@ export function TournamentBracketOverviewScreen({
           </Text>
         </View>
 
+        {/* v10-3 오픈·단체전 부서별 확정 조편성 요약 */}
+        {isEnhanced && (
+          <View style={{ marginBottom: 16 }}>
+            <Text style={styles.sectionTitle}>🤝 부서별 확정 조 편성 현황 ({activeStructures.length}개 부서)</Text>
+            {activeStructures.length === 0 ? (
+              <View style={styles.cardBox}>
+                <Text style={{ color: '#888', fontSize: 13 }}>
+                  아직 [구조화·매칭]에서 확정된 부서 편성이 없습니다.
+                </Text>
+              </View>
+            ) : (
+              activeStructures.map((str) => {
+                const groups = groupAssignmentsMap?.[str.structureId]?.groups || [];
+                const isTeam = str.eventType === 'team';
+                return (
+                  <View key={str.structureId} style={styles.cardBox}>
+                    <Text style={{ fontSize: 15, fontWeight: '800', color: isTeam ? '#7C3AED' : '#1D4ED8', marginBottom: 8 }}>
+                      [{isTeam ? '단체전' : '개인전'}] {str.name} ({groups.length}개 조)
+                    </Text>
+                    {groups.length === 0 ? (
+                      <Text style={{ fontSize: 12.5, color: '#94A3B8' }}>
+                        아직 조편성 매칭이 확정되지 않았습니다.
+                      </Text>
+                    ) : (
+                      <View style={[styles.groupTableContainer, { marginBottom: 0 }]}>
+                        {groups.map((g, gIdx) => {
+                          const entries = g.entries || [];
+                          const namesText = entries
+                            .map((e) =>
+                              isTeam
+                                ? `${e.teamName}${e.gradeSum != null ? `(합${e.gradeSum}부)` : ''}`
+                                : formatPlayerShortName(e.realName || e.name, e.grade)
+                            )
+                            .join(', ');
+                          return (
+                            <View
+                              key={g.groupId || gIdx}
+                              style={[
+                                styles.groupTableRow,
+                                gIdx === groups.length - 1 && { borderBottomWidth: 0 }
+                              ]}
+                            >
+                              <View
+                                style={[
+                                  styles.groupTableCellGroup,
+                                  isTeam && { backgroundColor: '#F3E8FF' }
+                                ]}
+                              >
+                                <Text style={{ fontSize: 14, fontWeight: 'bold', color: isTeam ? '#7C3AED' : '#1A73E8' }}>
+                                  {g.groupName}
+                                </Text>
+                                <Text style={{ fontSize: 11, color: '#666', marginTop: 2 }}>
+                                  ({entries.length}{isTeam ? '팀' : '명'})
+                                </Text>
+                              </View>
+                              <View style={styles.groupTableCellPlayers}>
+                                <Text style={{ fontSize: 13.5, color: '#1E293B', lineHeight: 21, fontWeight: '600' }}>
+                                  {namesText || '배정 인원 없음'}
+                                </Text>
+                              </View>
+                            </View>
+                          );
+                        })}
+                      </View>
+                    )}
+                  </View>
+                );
+              })
+            )}
+          </View>
+        )}
+
         {/* 1. 예선 리그 조별 편성 표 */}
+        {!isEnhanced && (
+        <>
         <Text style={styles.sectionTitle}>{t('bracketOvLeagueTitle')}</Text>
         {leagueSessions.length === 0 ? (
           <View style={styles.cardBox}>
@@ -2146,6 +2226,9 @@ export function TournamentBracketOverviewScreen({
             );
           })}
         </View>
+
+        </>
+        )}
 
         {/* 하단 대회보기 바로가기 버튼 */}
         <TouchableOpacity

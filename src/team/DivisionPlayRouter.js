@@ -1,14 +1,446 @@
 // src/team/DivisionPlayRouter.js
-// v10-1 부서 통합 진행 라우터: 개인전 부서는 v9-1 League/Tournament 화면으로, 단체전 부서는 TeamTournamentBoardScreen으로 안전 분기
-import React, { useState, useMemo } from 'react';
-import { View, Text, TouchableOpacity, ScrollView, StyleSheet } from 'react-native';
+// v10-3 부서 통합 진행 라우터:
+// - 단체전 부서 -> TeamTournamentBoardScreen
+// - 개인전 부서 -> ind_divisions/{structureId} 전용 TournamentContext 브릿지로 기존 v9-1 League/Tournament 화면 100% 재사용
+//   (2단계 매칭에서 확정한 1조, 2조, 3조가 그대로 기본 로드되며 수정 후 경기 시작 가능)
+
+import React, { useState, useEffect, useMemo, useCallback, useContext } from 'react';
+import { View, Text, TouchableOpacity, ActivityIndicator, StyleSheet } from 'react-native';
+import {
+  doc,
+  getDoc,
+  setDoc,
+  onSnapshot,
+  runTransaction,
+} from 'firebase/firestore';
 
 import TeamTournamentBoardScreen from './TeamTournamentBoardScreen';
+import { formatShortPlayerName } from './teamDivisionUtils';
 import {
   buildGroupLeagueScorecardsHtml,
   buildMatchOrderAndScorecardHtml,
   printHtmlDocument,
 } from './teamPrintUtils';
+import {
+  TournamentContext,
+  AuthContext,
+  TranslationContext,
+  getMatchScoreLockState,
+  createDefaultTourneySessions,
+  serializeTourneySessionsForFirestore,
+  deserializeTourneySessionsFromFirestore,
+  showNotice,
+} from '../../appUtils';
+
+// 개인전 부서 전용 Firestore(tournaments/{tId}/ind_divisions/{structureId}) <-> v9-1 League/Tournament Context 브릿지
+function IndividualDivisionBridge({
+  db,
+  tournament,
+  structure,
+  assignedGroups = [],
+  indStageTab,
+  LegacyIndividualLeagueScreen,
+  LegacyIndividualBracketScreen,
+  onBackToHub,
+}) {
+  const { t } = useContext(TranslationContext);
+  const authCtx = useContext(AuthContext) || {};
+  const parentCtx = useContext(TournamentContext) || {};
+
+  const tournamentId = tournament?.id;
+  const structureId = structure?.structureId;
+  const shouldUseLiveSync = parentCtx.shouldUseLiveSync ?? true;
+  const lastTourneySyncAt = parentCtx.lastTourneySyncAt ?? 0;
+
+  const [divDoc, setDivDoc] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [divSyncStatus, setDivSyncStatus] = useState('saved');
+
+  // group_assignments 기반 초기 leagueSessions 생성 (미배정 직행 시 기본 1조 제공)
+  const fallbackLeagueSessions = useMemo(() => {
+    if (!assignedGroups || assignedGroups.length === 0) {
+      return [{ id: 'G1', name: '1조', players: [], matches: [], tieBreakers: {}, isLocked: false }];
+    }
+    return assignedGroups.map((g) => ({
+      id: g.groupId,
+      name: g.groupName,
+      players: (g.entries || []).map((e) => formatShortPlayerName(e.realName || e.name, e.grade)),
+      matches: [],
+      tieBreakers: {},
+      isLocked: false,
+    }));
+  }, [assignedGroups]);
+
+  const fallbackTourneySessions = useMemo(() => createDefaultTourneySessions(t), [t]);
+
+  useEffect(() => {
+    if (!db || !tournamentId || !structureId) {
+      setLoading(false);
+      return;
+    }
+    const indRef = doc(db, 'tournaments', tournamentId, 'ind_divisions', structureId);
+
+    const handleSnapData = (snap) => {
+      if (snap.exists()) {
+        const d = snap.data();
+        setDivDoc({
+          ...d,
+          leagueSessions:
+            Array.isArray(d.leagueSessions) && d.leagueSessions.length > 0
+              ? d.leagueSessions
+              : fallbackLeagueSessions,
+          tourneySessions: (() => {
+            const ds = deserializeTourneySessionsFromFirestore(d.tourneySessions);
+            return ds.length > 0 ? ds : fallbackTourneySessions;
+          })(),
+        });
+      } else {
+        setDivDoc({
+          structureId,
+          divisionName: structure.name,
+          leagueSessions: fallbackLeagueSessions,
+          tourneySessions: fallbackTourneySessions,
+          rankingSystem: tournament?.rankingSystem || 'wins',
+          savedBrackets: [],
+        });
+      }
+      setLoading(false);
+    };
+
+    if (!shouldUseLiveSync) {
+      let cancelled = false;
+      getDoc(indRef)
+        .then((snap) => {
+          if (!cancelled) handleSnapData(snap);
+        })
+        .catch(() => {
+          if (!cancelled) setLoading(false);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const unsub = onSnapshot(
+      indRef,
+      (snap) => handleSnapData(snap),
+      () => setLoading(false)
+    );
+    return () => unsub();
+  }, [db, tournamentId, structureId, shouldUseLiveSync, lastTourneySyncAt, fallbackLeagueSessions, fallbackTourneySessions]);
+
+  const leagueSessions = divDoc?.leagueSessions || fallbackLeagueSessions;
+  const tourneySessions = divDoc?.tourneySessions || fallbackTourneySessions;
+  const rankingSystem = divDoc?.rankingSystem || tournament?.rankingSystem || 'wins';
+  const savedBrackets = divDoc?.savedBrackets || [];
+
+  const ensureAndUpdateIndDoc = useCallback(
+    async (patch) => {
+      if (!tournamentId || !structureId || tournament?.isClosed) return;
+      setDivSyncStatus('saving');
+      try {
+        await setDoc(
+          doc(db, 'tournaments', tournamentId, 'ind_divisions', structureId),
+          {
+            structureId,
+            divisionName: structure.name,
+            ...patch,
+            updatedAt: Date.now(),
+          },
+          { merge: true }
+        );
+        setDivSyncStatus('saved');
+      } catch (e) {
+        setDivSyncStatus('error');
+        parentCtx.showSaveToast?.(t('offlineRetryMsg'), 'error');
+      }
+    },
+    [db, tournamentId, structureId, structure?.name, tournament?.isClosed, parentCtx, t]
+  );
+
+  const handleUpdateLeagueSessions = useCallback(
+    async (updater) => {
+      const next = typeof updater === 'function' ? updater(leagueSessions) : updater;
+      setDivDoc((prev) => ({ ...(prev || {}), leagueSessions: next }));
+      await ensureAndUpdateIndDoc({ leagueSessions: next });
+    },
+    [leagueSessions, ensureAndUpdateIndDoc]
+  );
+
+  const handleUpdateTourneySessions = useCallback(
+    async (updater) => {
+      const next = typeof updater === 'function' ? updater(tourneySessions) : updater;
+      setDivDoc((prev) => ({ ...(prev || {}), tourneySessions: next }));
+      await ensureAndUpdateIndDoc({
+        tourneySessions: serializeTourneySessionsForFirestore(next),
+      });
+    },
+    [tourneySessions, ensureAndUpdateIndDoc]
+  );
+
+  const handleUpdateRankingSystem = useCallback(
+    async (nextSystem) => {
+      setDivDoc((prev) => ({ ...(prev || {}), rankingSystem: nextSystem }));
+      await ensureAndUpdateIndDoc({ rankingSystem: nextSystem });
+    },
+    [ensureAndUpdateIndDoc]
+  );
+
+  const handleUpdateSavedBrackets = useCallback(
+    async (updater) => {
+      const next = typeof updater === 'function' ? updater(savedBrackets) : updater;
+      setDivDoc((prev) => ({ ...(prev || {}), savedBrackets: next }));
+      await ensureAndUpdateIndDoc({ savedBrackets: next });
+    },
+    [savedBrackets, ensureAndUpdateIndDoc]
+  );
+
+  // 개인전 부서 리그 점수 원자적 저장 (runTransaction + v9-1 5분 자동 잠금 검증)
+  const handleUpdateLeagueMatchScore = useCallback(
+    async (sessionId, matchId, s1, s2) => {
+      if (!tournamentId || !structureId || tournament?.isClosed) return;
+      setDivSyncStatus('saving');
+      try {
+        const indRef = doc(db, 'tournaments', tournamentId, 'ind_divisions', structureId);
+        let deniedReason = null;
+        const lockMins = authCtx.selfScoreLockMinutes ?? 5;
+
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(indRef);
+          const now = Date.now();
+          const current = snap.exists() && Array.isArray(snap.data().leagueSessions)
+            ? snap.data().leagueSessions
+            : leagueSessions;
+
+          const next = current.map((session) => {
+            if (session.id !== sessionId) return session;
+            const nextMatches = (session.matches || []).map((m) => {
+              if (m.id !== matchId) return m;
+              if (authCtx.canScoreMatch && !authCtx.canScoreMatch(m, 'league', now)) {
+                const ls = getMatchScoreLockState(m, lockMins, now);
+                deniedReason = ls.isLocked ? ls.reason : 'permission';
+                return m;
+              }
+              const nextS1 = String(s1 ?? '');
+              const nextS2 = String(s2 ?? '');
+              const isNowCompleted = nextS1 !== '' || nextS2 !== '';
+              return {
+                ...m,
+                s1: nextS1,
+                s2: nextS2,
+                completed: isNowCompleted,
+                firstScoredAt: isNowCompleted ? (m.firstScoredAt || now) : null,
+                scoreLocked: isNowCompleted ? Boolean(m.scoreLocked) : false,
+                scoreManualUnlocked: false,
+                lastScoredBy: authCtx.scorerDisplayName || '',
+                lastScoredAt: now,
+              };
+            });
+            return { ...session, matches: nextMatches };
+          });
+
+          if (deniedReason) return;
+          tx.set(
+            indRef,
+            {
+              structureId,
+              divisionName: structure.name,
+              leagueSessions: next,
+              updatedAt: now,
+            },
+            { merge: true }
+          );
+        });
+
+        setDivSyncStatus('saved');
+        if (!deniedReason) {
+          parentCtx.showSaveToast?.(t('savedToastMsg'));
+        } else if (deniedReason === 'auto') {
+          showNotice(t('matchScoreLockedTitle'), t('matchScoreLockedAlert', { mins: lockMins }));
+        } else if (deniedReason === 'manual') {
+          showNotice(t('matchScoreLockedTitle'), t('matchScoreLockedManualAlert'));
+        }
+      } catch (e) {
+        setDivSyncStatus('error');
+        if (e?.code === 'permission-denied') {
+          showNotice(t('error'), t('firestorePermErr'));
+        } else {
+          parentCtx.showSaveToast?.(t('offlineRetryMsg'), 'error');
+        }
+      }
+    },
+    [db, tournamentId, structureId, structure?.name, tournament?.isClosed, leagueSessions, authCtx, parentCtx, t]
+  );
+
+  // 운영자 개별 경기 수동 잠금 / 해제
+  const handleToggleLeagueMatchLock = useCallback(
+    async (sessionId, matchId, nextLocked) => {
+      if (!authCtx.isAdmin || !tournamentId || !structureId || tournament?.isClosed) return;
+      setDivSyncStatus('saving');
+      try {
+        const indRef = doc(db, 'tournaments', tournamentId, 'ind_divisions', structureId);
+        const now = Date.now();
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(indRef);
+          if (!snap.exists()) return;
+          const current = Array.isArray(snap.data().leagueSessions) ? snap.data().leagueSessions : [];
+          const next = current.map((session) => {
+            if (session.id !== sessionId) return session;
+            return {
+              ...session,
+              matches: (session.matches || []).map((m) => {
+                if (m.id !== matchId) return m;
+                if (nextLocked) {
+                  return {
+                    ...m,
+                    scoreLocked: true,
+                    scoreManualUnlocked: false,
+                    lockedBy: authCtx.scorerDisplayName || t('roleAdminShort'),
+                    lockedAt: now,
+                  };
+                }
+                return {
+                  ...m,
+                  scoreLocked: false,
+                  firstScoredAt: null,
+                  scoreManualUnlocked: true,
+                  unlockedBy: authCtx.scorerDisplayName || t('roleAdminShort'),
+                  unlockedAt: now,
+                };
+              }),
+            };
+          });
+          tx.update(indRef, { leagueSessions: next, updatedAt: now });
+        });
+        setDivSyncStatus('saved');
+      } catch (e) {
+        setDivSyncStatus('error');
+      }
+    },
+    [db, authCtx.isAdmin, authCtx.scorerDisplayName, tournamentId, structureId, tournament?.isClosed, t]
+  );
+
+  // 운영자 조 단위 일괄 잠금 / 해제
+  const handleBatchLeagueGroupLock = useCallback(
+    async (sessionId, nextLocked) => {
+      if (!authCtx.isAdmin || !tournamentId || !structureId || tournament?.isClosed) return 0;
+      setDivSyncStatus('saving');
+      let affectedCount = 0;
+      try {
+        const indRef = doc(db, 'tournaments', tournamentId, 'ind_divisions', structureId);
+        const now = Date.now();
+        const lockMins = authCtx.selfScoreLockMinutes ?? 5;
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(indRef);
+          if (!snap.exists()) return;
+          const current = Array.isArray(snap.data().leagueSessions) ? snap.data().leagueSessions : [];
+          const next = current.map((session) => {
+            if (session.id !== sessionId) return session;
+            return {
+              ...session,
+              matches: (session.matches || []).map((m) => {
+                const ls = getMatchScoreLockState(m, lockMins, now);
+                if (nextLocked) {
+                  if (!ls.isScored || m.scoreLocked === true) return m;
+                  affectedCount += 1;
+                  return {
+                    ...m,
+                    scoreLocked: true,
+                    scoreManualUnlocked: false,
+                    lockedBy: authCtx.scorerDisplayName || t('roleAdminShort'),
+                    lockedAt: now,
+                  };
+                }
+                if (!ls.isLocked) return m;
+                affectedCount += 1;
+                return {
+                  ...m,
+                  scoreLocked: false,
+                  firstScoredAt: null,
+                  scoreManualUnlocked: true,
+                  unlockedBy: authCtx.scorerDisplayName || t('roleAdminShort'),
+                  unlockedAt: now,
+                };
+              }),
+            };
+          });
+          if (affectedCount > 0) {
+            tx.update(indRef, { leagueSessions: next, updatedAt: now });
+          }
+        });
+        setDivSyncStatus('saved');
+        return affectedCount;
+      } catch (e) {
+        setDivSyncStatus('error');
+        return 0;
+      }
+    },
+    [db, authCtx.isAdmin, authCtx.selfScoreLockMinutes, authCtx.scorerDisplayName, tournamentId, structureId, tournament?.isClosed, t]
+  );
+
+  const scopedContextValue = useMemo(
+    () => ({
+      ...parentCtx,
+      indDivisionId: structureId,
+      leagueSessions,
+      setLeagueSessions: handleUpdateLeagueSessions,
+      updateLeagueSessions: handleUpdateLeagueSessions,
+      updateLeagueMatchScore: handleUpdateLeagueMatchScore,
+      toggleLeagueMatchLock: handleToggleLeagueMatchLock,
+      batchLeagueGroupLock: handleBatchLeagueGroupLock,
+      tourneySessions,
+      setTourneySessions: handleUpdateTourneySessions,
+      updateTourneySessions: handleUpdateTourneySessions,
+      rankingSystem,
+      setRankingSystem: handleUpdateRankingSystem,
+      updateRankingSystem: handleUpdateRankingSystem,
+      savedBrackets,
+      setSavedBrackets: handleUpdateSavedBrackets,
+      savedTemplates: savedBrackets,
+      updateSavedTemplates: handleUpdateSavedBrackets,
+      syncStatus: divSyncStatus,
+    }),
+    [
+      parentCtx,
+      structureId,
+      leagueSessions,
+      handleUpdateLeagueSessions,
+      handleUpdateLeagueMatchScore,
+      handleToggleLeagueMatchLock,
+      handleBatchLeagueGroupLock,
+      tourneySessions,
+      handleUpdateTourneySessions,
+      rankingSystem,
+      handleUpdateRankingSystem,
+      savedBrackets,
+      handleUpdateSavedBrackets,
+      divSyncStatus,
+    ]
+  );
+
+  if (loading) {
+    return (
+      <View style={styles.empty}>
+        <ActivityIndicator size="large" color="#2563EB" />
+        <Text style={[styles.emptyText, { marginTop: 8 }]}>부서 편성 현황을 불러오는 중...</Text>
+      </View>
+    );
+  }
+
+  return (
+    <TournamentContext.Provider value={scopedContextValue}>
+      {indStageTab === 'league' && LegacyIndividualLeagueScreen ? (
+        <LegacyIndividualLeagueScreen key={`ind-l-${structureId}`} onBack={onBackToHub} />
+      ) : LegacyIndividualBracketScreen ? (
+        <LegacyIndividualBracketScreen key={`ind-t-${structureId}`} onBack={onBackToHub} />
+      ) : (
+        <View style={styles.empty}>
+          <Text style={styles.emptyText}>개인전 화면을 불러올 수 없습니다.</Text>
+        </View>
+      )}
+    </TournamentContext.Provider>
+  );
+}
 
 export default function DivisionPlayRouter({
   db,
@@ -24,12 +456,13 @@ export default function DivisionPlayRouter({
   LegacyIndividualLeagueScreen,
   LegacyIndividualBracketScreen,
   onBackToHub = null,
+  onGoToMatching = null,
 }) {
+  const [forceOpenEmptyInd, setForceOpenEmptyInd] = useState(false);
   const [indStageTab, setIndStageTab] = useState(
     initialViewMode === 'bracket' ? 'tournament' : 'league'
   );
 
-  // 구버전(단일 개인전) 대회는 기존 v9-1 화면으로 100% 바이패스
   if (!isEnhancedTournament) {
     if (initialViewMode === 'bracket' && LegacyIndividualBracketScreen) {
       return <LegacyIndividualBracketScreen onBack={onBackToHub} />;
@@ -39,14 +472,18 @@ export default function DivisionPlayRouter({
     ) : null;
   }
 
-  const activeStructures = useMemo(
-    () => (tournament.matchStructures || []).filter((s) => s.isActive),
-    [tournament.matchStructures]
-  );
+  const activeStructures = useMemo(() => {
+    const list = tournament.matchStructures || [];
+    return list.filter((s) => s.isActive !== false);
+  }, [tournament.matchStructures]);
 
-  const [selectedStructureId, setSelectedStructureId] = useState(
-    activeStructures[0]?.structureId || null
-  );
+  // 이미 매칭이 확정된 부서를 우선 기본 선택
+  const [selectedStructureId, setSelectedStructureId] = useState(() => {
+    const withAssigned = activeStructures.find(
+      (s) => (groupAssignmentsMap?.[s.structureId]?.groups || []).length > 0
+    );
+    return withAssigned?.structureId || activeStructures[0]?.structureId || null;
+  });
 
   const currentStructure =
     activeStructures.find((s) => s.structureId === selectedStructureId) ||
@@ -92,39 +529,76 @@ export default function DivisionPlayRouter({
     await printHtmlDocument(html);
   };
 
+  const isSingleDivision = activeStructures.length === 1;
+  const allowDirectIndOpen =
+    currentStructure.eventType === 'individual' && forceOpenEmptyInd;
+
   return (
     <View style={{ flex: 1 }}>
-      {/* 상단 부서 전환 바 (개인전 + 단체전 — 잘림 방지 줄바꿈 레이아웃) */}
-      <View style={styles.divBar}>
-        {activeStructures.map((str) => {
-          const active = str.structureId === currentStructure.structureId;
-          const isTeam = str.eventType === 'team';
-          return (
-            <TouchableOpacity
-              key={str.structureId}
-              style={[
-                styles.divChip,
-                active && (isTeam ? styles.divChipTeamOn : styles.divChipIndOn),
-              ]}
-              onPress={() => setSelectedStructureId(str.structureId)}
-            >
-              <Text style={[styles.divChipText, active && styles.divChipTextOn]}>
-                [{isTeam ? '단체' : '개인'}] {str.name}
-              </Text>
-            </TouchableOpacity>
-          );
-        })}
-      </View>
+      {/* v11.0: 부서가 1개인 약식대회에서는 상단 다중 부서 전환 바 자동 숨김 */}
+      {!isSingleDivision && (
+        <View style={styles.divBar}>
+          {activeStructures.map((str) => {
+            const active = str.structureId === currentStructure.structureId;
+            const isTeam = str.eventType === 'team';
+            const hasGroups = (groupAssignmentsMap?.[str.structureId]?.groups || []).length > 0;
+            return (
+              <TouchableOpacity
+                key={str.structureId}
+                style={[
+                  styles.divChip,
+                  active && (isTeam ? styles.divChipTeamOn : styles.divChipIndOn),
+                  !hasGroups && !active && { opacity: 0.65 },
+                ]}
+                onPress={() => {
+                  setSelectedStructureId(str.structureId);
+                  setForceOpenEmptyInd(false);
+                }}
+              >
+                <Text style={[styles.divChipText, active && styles.divChipTextOn]}>
+                  [{isTeam ? '단체' : '개인'}] {str.name}
+                  {hasGroups ? ' ✓' : ''}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      )}
 
-      {groups.length === 0 ? (
+      {groups.length === 0 && !allowDirectIndOpen ? (
         <View style={styles.empty}>
           <Text style={styles.emptyText}>
             [{currentStructure.name}]의 조편성 매칭이 아직 확정되지 않았습니다.{'\n'}
-            운영자는 [구조화·매칭] 탭 2단계에서 조편성을 확정해 주세요.
+            운영자는 아래 버튼으로 바로 선수·팀 조편성을 진행해 주세요.
           </Text>
+          {userRoleDoc?.isAdmin && (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 16, justifyContent: 'center' }}>
+              {onGoToMatching && (
+                <TouchableOpacity
+                  style={{ backgroundColor: '#7C3AED', paddingHorizontal: 16, paddingVertical: 11, borderRadius: 10 }}
+                  onPress={onGoToMatching}
+                >
+                  <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 13.5 }}>
+                    🪄 선수·팀 매칭(자동 조 편성) 이동
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {currentStructure.eventType === 'individual' && (
+                <TouchableOpacity
+                  style={{ backgroundColor: '#2563EB', paddingHorizontal: 16, paddingVertical: 11, borderRadius: 10 }}
+                  onPress={() => setForceOpenEmptyInd(true)}
+                >
+                  <Text style={{ color: '#FFF', fontWeight: '700', fontSize: 13.5 }}>
+                    ⚡ 빈 1조로 바로 편성하기
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          )}
         </View>
       ) : currentStructure.eventType === 'team' ? (
         <TeamTournamentBoardScreen
+          key={`team-${currentStructure.structureId}`}
           db={db}
           tournamentId={tournament.id}
           tournament={tournament}
@@ -140,14 +614,14 @@ export default function DivisionPlayRouter({
         />
       ) : (
         <View style={{ flex: 1 }}>
-          {/* 개인전 부서 선택 시 기존 v9-1 리그전 / 토너먼트 전환 바 */}
+          {/* 개인전 부서: 예선 리그 ↔ 본선 토너먼트 전환 바 */}
           <View style={styles.indSubBar}>
             <TouchableOpacity
               style={[styles.indSubBtn, indStageTab === 'league' && styles.indSubBtnOn]}
               onPress={() => setIndStageTab('league')}
             >
               <Text style={[styles.indSubTxt, indStageTab === 'league' && styles.indSubTxtOn]}>
-                🔄 개인전 예선 리그
+                🔄 예선 리그 (조 편성 수정 · 진행)
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
@@ -155,20 +629,21 @@ export default function DivisionPlayRouter({
               onPress={() => setIndStageTab('tournament')}
             >
               <Text style={[styles.indSubTxt, indStageTab === 'tournament' && styles.indSubTxtOn]}>
-                🏆 개인전 본선 토너먼트
+                🏆 본선 토너먼트
               </Text>
             </TouchableOpacity>
           </View>
 
-          {indStageTab === 'league' && LegacyIndividualLeagueScreen ? (
-            <LegacyIndividualLeagueScreen onBack={onBackToHub} />
-          ) : LegacyIndividualBracketScreen ? (
-            <LegacyIndividualBracketScreen onBack={onBackToHub} />
-          ) : (
-            <View style={styles.empty}>
-              <Text style={styles.emptyText}>개인전 화면을 불러올 수 없습니다.</Text>
-            </View>
-          )}
+          <IndividualDivisionBridge
+            db={db}
+            tournament={tournament}
+            structure={currentStructure}
+            assignedGroups={groups}
+            indStageTab={indStageTab}
+            LegacyIndividualLeagueScreen={LegacyIndividualLeagueScreen}
+            LegacyIndividualBracketScreen={LegacyIndividualBracketScreen}
+            onBackToHub={onBackToHub}
+          />
         </View>
       )}
     </View>

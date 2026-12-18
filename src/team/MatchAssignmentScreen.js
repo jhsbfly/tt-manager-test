@@ -15,10 +15,12 @@ import {
 import {
   collection,
   doc,
+  getDoc,
   addDoc,
   setDoc,
   serverTimestamp,
 } from 'firebase/firestore';
+import TeamAutoGroupWizardModal from './TeamAutoGroupWizardModal';
 import {
   formatShortPlayerName,
   isGradeInRange,
@@ -31,6 +33,8 @@ import {
   normalizePlayerRecord,
   formatPlayerDbLabel,
   splitPlayerNameAndGrade,
+  createDefaultTourneySessions,
+  serializeTourneySessionsForFirestore,
 } from '../../appUtils';
 
 const notify = (t, m) => {
@@ -65,6 +69,9 @@ export default function MatchAssignmentScreen({
   const [showAllPool, setShowAllPool] = useState(false);
   const [groupsByStructure, setGroupsByStructure] = useState({});
   const [picked, setPicked] = useState(null);
+
+  // v10-3 자동 조 편성 마법사 모달 상태
+  const [wizardVisible, setWizardVisible] = useState(false);
 
   // 공용 선수 DB 직접 불러오기 / 단체전 팀 즉석 편성 모달 상태
   const [dbPickerVisible, setDbPickerVisible] = useState(false);
@@ -213,6 +220,18 @@ export default function MatchAssignmentScreen({
           });
           added += 1;
         }
+        if (added > 0) {
+          setDoc(
+            doc(db, 'tournaments', tournament.id),
+            {
+              entrySummary: {
+                individual: (individualEntries || []).filter((e) => e.status !== 'rejected').length + added,
+                team: (teamEntries || []).filter((e) => e.status !== 'rejected').length,
+              },
+            },
+            { merge: true }
+          ).catch(() => {});
+        }
         setDbPickerVisible(false);
         notify('DB 불러오기 완료', `공용 선수 DB에서 ${added}명이 대기 명단에 추가되었습니다.`);
       } else {
@@ -244,6 +263,16 @@ export default function MatchAssignmentScreen({
             status: 'approved',
             createdAt: serverTimestamp(),
           });
+          setDoc(
+            doc(db, 'tournaments', tournament.id),
+            {
+              entrySummary: {
+                individual: (individualEntries || []).filter((e) => e.status !== 'rejected').length,
+                team: (teamEntries || []).filter((e) => e.status !== 'rejected').length + 1,
+              },
+            },
+            { merge: true }
+          ).catch(() => {});
           setDbPickerVisible(false);
           notify('팀 편성 완료', `[${tName}] 팀이 단체전 대기 명단에 추가되었습니다.`);
         };
@@ -371,7 +400,57 @@ export default function MatchAssignmentScreen({
           updatedAt: serverTimestamp(),
         }
       );
-      notify('매칭 확정', `${currentStructure.name} 조편성이 저장되었습니다.`);
+
+      // v10-3: 개인전 부서 확정 시 부서 전용 ind_divisions/{structureId} 문서에 조 명단 자동 동기화
+      // (대회보기 진입 시 이미 편성된 1조, 2조, 3조가 그대로 열리고 수정·경기 시작 가능!)
+      if (currentStructure.eventType === 'individual') {
+        const indRef = doc(db, 'tournaments', tournament.id, 'ind_divisions', activeStructureId);
+        const prevSnap = await getDoc(indRef).catch(() => null);
+        const prevData = prevSnap && prevSnap.exists() ? prevSnap.data() : null;
+        const prevLeagueMap = {};
+        (prevData?.leagueSessions || []).forEach((ls) => {
+          prevLeagueMap[ls.id] = ls;
+        });
+
+        const nextLeagueSessions = currentGroups.map((g) => {
+          const prev = prevLeagueMap[g.groupId];
+          const players = (g.entries || []).map((e) =>
+            formatShortPlayerName(e.realName || e.name, e.grade)
+          );
+          const hasStarted = prev && Array.isArray(prev.matches) && prev.matches.length > 0;
+          return {
+            id: g.groupId,
+            name: g.groupName,
+            players,
+            matches: hasStarted ? prev.matches : [],
+            tieBreakers: hasStarted ? prev.tieBreakers || {} : {},
+            isLocked: hasStarted,
+          };
+        });
+
+        await setDoc(
+          indRef,
+          {
+            structureId: activeStructureId,
+            divisionName: currentStructure.name,
+            leagueSessions: nextLeagueSessions,
+            tourneySessions:
+              prevData?.tourneySessions?.length > 0
+                ? prevData.tourneySessions
+                : serializeTourneySessionsForFirestore(createDefaultTourneySessions()),
+            rankingSystem: prevData?.rankingSystem || tournament?.rankingSystem || 'wins',
+            savedBrackets: prevData?.savedBrackets || [],
+            updatedAt: Date.now(),
+          },
+          { merge: true }
+        );
+      }
+
+      notify(
+        '매칭 확정',
+        `${currentStructure.name} 조편성이 저장되었습니다.
+[대회보기] 화면에서 확정된 조편성을 확인·수정하고 경기를 시작할 수 있습니다.`
+      );
       if (onConfirmMatches) onConfirmMatches(currentStructure, currentGroups);
     } catch (err) {
       notify('저장 오류', err.message);
@@ -423,7 +502,8 @@ export default function MatchAssignmentScreen({
 
   return (
     <View style={styles.container}>
-      {/* 상단 부서 탭 (줄바꿈 칩 래퍼 — 웹/모바일 글자 잘림 완전 방지) */}
+      {/* v11.0: 부서가 2개 이상일 때만 상단 부서 전환 탭 표시 (단일 약식대회는 깔끔하게 숨김) */}
+      {activeStructures.length > 1 && (
       <View style={styles.tabBar}>
         {activeStructures.map((s) => {
           const active = s.structureId === activeStructureId;
@@ -444,8 +524,9 @@ export default function MatchAssignmentScreen({
           );
         })}
       </View>
+      )}
 
-      {/* 툴바: 공용 선수 DB 불러오기 / 자동 매칭 / 타 부서 보기 / 비우기 */}
+      {/* 툴바: 공용 선수 DB 불러오기 / 자동 조 편성 마법사 / 빠른 분산 / 타 부서 보기 / 비우기 */}
       <View style={styles.toolbar}>
         <TouchableOpacity style={styles.dbImportBtn} onPress={openDbPickerModal}>
           <Text style={styles.dbImportTxt}>
@@ -454,8 +535,20 @@ export default function MatchAssignmentScreen({
               : '👥 선수 DB 불러오기'}
           </Text>
         </TouchableOpacity>
+        <TouchableOpacity
+          style={styles.wizardBtn}
+          onPress={() => {
+            if (currentPool.length < 2) {
+              notify('명단 부족', '먼저 [선수 DB 불러오기 / 팀 편성]으로 2명(팀) 이상 추가해 주세요.');
+              return;
+            }
+            setWizardVisible(true);
+          }}
+        >
+          <Text style={styles.wizardBtnTxt}>🪄 자동 조 편성 마법사</Text>
+        </TouchableOpacity>
         <TouchableOpacity style={styles.autoBtn} onPress={handleAutoMatch}>
-          <Text style={styles.autoBtnText}>자동 분산 매칭</Text>
+          <Text style={styles.autoBtnText}>빠른 균등 배치</Text>
         </TouchableOpacity>
         <TouchableOpacity
           style={[styles.filterBtn, showAllPool && styles.filterBtnOn]}
@@ -565,6 +658,22 @@ export default function MatchAssignmentScreen({
           </Text>
         </TouchableOpacity>
       </View>
+
+      {/* v10-3 개인전·단체전 공용 자동 조 편성 마법사 모달 */}
+      <TeamAutoGroupWizardModal
+        visible={wizardVisible}
+        structure={currentStructure}
+        poolEntries={currentPool}
+        playerDB={playerDB}
+        onApplyGroups={(newGroups) => {
+          setGroupsByStructure((prev) => ({
+            ...prev,
+            [activeStructureId]: newGroups,
+          }));
+          setPicked(null);
+        }}
+        onClose={() => setWizardVisible(false)}
+      />
 
       {/* 공용 선수 DB 불러오기 / 단체전 팀 즉석 편성 모달 */}
       <Modal visible={dbPickerVisible} transparent animationType="slide" onRequestClose={() => setDbPickerVisible(false)}>
@@ -693,6 +802,8 @@ const styles = StyleSheet.create({
   toolbar: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, padding: 10, backgroundColor: '#FFF', borderBottomWidth: 1, borderColor: '#E2E8F0' },
   dbImportBtn: { backgroundColor: '#7C3AED', paddingHorizontal: 11, paddingVertical: 9, borderRadius: 8 },
   dbImportTxt: { color: '#FFF', fontWeight: '700', fontSize: 12 },
+  wizardBtn: { backgroundColor: '#6D28D9', paddingHorizontal: 12, paddingVertical: 9, borderRadius: 8 },
+  wizardBtnTxt: { color: '#FFF', fontWeight: '800', fontSize: 12 },
   autoBtn: { backgroundColor: '#2563EB', paddingHorizontal: 11, paddingVertical: 9, borderRadius: 8 },
   autoBtnText: { color: '#FFF', fontWeight: '700', fontSize: 12 },
   filterBtn: { backgroundColor: '#EDF2F7', paddingHorizontal: 10, paddingVertical: 9, borderRadius: 8 },

@@ -284,6 +284,17 @@ export default function TournamentRegistrationScreen({
     await onSyncPlayersToDb(playersToSync);
   };
 
+  // 로비 카드 확정 인원 요약 경량 동기화 (운영자 권한일 때만 조용히 갱신)
+  const syncLobbyEntrySummary = (deltaInd = 0, deltaTeam = 0) => {
+    if (!canApprove || !tournament?.id) return;
+    updateDoc(doc(db, 'tournaments', tournament.id), {
+      entrySummary: {
+        individual: Math.max(0, approvedInd.length + deltaInd),
+        team: Math.max(0, approvedTeam.length + deltaTeam),
+      },
+    }).catch(() => {});
+  };
+
   // ===== 참가 신청 제출 =====
   const handleSubmit = async () => {
     if (isClosed) {
@@ -392,9 +403,13 @@ export default function TournamentRegistrationScreen({
         });
       }
 
-      // 운영자 직접 등록 시 즉시 공용 선수 DB에도 동기화
-      if (initialStatus === 'approved' && playersForDbSync.length > 0) {
-        await syncEntriesToPlayerDb(playersForDbSync);
+      // 운영자 직접 등록 시 즉시 공용 선수 DB 및 로비 카운트 동기화
+      if (initialStatus === 'approved') {
+        if (playersForDbSync.length > 0) await syncEntriesToPlayerDb(playersForDbSync);
+        syncLobbyEntrySummary(
+          joinIndividual && tournament?.enableIndividual !== false ? 1 : 0,
+          joinTeam && tournament?.enableTeam ? 1 : 0
+        );
       }
 
       setRealName('');
@@ -499,6 +514,7 @@ export default function TournamentRegistrationScreen({
           ];
 
     await syncEntriesToPlayerDb(syncList);
+    syncLobbyEntrySummary(type === 'team' ? 0 : 1, type === 'team' ? 1 : 0);
     showMsg('승인 완료', '승인 처리 및 공용 선수 DB 자동 등록이 완료되었습니다.');
   };
 
@@ -547,6 +563,7 @@ export default function TournamentRegistrationScreen({
           });
         }
         await syncEntriesToPlayerDb(allSync);
+        syncLobbyEntrySummary(pendingInd.length, pendingTeam.length);
         showMsg('일괄 승인 완료', '모든 대기 신청이 승인되어 공용 선수 DB에 등록되었습니다.');
       }
     );

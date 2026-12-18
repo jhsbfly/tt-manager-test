@@ -1,4 +1,9 @@
 // src/team/TournamentCreateEnhanced.js
+// v11.0 단일 통합 대회 개설 화면
+// - 3종 빠른 프리셋: ⚡ 약식 개인 리그전 / 🤝 약식 단체 리그전 / 🏆 정식 오픈대회
+// - 약식대회는 대회명·일자만 입력하면 3초 만에 개설 -> matchStructures 자동 생성 -> 바로 2단계 매칭 직행
+// - 기존 대회 현황·요강 18개 항목 + 포스터 이미지 첨부 접이식 아코디언 완전 통합
+
 import React, { useState } from 'react';
 import {
   View,
@@ -7,64 +12,187 @@ import {
   TouchableOpacity,
   ScrollView,
   Switch,
+  Image,
   Alert,
+  Platform,
   StyleSheet,
 } from 'react-native';
-import { collection, doc, setDoc } from 'firebase/firestore';
-import {
-  createDefaultTourneyDetails,
-  createDefaultLeagueSessions,
-  createDefaultTourneySessions,
-  serializeTourneySessionsForFirestore,
-} from '../../appUtils';
+import * as ImagePicker from 'expo-image-picker';
+import { doc, setDoc } from 'firebase/firestore';
 import {
   MAX_GRADE,
   GENDER_MODES,
   DIVISION_GENDERS,
   TEAM_MATCH_FORMATS,
   getGradeLabel,
+  buildInitialStructures,
 } from './teamDivisionUtils';
 import { AUTO_LOCK_OPTIONS, DEFAULT_AUTO_LOCK_MINUTES } from './teamLockUtils';
+import {
+  compressImageOnWeb,
+  createDefaultTourneyDetails,
+  createDefaultLeagueSessions,
+  createDefaultTourneySessions,
+  serializeTourneySessionsForFirestore,
+} from '../../appUtils';
 
 const uid = () => `div_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
 
-export default function TournamentCreateEnhanced({ db, authUser = null, onCreated, onCancel = null }) {
-  const [title, setTitle] = useState('');
-  const [date, setDate] = useState('');
-  const [enableIndividual, setEnableIndividual] = useState(true);
-  const [enableTeam, setEnableTeam] = useState(true);
-  const [allowSelfScoring, setAllowSelfScoring] = useState(true);
-  const [autoLockMinutes, setAutoLockMinutes] = useState(DEFAULT_AUTO_LOCK_MINUTES);
-  const [genderMode, setGenderMode] = useState(GENDER_MODES.SEPARATED);
+const notify = (t, m) => {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') window.alert(`${t}\n\n${m}`);
+  else Alert.alert(t, m);
+};
 
-  const [individualDivisions, setIndividualDivisions] = useState([
-    { id: uid(), eventType: 'individual', name: '남자 개인전 (선수부~6부)', gender: 'male', minGrade: 0, maxGrade: 6 },
-    { id: uid(), eventType: 'individual', name: '남자 개인전 (7부~9부)', gender: 'male', minGrade: 7, maxGrade: 9 },
-    { id: uid(), eventType: 'individual', name: '여자 개인전 (선수부~6부)', gender: 'female', minGrade: 0, maxGrade: 6 },
-  ]);
+const PRESETS = [
+  {
+    id: 'quick_individual',
+    emoji: '⚡',
+    title: '약식 개인 리그전',
+    desc: '금요리그·동호회 개인전\n(1개 통합부서·즉시 조편성)',
+  },
+  {
+    id: 'quick_team',
+    emoji: '🤝',
+    title: '약식 단체 리그전',
+    desc: '동호회 팀 대항전\n(3~4인 1팀·부수합산 지원)',
+  },
+  {
+    id: 'open_multi',
+    emoji: '🏆',
+    title: '정식 오픈대회',
+    desc: '개인전 + 단체전 복합\n(부수별·남녀 다중부서)',
+  },
+];
 
-  const [teamDivisions, setTeamDivisions] = useState([
-    {
-      id: uid(),
-      eventType: 'team',
-      name: '통합 단체전 (선수부~15부)',
-      gender: 'mixed',
-      minGrade: 0,
-      maxGrade: MAX_GRADE,
-      teamConfig: {
-        minPlayers: 3,
-        maxPlayers: 4,
-        formatId: 'BO3_SDS',
-        stopOnDecided: true,
-        gradeSumLimit: {
-          enabled: true,
-          minSum: '15',
-          maxSum: '',
-          calcMode: 'top3',
-        },
+const makeQuickIndDivisions = () => [
+  {
+    id: uid(),
+    eventType: 'individual',
+    name: '통합 개인전 (선수부~15부)',
+    gender: 'mixed',
+    minGrade: 0,
+    maxGrade: MAX_GRADE,
+  },
+];
+
+const makeQuickTeamDivisions = () => [
+  {
+    id: uid(),
+    eventType: 'team',
+    name: '통합 단체전 (선수부~15부)',
+    gender: 'mixed',
+    minGrade: 0,
+    maxGrade: MAX_GRADE,
+    teamConfig: {
+      minPlayers: 3,
+      maxPlayers: 4,
+      formatId: 'BO3_SDS',
+      stopOnDecided: true,
+      gradeSumLimit: {
+        enabled: false,
+        minSum: '15',
+        maxSum: '',
+        calcMode: 'top3',
       },
     },
-  ]);
+  },
+];
+
+const makeOpenIndDivisions = () => [
+  { id: uid(), eventType: 'individual', name: '통합 개인전 (선수부~6부)', gender: 'mixed', minGrade: 0, maxGrade: 6 },
+  { id: uid(), eventType: 'individual', name: '통합 개인전 (6부~7부)', gender: 'mixed', minGrade: 6, maxGrade: 7 },
+  { id: uid(), eventType: 'individual', name: '통합 개인전 (8부~9부)', gender: 'mixed', minGrade: 8, maxGrade: 9 },
+  { id: uid(), eventType: 'individual', name: '초심부 개인전 (10부~15부)', gender: 'mixed', minGrade: 10, maxGrade: MAX_GRADE },
+];
+
+const makeOpenTeamDivisions = () => [
+  {
+    id: uid(),
+    eventType: 'team',
+    name: '통합 단체전 (선수부~15부)',
+    gender: 'mixed',
+    minGrade: 0,
+    maxGrade: MAX_GRADE,
+    teamConfig: {
+      minPlayers: 3,
+      maxPlayers: 4,
+      formatId: 'BO3_SDS',
+      stopOnDecided: true,
+      gradeSumLimit: {
+        enabled: true,
+        minSum: '15',
+        maxSum: '',
+        calcMode: 'top3',
+      },
+    },
+  },
+];
+
+export default function TournamentCreateEnhanced({ db, authUser = null, onCreated, onCancel = null }) {
+  const defaultDetails = createDefaultTourneyDetails();
+
+  // 1. 프리셋 & 기본 정보
+  const [preset, setPreset] = useState('quick_individual'); // 'quick_individual' | 'quick_team' | 'open_multi'
+  const [title, setTitle] = useState('');
+  const [date, setDate] = useState('');
+  const [venue, setVenue] = useState(defaultDetails.venue || '부여군 규암탁구장');
+  const [address, setAddress] = useState(defaultDetails.address || '충청남도 부여군');
+
+  // 2. 종목·권한·잠금 설정
+  const [enableIndividual, setEnableIndividual] = useState(true);
+  const [enableTeam, setEnableTeam] = useState(false);
+  const [allowSelfScoring, setAllowSelfScoring] = useState(true);
+  const [autoLockMinutes, setAutoLockMinutes] = useState(DEFAULT_AUTO_LOCK_MINUTES);
+  const [genderMode, setGenderMode] = useState(GENDER_MODES.MIXED);
+
+  // 3. 부서 목록
+  const [individualDivisions, setIndividualDivisions] = useState(makeQuickIndDivisions);
+  const [teamDivisions, setTeamDivisions] = useState(makeQuickTeamDivisions);
+  const [showDivisionEditor, setShowDivisionEditor] = useState(false);
+
+  // 4. 접이식 대회 요강·계좌·포스터 상세 (18개 항목 통합)
+  const [showDetailsAccordion, setShowDetailsAccordion] = useState(false);
+  const [summary, setSummary] = useState('');
+  const [regPeriod, setRegPeriod] = useState('');
+  const [host, setHost] = useState('');
+  const [organizer, setOrganizer] = useState('');
+  const [sponsor, setSponsor] = useState('');
+  const [supporter, setSupporter] = useState('');
+  const [entryFee, setEntryFee] = useState('');
+  const [bankAccount, setBankAccount] = useState('');
+  const [contactInfo, setContactInfo] = useState('');
+  const [eventsText, setEventsText] = useState('');
+  const [matchFormatText, setMatchFormatText] = useState('');
+  const [eligibility, setEligibility] = useState('');
+  const [awards, setAwards] = useState('');
+  const [posterImage, setPosterImage] = useState('');
+  const [attachmentNote, setAttachmentNote] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  // 프리셋 전환 핸들러
+  const handleSelectPreset = (nextPreset) => {
+    setPreset(nextPreset);
+    if (nextPreset === 'quick_individual') {
+      setEnableIndividual(true);
+      setEnableTeam(false);
+      setGenderMode(GENDER_MODES.MIXED);
+      setIndividualDivisions(makeQuickIndDivisions());
+      setShowDivisionEditor(false);
+    } else if (nextPreset === 'quick_team') {
+      setEnableIndividual(false);
+      setEnableTeam(true);
+      setGenderMode(GENDER_MODES.MIXED);
+      setTeamDivisions(makeQuickTeamDivisions());
+      setShowDivisionEditor(true);
+    } else {
+      setEnableIndividual(true);
+      setEnableTeam(true);
+      setGenderMode(GENDER_MODES.MIXED);
+      setIndividualDivisions(makeOpenIndDivisions());
+      setTeamDivisions(makeOpenTeamDivisions());
+      setShowDivisionEditor(true);
+    }
+  };
 
   const handleGenderModeChange = (mode) => {
     setGenderMode(mode);
@@ -158,21 +286,51 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
     );
   };
 
+  const handlePickPoster = async () => {
+    try {
+      const res = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: false,
+        quality: 0.5,
+        base64: Platform.OS !== 'web',
+      });
+      if (!res.canceled && res.assets && res.assets[0]) {
+        const asset = res.assets[0];
+        if (Platform.OS === 'web') {
+          const rawSrc =
+            asset.uri ||
+            (asset.base64 ? `data:${asset.mimeType || 'image/jpeg'};base64,${asset.base64}` : '');
+          if (!rawSrc) return;
+          const compressed = await compressImageOnWeb(rawSrc, 1200, 0.72);
+          if (compressed.length > 750000) {
+            notify('용량 초과', '압축 후에도 이미지 용량이 큽니다. 더 작은 이미지를 선택해 주세요.');
+            return;
+          }
+          setPosterImage(compressed);
+        } else if (asset.base64) {
+          if (asset.base64.length > 750000) {
+            notify('용량 초과', '500KB 이하의 이미지를 선택해 주세요.');
+            return;
+          }
+          setPosterImage(`data:${asset.mimeType || 'image/jpeg'};base64,${asset.base64}`);
+        } else if (asset.uri) {
+          setPosterImage(asset.uri);
+        }
+      }
+    } catch (err) {
+      notify('이미지 오류', err.message);
+    }
+  };
+
   const GradeStepper = ({ label, value, onChange }) => (
     <View style={styles.stepperRow}>
       <Text style={styles.smallLabel}>{label}</Text>
       <View style={styles.stepperControls}>
-        <TouchableOpacity
-          style={styles.stepBtn}
-          onPress={() => onChange(Math.max(0, value - 1))}
-        >
+        <TouchableOpacity style={styles.stepBtn} onPress={() => onChange(Math.max(0, value - 1))}>
           <Text style={styles.stepBtnText}>-</Text>
         </TouchableOpacity>
         <Text style={styles.gradeBadge}>{getGradeLabel(value)}</Text>
-        <TouchableOpacity
-          style={styles.stepBtn}
-          onPress={() => onChange(Math.min(MAX_GRADE, value + 1))}
-        >
+        <TouchableOpacity style={styles.stepBtn} onPress={() => onChange(Math.min(MAX_GRADE, value + 1))}>
           <Text style={styles.stepBtnText}>+</Text>
         </TouchableOpacity>
       </View>
@@ -180,12 +338,13 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
   );
 
   const handleSaveTournament = async () => {
+    if (saving) return;
     if (!title.trim()) {
-      Alert.alert('확인', '대회명을 입력해 주세요.');
+      notify('입력 확인', '대회명을 입력해 주세요.');
       return;
     }
     if (!enableIndividual && !enableTeam) {
-      Alert.alert('확인', '개인전 또는 단체전 중 최소 하나는 선택해야 합니다.');
+      notify('종목 확인', '개인전 또는 단체전 중 최소 하나는 선택해야 합니다.');
       return;
     }
 
@@ -206,24 +365,59 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
         : []),
     ];
 
+    if (divisions.length === 0) {
+      notify('부서 확인', '최소 1개 이상의 부서를 추가해 주세요.');
+      return;
+    }
+
+    // 개설 시 초기 matchStructures 자동 생성 -> 약식대회는 즉시 2단계 매칭으로 직행 가능!
+    const initialStructures = buildInitialStructures(divisions, [], []);
+    const resolvedPreset =
+      divisions.length === 1
+        ? divisions[0].eventType === 'team'
+          ? 'quick_team'
+          : 'quick_individual'
+        : 'open_multi';
+
+    setSaving(true);
     try {
       const newId = `tourney_${Date.now()}`;
       const cleanTitle = title.trim();
       const cleanDate = date.trim();
       const baseDetails = createDefaultTourneyDetails();
+
       await setDoc(doc(db, 'tournaments', newId), {
         name: cleanTitle,
         title: cleanTitle,
         date: cleanDate,
+        tournamentPreset: resolvedPreset,
         details: {
           ...baseDetails,
+          summary: summary.trim(),
           eventDate: cleanDate,
+          regPeriod: regPeriod.trim(),
+          venue: venue.trim() || baseDetails.venue,
+          address: address.trim() || baseDetails.address,
+          host: host.trim(),
+          organizer: organizer.trim(),
+          sponsor: sponsor.trim(),
+          supporter: supporter.trim(),
+          entryFee: entryFee.trim(),
+          bankAccount: bankAccount.trim(),
+          contactInfo: contactInfo.trim(),
+          events: eventsText.trim(),
+          matchFormat: matchFormatText.trim(),
+          eligibility: eligibility.trim(),
+          awards: awards.trim(),
+          posterImage,
+          attachmentNote: attachmentNote.trim(),
           allowPlayerSelfScore: allowSelfScoring,
           allowLeagueSelfScore: allowSelfScoring,
           allowTourneySelfScore: allowSelfScoring,
           selfScoreLockMinutes: Number(autoLockMinutes) || 0,
         },
         registrations: [],
+        entrySummary: { individual: 0, team: 0 },
         leagueSessions: createDefaultLeagueSessions(),
         tourneySessions: serializeTourneySessionsForFirestore(createDefaultTourneySessions()),
         rankingSystem: 'wins',
@@ -234,322 +428,539 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
         autoLockMinutes: Number(autoLockMinutes) || 0,
         genderMode,
         divisions,
+        matchStructures: initialStructures,
         isClosed: false,
         status: 'registration_open',
         createdBy: authUser?.email || authUser?.uid || 'admin',
         createdAt: Date.now(),
         updatedAt: Date.now(),
       });
-      Alert.alert('개설 완료', '대회가 정상적으로 개설되었습니다.');
-      if (onCreated) onCreated(newId);
+
+      const isQuick = resolvedPreset !== 'open_multi';
+      notify(
+        '개설 완료',
+        isQuick
+          ? `[${cleanTitle}] 개설 완료!\n바로 선수·팀 매칭(자동 조 편성 마법사) 화면으로 이동합니다.`
+          : `[${cleanTitle}] 정식 오픈대회가 개설되었습니다.`
+      );
+      if (onCreated) onCreated(newId, { preset: resolvedPreset, isQuick });
     } catch (err) {
-      Alert.alert('저장 오류', err.message);
+      notify('저장 오류', err.message);
+    } finally {
+      setSaving(false);
     }
   };
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 40 }}>
-      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-        <Text style={[styles.heading, { marginBottom: 0 }]}>대회 개설 (개인전 · 단체전 통합)</Text>
+    <ScrollView style={styles.container} contentContainerStyle={styles.contentWrap} keyboardShouldPersistTaps="handled">
+      {/* 상단 타이틀 & 닫기 */}
+      <View style={styles.topHeader}>
+        <Text style={styles.heading}>🏆 새 대회 개설 (통합)</Text>
         {onCancel && (
-          <TouchableOpacity onPress={onCancel} style={{ paddingHorizontal: 10, paddingVertical: 6, backgroundColor: '#E2E8F0', borderRadius: 8 }}>
-            <Text style={{ fontWeight: '700', color: '#334155', fontSize: 13 }}>닫기</Text>
+          <TouchableOpacity onPress={onCancel} style={styles.closeBtn}>
+            <Text style={styles.closeBtnTxt}>닫기</Text>
           </TouchableOpacity>
         )}
       </View>
 
+      {/* 0. 빠른 프리셋 선택 (3종) */}
       <View style={styles.card}>
-        <Text style={styles.sectionTitle}>1. 기본 정보</Text>
+        <Text style={styles.sectionTitle}>1. 대회 유형 빠른 선택</Text>
+        <View style={styles.presetGrid}>
+          {PRESETS.map((p) => {
+            const active = preset === p.id;
+            return (
+              <TouchableOpacity
+                key={p.id}
+                style={[styles.presetCard, active && styles.presetCardActive]}
+                onPress={() => handleSelectPreset(p.id)}
+              >
+                <Text style={styles.presetEmoji}>{p.emoji}</Text>
+                <Text style={[styles.presetTitle, active && styles.presetTitleActive]}>{p.title}</Text>
+                <Text style={[styles.presetDesc, active && { color: '#1E40AF' }]}>{p.desc}</Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </View>
+
+      {/* 1. 기본 정보 */}
+      <View style={styles.card}>
+        <Text style={styles.sectionTitle}>2. 대회 기본 정보</Text>
+        <Text style={styles.smallLabel}>대회명 *</Text>
         <TextInput
           style={styles.input}
-          placeholder="대회명 (예: 제1회 부여군수배 오픈 탁구대회)"
+          placeholder={
+            preset === 'quick_individual'
+              ? '예: 제45회 금요리그 / 불꽃리그전'
+              : preset === 'quick_team'
+              ? '예: 부여굿뜨래 동호회 단체전'
+              : '예: 제1회 부여군수배 오픈 탁구대회'
+          }
           value={title}
           onChangeText={setTitle}
         />
-        <TextInput
-          style={styles.input}
-          placeholder="대회 일자 (예: 2027-03-15)"
-          value={date}
-          onChangeText={setDate}
-        />
-      </View>
 
-      <View style={styles.card}>
-        <Text style={styles.sectionTitle}>2. 경기 종목 · 성별 · 점수 자동 잠금</Text>
+        <View style={styles.rangeRow}>
+          <View style={{ flex: 1, marginRight: 6 }}>
+            <Text style={styles.smallLabel}>대회 일자</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="예: 2027-03-15"
+              value={date}
+              onChangeText={setDate}
+            />
+          </View>
+          <View style={{ flex: 1, marginLeft: 6 }}>
+            <Text style={styles.smallLabel}>장소</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="예: 부여군 규암탁구장"
+              value={venue}
+              onChangeText={setVenue}
+            />
+          </View>
+        </View>
 
-        <View style={styles.rowBetween}>
-          <Text style={styles.label}>개인전 개설 (참가자 체크 가능)</Text>
-          <Switch value={enableIndividual} onValueChange={setEnableIndividual} />
-        </View>
-        <View style={styles.rowBetween}>
-          <Text style={styles.label}>단체전 개설 (참가자 체크 가능)</Text>
-          <Switch value={enableTeam} onValueChange={setEnableTeam} />
-        </View>
+        {/* 셀프 점수 입력 & 자동 잠금 */}
         <View style={styles.rowBetween}>
           <Text style={styles.label}>참가자 PIN 셀프 점수 입력 허용</Text>
           <Switch value={allowSelfScoring} onValueChange={setAllowSelfScoring} />
         </View>
 
-        {/* v9-1: 대회별 자동 잠금 시간 설정 (끄기 / 3분 / 5분 / 10분) */}
-        <Text style={[styles.label, { marginTop: 10 }]}>
-          ⏱️ 최초 점수 입력 후 자동 잠금 시간 (참가자 수정 제한)
-        </Text>
-        <View style={styles.chipRow}>
-          {AUTO_LOCK_OPTIONS.map((opt) => (
-            <TouchableOpacity
-              key={opt.minutes}
-              style={[styles.chip, autoLockMinutes === opt.minutes && styles.chipActive]}
-              onPress={() => setAutoLockMinutes(opt.minutes)}
-            >
-              <Text style={[styles.chipText, autoLockMinutes === opt.minutes && styles.chipTextActive]}>
-                {opt.label}
-              </Text>
-            </TouchableOpacity>
-          ))}
-        </View>
-
-        <Text style={[styles.label, { marginTop: 10 }]}>성별 운영 방식</Text>
-        <View style={styles.chipRow}>
-          <TouchableOpacity
-            style={[styles.chip, genderMode === GENDER_MODES.SEPARATED && styles.chipActive]}
-            onPress={() => handleGenderModeChange(GENDER_MODES.SEPARATED)}
-          >
-            <Text style={[styles.chipText, genderMode === GENDER_MODES.SEPARATED && styles.chipTextActive]}>
-              남녀 분리 (남자부 / 여자부)
+        {allowSelfScoring && (
+          <>
+            <Text style={[styles.smallLabel, { marginTop: 4 }]}>
+              ⏱️ 최초 점수 입력 후 자동 잠금 시간
             </Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.chip, genderMode === GENDER_MODES.MIXED && styles.chipActive]}
-            onPress={() => handleGenderModeChange(GENDER_MODES.MIXED)}
-          >
-            <Text style={[styles.chipText, genderMode === GENDER_MODES.MIXED && styles.chipTextActive]}>
-              남녀 통합 (혼합 진행)
-            </Text>
-          </TouchableOpacity>
-        </View>
+            <View style={styles.chipRow}>
+              {AUTO_LOCK_OPTIONS.map((opt) => (
+                <TouchableOpacity
+                  key={opt.minutes}
+                  style={[styles.chip, autoLockMinutes === opt.minutes && styles.chipActive]}
+                  onPress={() => setAutoLockMinutes(opt.minutes)}
+                >
+                  <Text style={[styles.chipText, autoLockMinutes === opt.minutes && styles.chipTextActive]}>
+                    {opt.label}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </>
+        )}
       </View>
 
-      {enableIndividual && (
-        <View style={styles.card}>
-          <View style={styles.rowBetween}>
-            <Text style={styles.sectionTitle}>3. 개인전 부수별 범위 설정 (선수부~15부)</Text>
-            <TouchableOpacity style={styles.addBtn} onPress={addIndividualDivision}>
-              <Text style={styles.addBtnText}>+ 부서 추가</Text>
-            </TouchableOpacity>
+      {/* 2. 종목 · 부서 세부 설정 (약식 개인전은 기본 접힘으로 3초 개설, 필요 시 펼쳐서 수정) */}
+      <View style={styles.card}>
+        <TouchableOpacity
+          style={styles.rowBetween}
+          onPress={() => setShowDivisionEditor((v) => !v)}
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.sectionTitle, { marginBottom: 2 }]}>
+              3. 종목 · 부서 · 경기 방식 설정
+            </Text>
+            <Text style={{ fontSize: 11.5, color: '#64748B' }}>
+              {enableIndividual ? `개인전 ${individualDivisions.length}부` : ''}
+              {enableIndividual && enableTeam ? ' + ' : ''}
+              {enableTeam ? `단체전 ${teamDivisions.length}부` : ''}
+            </Text>
           </View>
+          <Text style={styles.accordionToggleTxt}>
+            {showDivisionEditor ? '▲ 접기' : '▼ 세부 수정'}
+          </Text>
+        </TouchableOpacity>
 
-          {individualDivisions.map((div) => (
-            <View key={div.id} style={styles.subCard}>
-              <View style={styles.rowBetween}>
-                <TextInput
-                  style={[styles.input, { flex: 1, marginBottom: 6 }]}
-                  value={div.name}
-                  onChangeText={(v) => updateDiv(setIndividualDivisions, div.id, { name: v })}
-                />
-                <TouchableOpacity
-                  onPress={() =>
-                    setIndividualDivisions((prev) => prev.filter((d) => d.id !== div.id))
-                  }
-                >
-                  <Text style={styles.deleteText}>삭제</Text>
-                </TouchableOpacity>
-              </View>
-
-              <View style={styles.chipRow}>
-                {DIVISION_GENDERS.map((g) => (
-                  <TouchableOpacity
-                    key={g.value}
-                    style={[styles.smallChip, div.gender === g.value && styles.chipActive]}
-                    onPress={() => updateDiv(setIndividualDivisions, div.id, { gender: g.value })}
-                  >
-                    <Text style={[styles.smallChipText, div.gender === g.value && styles.chipTextActive]}>
-                      {g.label}
-                    </Text>
-                  </TouchableOpacity>
-                ))}
-              </View>
-
-              <View style={styles.rangeRow}>
-                <GradeStepper
-                  label="최고 부수"
-                  value={div.minGrade}
-                  onChange={(v) =>
-                    updateDiv(setIndividualDivisions, div.id, {
-                      minGrade: Math.min(v, div.maxGrade),
-                    })
-                  }
-                />
-                <GradeStepper
-                  label="최저 부수"
-                  value={div.maxGrade}
-                  onChange={(v) =>
-                    updateDiv(setIndividualDivisions, div.id, {
-                      maxGrade: Math.max(v, div.minGrade),
-                    })
-                  }
-                />
-              </View>
+        {showDivisionEditor && (
+          <View style={{ marginTop: 10 }}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.label}>개인전 포함</Text>
+              <Switch value={enableIndividual} onValueChange={setEnableIndividual} />
             </View>
-          ))}
-        </View>
-      )}
+            <View style={styles.rowBetween}>
+              <Text style={styles.label}>단체전 포함</Text>
+              <Switch value={enableTeam} onValueChange={setEnableTeam} />
+            </View>
 
-      {enableTeam && (
-        <View style={styles.card}>
-          <View style={styles.rowBetween}>
-            <Text style={styles.sectionTitle}>4. 단체전 부수·방식·합산제한 설정</Text>
-            <TouchableOpacity style={styles.addBtn} onPress={addTeamDivision}>
-              <Text style={styles.addBtnText}>+ 단체부 추가</Text>
-            </TouchableOpacity>
-          </View>
+            <Text style={[styles.smallLabel, { marginTop: 6 }]}>성별 운영 방식</Text>
+            <View style={styles.chipRow}>
+              <TouchableOpacity
+                style={[styles.chip, genderMode === GENDER_MODES.SEPARATED && styles.chipActive]}
+                onPress={() => handleGenderModeChange(GENDER_MODES.SEPARATED)}
+              >
+                <Text style={[styles.chipText, genderMode === GENDER_MODES.SEPARATED && styles.chipTextActive]}>
+                  남녀 분리 (남/여)
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.chip, genderMode === GENDER_MODES.MIXED && styles.chipActive]}
+                onPress={() => handleGenderModeChange(GENDER_MODES.MIXED)}
+              >
+                <Text style={[styles.chipText, genderMode === GENDER_MODES.MIXED && styles.chipTextActive]}>
+                  남녀 통합 (혼합)
+                </Text>
+              </TouchableOpacity>
+            </View>
 
-          {teamDivisions.map((div) => {
-            const cfg = div.teamConfig;
-            const sumCfg = cfg.gradeSumLimit;
-            return (
-              <View key={div.id} style={styles.subCard}>
+            {/* 개인전 부서 목록 */}
+            {enableIndividual && (
+              <View style={{ marginTop: 10 }}>
                 <View style={styles.rowBetween}>
-                  <TextInput
-                    style={[styles.input, { flex: 1, marginBottom: 6 }]}
-                    value={div.name}
-                    onChangeText={(v) => updateDiv(setTeamDivisions, div.id, { name: v })}
-                  />
-                  <TouchableOpacity
-                    onPress={() => setTeamDivisions((prev) => prev.filter((d) => d.id !== div.id))}
-                  >
-                    <Text style={styles.deleteText}>삭제</Text>
+                  <Text style={styles.subSecTitle}>개인전 부서 (선수부~15부)</Text>
+                  <TouchableOpacity style={styles.addBtn} onPress={addIndividualDivision}>
+                    <Text style={styles.addBtnText}>+ 개인부 추가</Text>
                   </TouchableOpacity>
                 </View>
 
-                <View style={styles.chipRow}>
-                  {DIVISION_GENDERS.map((g) => (
-                    <TouchableOpacity
-                      key={g.value}
-                      style={[styles.smallChip, div.gender === g.value && styles.chipActive]}
-                      onPress={() => updateDiv(setTeamDivisions, div.id, { gender: g.value })}
-                    >
-                      <Text style={[styles.smallChipText, div.gender === g.value && styles.chipTextActive]}>
-                        {g.label}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
+                {individualDivisions.map((div) => (
+                  <View key={div.id} style={styles.subCard}>
+                    <View style={styles.rowBetween}>
+                      <TextInput
+                        style={[styles.input, { flex: 1, marginBottom: 6 }]}
+                        value={div.name}
+                        onChangeText={(v) => updateDiv(setIndividualDivisions, div.id, { name: v })}
+                      />
+                      {individualDivisions.length > 1 && (
+                        <TouchableOpacity
+                          onPress={() =>
+                            setIndividualDivisions((prev) => prev.filter((d) => d.id !== div.id))
+                          }
+                        >
+                          <Text style={styles.deleteText}>삭제</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
 
-                <View style={styles.rangeRow}>
-                  <GradeStepper
-                    label="허용 최고"
-                    value={div.minGrade}
-                    onChange={(v) =>
-                      updateDiv(setTeamDivisions, div.id, { minGrade: Math.min(v, div.maxGrade) })
-                    }
-                  />
-                  <GradeStepper
-                    label="허용 최저"
-                    value={div.maxGrade}
-                    onChange={(v) =>
-                      updateDiv(setTeamDivisions, div.id, { maxGrade: Math.max(v, div.minGrade) })
-                    }
-                  />
-                </View>
-
-                <Text style={styles.smallLabel}>경기 방식 (3전 2선승 / 5전 3선승)</Text>
-                <View style={[styles.chipRow, { flexWrap: 'wrap' }]}>
-                  {Object.values(TEAM_MATCH_FORMATS).map((fmt) => (
-                    <TouchableOpacity
-                      key={fmt.id}
-                      style={[styles.smallChip, cfg.formatId === fmt.id && styles.chipActive]}
-                      onPress={() => updateTeamConfig(div.id, { formatId: fmt.id })}
-                    >
-                      <Text style={[styles.smallChipText, cfg.formatId === fmt.id && styles.chipTextActive]}>
-                        {fmt.label}
-                      </Text>
-                    </TouchableOpacity>
-                  ))}
-                </View>
-
-                <View style={styles.rowBetween}>
-                  <Text style={styles.smallLabel}>승부 확정 시 잔여 경기 자동 생략 (예: 2:0, 3:0)</Text>
-                  <Switch
-                    value={cfg.stopOnDecided}
-                    onValueChange={(v) => updateTeamConfig(div.id, { stopOnDecided: v })}
-                  />
-                </View>
-
-                <View style={[styles.rowBetween, { marginTop: 8 }]}>
-                  <Text style={styles.label}>팀 부수 합산 제한 사용</Text>
-                  <Switch
-                    value={sumCfg.enabled}
-                    onValueChange={(v) => updateTeamSumLimit(div.id, { enabled: v })}
-                  />
-                </View>
-
-                {sumCfg.enabled && (
-                  <View style={styles.sumLimitBox}>
                     <View style={styles.chipRow}>
-                      <TouchableOpacity
-                        style={[styles.smallChip, sumCfg.calcMode === 'top3' && styles.chipActive]}
-                        onPress={() => updateTeamSumLimit(div.id, { calcMode: 'top3' })}
-                      >
-                        <Text style={[styles.smallChipText, sumCfg.calcMode === 'top3' && styles.chipTextActive]}>
-                          상위 3명 합산 기준
-                        </Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[styles.smallChip, sumCfg.calcMode === 'all' && styles.chipActive]}
-                        onPress={() => updateTeamSumLimit(div.id, { calcMode: 'all' })}
-                      >
-                        <Text style={[styles.smallChipText, sumCfg.calcMode === 'all' && styles.chipTextActive]}>
-                          등록 전원 합산
-                        </Text>
-                      </TouchableOpacity>
+                      {DIVISION_GENDERS.map((g) => (
+                        <TouchableOpacity
+                          key={g.value}
+                          style={[styles.smallChip, div.gender === g.value && styles.chipActive]}
+                          onPress={() => updateDiv(setIndividualDivisions, div.id, { gender: g.value })}
+                        >
+                          <Text style={[styles.smallChipText, div.gender === g.value && styles.chipTextActive]}>
+                            {g.label}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
                     </View>
 
                     <View style={styles.rangeRow}>
-                      <View style={{ flex: 1, marginRight: 6 }}>
-                        <Text style={styles.smallLabel}>최소 합산 (이상)</Text>
-                        <TextInput
-                          style={styles.input}
-                          keyboardType="numeric"
-                          placeholder="예: 15"
-                          value={String(sumCfg.minSum ?? '')}
-                          onChangeText={(v) => updateTeamSumLimit(div.id, { minSum: v })}
-                        />
-                      </View>
-                      <View style={{ flex: 1, marginLeft: 6 }}>
-                        <Text style={styles.smallLabel}>최대 합산 (이하·선택)</Text>
-                        <TextInput
-                          style={styles.input}
-                          keyboardType="numeric"
-                          placeholder="제한 없음"
-                          value={String(sumCfg.maxSum ?? '')}
-                          onChangeText={(v) => updateTeamSumLimit(div.id, { maxSum: v })}
-                        />
-                      </View>
+                      <GradeStepper
+                        label="최고 부수"
+                        value={div.minGrade}
+                        onChange={(v) =>
+                          updateDiv(setIndividualDivisions, div.id, {
+                            minGrade: Math.min(v, div.maxGrade),
+                          })
+                        }
+                      />
+                      <GradeStepper
+                        label="최저 부수"
+                        value={div.maxGrade}
+                        onChange={(v) =>
+                          updateDiv(setIndividualDivisions, div.id, {
+                            maxGrade: Math.max(v, div.minGrade),
+                          })
+                        }
+                      />
                     </View>
                   </View>
-                )}
+                ))}
               </View>
-            );
-          })}
-        </View>
-      )}
+            )}
 
-      <TouchableOpacity style={styles.submitBtn} onPress={handleSaveTournament}>
-        <Text style={styles.submitBtnText}>대회 개설 완료</Text>
+            {/* 단체전 부서 목록 */}
+            {enableTeam && (
+              <View style={{ marginTop: 12 }}>
+                <View style={styles.rowBetween}>
+                  <Text style={styles.subSecTitle}>단체전 부서 (3전/5전 · 부수합산 제한)</Text>
+                  <TouchableOpacity style={styles.addBtn} onPress={addTeamDivision}>
+                    <Text style={styles.addBtnText}>+ 단체부 추가</Text>
+                  </TouchableOpacity>
+                </View>
+
+                {teamDivisions.map((div) => {
+                  const cfg = div.teamConfig;
+                  const sumCfg = cfg.gradeSumLimit;
+                  return (
+                    <View key={div.id} style={styles.subCard}>
+                      <View style={styles.rowBetween}>
+                        <TextInput
+                          style={[styles.input, { flex: 1, marginBottom: 6 }]}
+                          value={div.name}
+                          onChangeText={(v) => updateDiv(setTeamDivisions, div.id, { name: v })}
+                        />
+                        {teamDivisions.length > 1 && (
+                          <TouchableOpacity
+                            onPress={() => setTeamDivisions((prev) => prev.filter((d) => d.id !== div.id))}
+                          >
+                            <Text style={styles.deleteText}>삭제</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+
+                      <View style={styles.chipRow}>
+                        {DIVISION_GENDERS.map((g) => (
+                          <TouchableOpacity
+                            key={g.value}
+                            style={[styles.smallChip, div.gender === g.value && styles.chipActive]}
+                            onPress={() => updateDiv(setTeamDivisions, div.id, { gender: g.value })}
+                          >
+                            <Text style={[styles.smallChipText, div.gender === g.value && styles.chipTextActive]}>
+                              {g.label}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+
+                      <View style={styles.rangeRow}>
+                        <GradeStepper
+                          label="허용 최고"
+                          value={div.minGrade}
+                          onChange={(v) =>
+                            updateDiv(setTeamDivisions, div.id, { minGrade: Math.min(v, div.maxGrade) })
+                          }
+                        />
+                        <GradeStepper
+                          label="허용 최저"
+                          value={div.maxGrade}
+                          onChange={(v) =>
+                            updateDiv(setTeamDivisions, div.id, { maxGrade: Math.max(v, div.minGrade) })
+                          }
+                        />
+                      </View>
+
+                      <Text style={styles.smallLabel}>경기 방식 (3전 2선승 / 5전 3선승)</Text>
+                      <View style={[styles.chipRow, { flexWrap: 'wrap' }]}>
+                        {Object.values(TEAM_MATCH_FORMATS).map((fmt) => (
+                          <TouchableOpacity
+                            key={fmt.id}
+                            style={[styles.smallChip, cfg.formatId === fmt.id && styles.chipActive]}
+                            onPress={() => updateTeamConfig(div.id, { formatId: fmt.id })}
+                          >
+                            <Text style={[styles.smallChipText, cfg.formatId === fmt.id && styles.chipTextActive]}>
+                              {fmt.label}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+
+                      <View style={styles.rowBetween}>
+                        <Text style={styles.smallLabel}>승부 확정 시 잔여 경기 자동 생략</Text>
+                        <Switch
+                          value={cfg.stopOnDecided}
+                          onValueChange={(v) => updateTeamConfig(div.id, { stopOnDecided: v })}
+                        />
+                      </View>
+
+                      <View style={[styles.rowBetween, { marginTop: 6 }]}>
+                        <Text style={styles.label}>팀 부수 합산 제한 사용</Text>
+                        <Switch
+                          value={sumCfg.enabled}
+                          onValueChange={(v) => updateTeamSumLimit(div.id, { enabled: v })}
+                        />
+                      </View>
+
+                      {sumCfg.enabled && (
+                        <View style={styles.sumLimitBox}>
+                          <View style={styles.chipRow}>
+                            <TouchableOpacity
+                              style={[styles.smallChip, sumCfg.calcMode === 'top3' && styles.chipActive]}
+                              onPress={() => updateTeamSumLimit(div.id, { calcMode: 'top3' })}
+                            >
+                              <Text style={[styles.smallChipText, sumCfg.calcMode === 'top3' && styles.chipTextActive]}>
+                                상위 3명 합산
+                              </Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={[styles.smallChip, sumCfg.calcMode === 'all' && styles.chipActive]}
+                              onPress={() => updateTeamSumLimit(div.id, { calcMode: 'all' })}
+                            >
+                              <Text style={[styles.smallChipText, sumCfg.calcMode === 'all' && styles.chipTextActive]}>
+                                등록 전원 합산
+                              </Text>
+                            </TouchableOpacity>
+                          </View>
+                          <View style={styles.rangeRow}>
+                            <View style={{ flex: 1, marginRight: 6 }}>
+                              <Text style={styles.smallLabel}>최소 합산 (이상)</Text>
+                              <TextInput
+                                style={styles.input}
+                                keyboardType="numeric"
+                                placeholder="예: 15"
+                                value={String(sumCfg.minSum ?? '')}
+                                onChangeText={(v) => updateTeamSumLimit(div.id, { minSum: v })}
+                              />
+                            </View>
+                            <View style={{ flex: 1, marginLeft: 6 }}>
+                              <Text style={styles.smallLabel}>최대 합산 (선택)</Text>
+                              <TextInput
+                                style={styles.input}
+                                keyboardType="numeric"
+                                placeholder="제한 없음"
+                                value={String(sumCfg.maxSum ?? '')}
+                                onChangeText={(v) => updateTeamSumLimit(div.id, { maxSum: v })}
+                              />
+                            </View>
+                          </View>
+                        </View>
+                      )}
+                    </View>
+                  );
+                })}
+              </View>
+            )}
+          </View>
+        )}
+      </View>
+
+      {/* 3. 접이식 대회 요강 · 계좌 · 포스터 이미지 상세 입력 (선택) */}
+      <View style={styles.card}>
+        <TouchableOpacity
+          style={styles.rowBetween}
+          onPress={() => setShowDetailsAccordion((v) => !v)}
+        >
+          <View style={{ flex: 1 }}>
+            <Text style={[styles.sectionTitle, { marginBottom: 2 }]}>
+              4. 대회 요강 · 계좌 · 포스터 상세 입력 (선택)
+            </Text>
+            <Text style={{ fontSize: 11.5, color: '#64748B' }}>
+              약식대회는 비워두고 바로 개설 가능 · 개설 후 [메인 → 현황 수정]에서도 편집 가능
+            </Text>
+          </View>
+          <Text style={styles.accordionToggleTxt}>
+            {showDetailsAccordion ? '▲ 접기' : '▼ 펼치기'}
+          </Text>
+        </TouchableOpacity>
+
+        {showDetailsAccordion && (
+          <View style={{ marginTop: 12 }}>
+            <Text style={styles.smallLabel}>간략 요약 (대회 목록에 표시)</Text>
+            <TextInput
+              style={styles.textArea}
+              multiline
+              placeholder="예: 부여군 규암탁구장에서 열리는 동호인 탁구대회입니다."
+              value={summary}
+              onChangeText={setSummary}
+            />
+
+            <Text style={styles.smallLabel}>접수 기간</Text>
+            <TextInput style={styles.input} placeholder="예: 2027-03-01 ~ 03-10" value={regPeriod} onChangeText={setRegPeriod} />
+
+            <Text style={styles.smallLabel}>상세 주소</Text>
+            <TextInput style={styles.input} placeholder="예: 충청남도 부여군" value={address} onChangeText={setAddress} />
+
+            <View style={styles.rangeRow}>
+              <View style={{ flex: 1, marginRight: 6 }}>
+                <Text style={styles.smallLabel}>주최</Text>
+                <TextInput style={styles.input} placeholder="예: 부여군체육회" value={host} onChangeText={setHost} />
+              </View>
+              <View style={{ flex: 1, marginLeft: 6 }}>
+                <Text style={styles.smallLabel}>주관</Text>
+                <TextInput style={styles.input} placeholder="예: 부여굿뜨래탁구동호회" value={organizer} onChangeText={setOrganizer} />
+              </View>
+            </View>
+
+            <View style={styles.rangeRow}>
+              <View style={{ flex: 1, marginRight: 6 }}>
+                <Text style={styles.smallLabel}>후원</Text>
+                <TextInput style={styles.input} placeholder="예: 부여군" value={sponsor} onChangeText={setSponsor} />
+              </View>
+              <View style={{ flex: 1, marginLeft: 6 }}>
+                <Text style={styles.smallLabel}>협찬</Text>
+                <TextInput style={styles.input} placeholder="예: 굿뜨래" value={supporter} onChangeText={setSupporter} />
+              </View>
+            </View>
+
+            <Text style={styles.smallLabel}>참가비</Text>
+            <TextInput style={styles.input} placeholder="예: 개인전 10,000원 / 단체전 팀당 30,000원" value={entryFee} onChangeText={setEntryFee} />
+
+            <Text style={styles.smallLabel}>입금 계좌번호</Text>
+            <TextInput style={styles.input} placeholder="예: 농협 351-XXXX-XXXX-XX" value={bankAccount} onChangeText={setBankAccount} />
+
+            <Text style={styles.smallLabel}>담당자 연락처</Text>
+            <TextInput style={styles.input} placeholder="예: 경기이사 홍길동" value={contactInfo} onChangeText={setContactInfo} />
+
+            <Text style={styles.smallLabel}>경기 종목 안내</Text>
+            <TextInput style={styles.textArea} multiline placeholder="경기 종목 세부 안내" value={eventsText} onChangeText={setEventsText} />
+
+            <Text style={styles.smallLabel}>경기 방식 안내</Text>
+            <TextInput style={styles.textArea} multiline placeholder="예선 리그 후 본선 토너먼트 등" value={matchFormatText} onChangeText={setMatchFormatText} />
+
+            <Text style={styles.smallLabel}>참가 자격</Text>
+            <TextInput style={styles.textArea} multiline placeholder="참가 자격 안내" value={eligibility} onChangeText={setEligibility} />
+
+            <Text style={styles.smallLabel}>시상 내역</Text>
+            <TextInput style={styles.textArea} multiline placeholder="1·2·공동 3위 시상 안내" value={awards} onChangeText={setAwards} />
+
+            <Text style={styles.smallLabel}>대회 요강 / 포스터 이미지</Text>
+            <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+              <TouchableOpacity style={styles.posterBtn} onPress={handlePickPoster}>
+                <Text style={styles.posterBtnTxt}>📎 포스터/요강 이미지 선택</Text>
+              </TouchableOpacity>
+              {Boolean(posterImage) && (
+                <TouchableOpacity style={styles.posterDelBtn} onPress={() => setPosterImage('')}>
+                  <Text style={styles.posterBtnTxt}>삭제</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+            {Boolean(posterImage) && (
+              <Image
+                source={{ uri: posterImage }}
+                style={{ width: '100%', height: 220, borderRadius: 8, marginBottom: 10, backgroundColor: '#F8FAFC' }}
+                resizeMode="contain"
+              />
+            )}
+
+            <Text style={styles.smallLabel}>추가 안내 메모 / 파일 링크</Text>
+            <TextInput style={styles.textArea} multiline placeholder="주차·중식 안내 등" value={attachmentNote} onChangeText={setAttachmentNote} />
+          </View>
+        )}
+      </View>
+
+      <TouchableOpacity
+        disabled={saving}
+        style={[styles.submitBtn, saving && { opacity: 0.65 }]}
+        onPress={handleSaveTournament}
+      >
+        <Text style={styles.submitBtnText}>
+          {saving
+            ? '개설 중...'
+            : preset === 'open_multi'
+            ? '🏆 정식 오픈대회 개설 완료'
+            : preset === 'quick_team'
+            ? '🤝 약식 단체전 개설 → 바로 팀 편성'
+            : '⚡ 약식 개인전 개설 → 바로 조 편성'}
+        </Text>
       </TouchableOpacity>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#F5F7FA', padding: 14 },
-  heading: { fontSize: 20, fontWeight: '700', marginBottom: 12, color: '#1A202C' },
-  card: { backgroundColor: '#FFF', borderRadius: 12, padding: 14, marginBottom: 14, elevation: 2 },
-  subCard: { backgroundColor: '#F8FAFC', borderRadius: 10, padding: 10, marginTop: 10, borderWidth: 1, borderColor: '#E2E8F0' },
-  sectionTitle: { fontSize: 15, fontWeight: '700', color: '#2D3748', marginBottom: 8 },
-  label: { fontSize: 14, fontWeight: '600', color: '#2D3748' },
-  smallLabel: { fontSize: 12, color: '#4A5568', marginVertical: 4 },
-  input: { backgroundColor: '#FFF', borderWidth: 1, borderColor: '#CBD5E0', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, marginBottom: 8, fontSize: 14 },
+  container: { flex: 1, backgroundColor: '#F5F7FA' },
+  contentWrap: { width: '100%', maxWidth: 960, alignSelf: 'center', padding: 14, paddingBottom: 48 },
+  topHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 },
+  heading: { fontSize: 20, fontWeight: '800', color: '#0F172A' },
+  closeBtn: { paddingHorizontal: 12, paddingVertical: 7, backgroundColor: '#E2E8F0', borderRadius: 8 },
+  closeBtnTxt: { fontWeight: '700', color: '#334155', fontSize: 13 },
+  card: { backgroundColor: '#FFF', borderRadius: 14, padding: 15, marginBottom: 14, elevation: 2, borderWidth: 1, borderColor: '#E2E8F0' },
+  subCard: { backgroundColor: '#F8FAFC', borderRadius: 10, padding: 10, marginTop: 8, borderWidth: 1, borderColor: '#E2E8F0' },
+  sectionTitle: { fontSize: 15, fontWeight: '800', color: '#1E293B', marginBottom: 10 },
+  subSecTitle: { fontSize: 13.5, fontWeight: '700', color: '#1E3A8A' },
+  presetGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  presetCard: { flex: 1, minWidth: 140, padding: 12, borderRadius: 12, borderWidth: 1.5, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', alignItems: 'center' },
+  presetCardActive: { borderColor: '#2563EB', backgroundColor: '#EFF6FF' },
+  presetEmoji: { fontSize: 24, marginBottom: 4 },
+  presetTitle: { fontSize: 13.5, fontWeight: '800', color: '#1E293B', textAlign: 'center' },
+  presetTitleActive: { color: '#1D4ED8' },
+  presetDesc: { fontSize: 11, color: '#64748B', textAlign: 'center', marginTop: 4, lineHeight: 15 },
+  accordionToggleTxt: { fontSize: 12.5, fontWeight: '700', color: '#2563EB' },
+  label: { fontSize: 13.5, fontWeight: '600', color: '#2D3748' },
+  smallLabel: { fontSize: 12, color: '#475569', fontWeight: '600', marginVertical: 4 },
+  input: { backgroundColor: '#FFF', borderWidth: 1, borderColor: '#CBD5E0', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 9, marginBottom: 8, fontSize: 14 },
+  textArea: { backgroundColor: '#FFF', borderWidth: 1, borderColor: '#CBD5E0', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 9, marginBottom: 8, fontSize: 13.5, minHeight: 68, textAlignVertical: 'top' },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginVertical: 4 },
   chipRow: { flexDirection: 'row', gap: 6, marginVertical: 6 },
   chip: { flex: 1, paddingVertical: 8, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E0', alignItems: 'center', backgroundColor: '#FFF' },
@@ -558,7 +969,7 @@ const styles = StyleSheet.create({
   chipText: { fontSize: 12.5, color: '#4A5568', fontWeight: '600' },
   smallChipText: { fontSize: 12, color: '#4A5568' },
   chipTextActive: { color: '#FFF', fontWeight: '700' },
-  rangeRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 6 },
+  rangeRow: { flexDirection: 'row', justifyContent: 'space-between', marginTop: 4 },
   stepperRow: { flex: 1, marginRight: 6 },
   stepperControls: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   stepBtn: { width: 30, height: 30, borderRadius: 6, backgroundColor: '#E2E8F0', justifyContent: 'center', alignItems: 'center' },
@@ -566,8 +977,11 @@ const styles = StyleSheet.create({
   gradeBadge: { minWidth: 52, textAlign: 'center', fontWeight: '700', color: '#1E40AF' },
   addBtn: { backgroundColor: '#EFF6FF', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 },
   addBtnText: { color: '#2563EB', fontWeight: '700', fontSize: 12 },
-  deleteText: { color: '#DC2626', fontWeight: '600', marginLeft: 10 },
+  deleteText: { color: '#DC2626', fontWeight: '700', marginLeft: 10, fontSize: 12 },
   sumLimitBox: { backgroundColor: '#EDF2F7', padding: 10, borderRadius: 8, marginTop: 6 },
-  submitBtn: { backgroundColor: '#1D4ED8', paddingVertical: 14, borderRadius: 10, alignItems: 'center', marginTop: 6 },
-  submitBtnText: { color: '#FFF', fontSize: 16, fontWeight: '700' },
+  posterBtn: { flex: 1, backgroundColor: '#059669', paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
+  posterDelBtn: { backgroundColor: '#DC2626', paddingHorizontal: 14, paddingVertical: 10, borderRadius: 8, alignItems: 'center' },
+  posterBtnTxt: { color: '#FFF', fontWeight: '700', fontSize: 12.5 },
+  submitBtn: { backgroundColor: '#1D4ED8', paddingVertical: 15, borderRadius: 12, alignItems: 'center', marginTop: 4 },
+  submitBtnText: { color: '#FFF', fontSize: 16, fontWeight: '800' },
 });
