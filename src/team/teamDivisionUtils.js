@@ -12,8 +12,27 @@ export const GRADES = [
 ];
 
 export const getGradeLabel = (value) => {
+  if (value === null || value === undefined || value === '') return '';
   const found = GRADES.find((g) => g.value === Number(value));
   return found ? found.label : `${value}부`;
+};
+
+// 짧은 부수 표기 (선수부 -> 선, 6부 -> 6)
+export const getShortGradeText = (value) => {
+  if (value === null || value === undefined || value === '') return '';
+  const num = Number(value);
+  if (Number.isNaN(num)) return String(value);
+  return num === 0 ? '선' : String(num);
+};
+
+// 대진표·매칭용 짧은 선수 표기: 박상일(6), 홍길동(선)
+export const formatShortPlayerName = (name, grade) => {
+  const clean = String(name || '').trim();
+  if (!clean) return '';
+  // 이미 '(6)' 또는 '(선)' 형태가 붙어 있으면 그대로 유지
+  if (/\((선|\d+[+-]?)\)$/.test(clean)) return clean;
+  const gTxt = getShortGradeText(grade);
+  return gTxt !== '' ? `${clean}(${gTxt})` : clean;
 };
 
 export const isGradeInRange = (gradeValue, minGrade, maxGrade) => {
@@ -227,16 +246,18 @@ export const evaluateTeamMatch = (match, stopOnDecided = true) => {
 };
 
 // 9. 대회 개설 부서 + 실제 신청자 수로 초기 경기 구조 자동 생성
+// (v10-2: 신청자가 0명이어도 기본 활성화하여 부서 구조 개설 및 공용 DB 직접 매칭 가능)
 export const buildInitialStructures = (divisions = [], indEntries = [], teamEntries = []) => {
   return divisions.map((div) => {
     const entries =
       div.eventType === 'team'
-        ? teamEntries.filter((e) => e.divisionId === div.id)
-        : indEntries.filter((e) => e.divisionId === div.id);
+        ? teamEntries.filter((e) => e.divisionId === div.id && e.status !== 'rejected')
+        : indEntries.filter((e) => e.divisionId === div.id && e.status !== 'rejected');
 
     const count = entries.length;
     const isSmall = count > 0 && count <= 5;
-    const recommendedGroups = isSmall ? 1 : Math.max(1, Math.round(count / 3));
+    const recommendedGroups =
+      count === 0 ? 2 : isSmall ? 1 : Math.max(1, Math.round(count / 3));
 
     return {
       structureId: `str_${div.id}`,
@@ -250,7 +271,7 @@ export const buildInitialStructures = (divisions = [], indEntries = [], teamEntr
       groupCount: recommendedGroups,
       advancePerGroup: isSmall ? 0 : 2,
       teamConfig: div.teamConfig || null,
-      isActive: count > 0,
+      isActive: true,
     };
   });
 };

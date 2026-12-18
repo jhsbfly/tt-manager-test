@@ -25,6 +25,10 @@ import {
   getDisplayClubName,
   normalizeName,
   normalizePlayerRecord,
+  PLAYER_GRADES,
+  splitPlayerNameAndGrade,
+  formatPlayerShortName,
+  formatPlayerDbLabel,
   extractPhoneLast4,
   sortPlayers,
   createDefaultTourneyDetails,
@@ -1029,14 +1033,47 @@ export function TournamentRegistrationScreen({
     [tournament]
   );
 
-  // 참가 신청 폼 상태
-  const [regName, setRegName] = useState('');
+  // 참가 신청 폼 상태 (v10-2: 성명 + 부수 분리, 전화번호 제거 -> 4자리 PIN 단일화 + 선수 DB 자동완성)
+  const [regRealName, setRegRealName] = useState('');
+  const [regGrade, setRegGrade] = useState(6);
+  const [regGradeText, setRegGradeText] = useState('6');
+  const [regGender, setRegGender] = useState('male');
+  const [showDbSuggest, setShowDbSuggest] = useState(false);
   const [regClub, setRegClub] = useState('');
   const [regTeamName, setRegTeamName] = useState('');
   const [regDivision, setRegDivision] = useState('');
-  const [regPhone, setRegPhone] = useState('');
   const [regPin, setRegPin] = useState('');
   const [regNote, setRegNote] = useState('');
+
+  const normalizedDbForReg = useMemo(
+    () => (globalPlayers || []).map(normalizePlayerRecord).filter((p) => p.name),
+    [globalPlayers]
+  );
+
+  const regDbSuggestions = useMemo(() => {
+    const q = regRealName.trim().toLowerCase();
+    if (!q || !showDbSuggest) return [];
+    return normalizedDbForReg
+      .filter(
+        (p) =>
+          (p.realName && p.realName.toLowerCase().includes(q)) ||
+          p.name.toLowerCase().includes(q)
+      )
+      .slice(0, 6);
+  }, [regRealName, showDbSuggest, normalizedDbForReg]);
+
+  const handlePickFromDbLegacy = (p) => {
+    const parsed = splitPlayerNameAndGrade(p.realName || p.name, p.grade);
+    const gVal = p.grade !== null && p.grade !== undefined ? Number(p.grade) : parsed.grade ?? 6;
+    setRegRealName(p.realName || parsed.realName || p.name);
+    setRegGrade(gVal);
+    setRegGradeText(gVal === 0 ? '선수부' : String(gVal));
+    setRegGender(p.gender === 'female' ? 'female' : 'male');
+    setRegClub(p.club && p.club !== DEFAULT_CLUB_KEY ? p.club : '');
+    setRegTeamName(p.teamName || '');
+    if (p.pin || p.scorerPin) setRegPin(p.pin || p.scorerPin);
+    setShowDbSuggest(false);
+  };
 
   // 내 신청 조회 / 수정 상태
   const [searchName, setSearchName] = useState('');
@@ -1090,16 +1127,27 @@ export function TournamentRegistrationScreen({
         const derivedPin =
           String(regItem.pin || '').replace(/[^0-9]/g, '').slice(0, 4) ||
           extractPhoneLast4(regItem.phone);
+        const parsedReg = splitPlayerNameAndGrade(regItem.realName || regItem.name, regItem.grade);
+        const resolvedGrade =
+          regItem.grade !== undefined && regItem.grade !== null && regItem.grade !== ''
+            ? Number(regItem.grade)
+            : parsedReg.grade;
+        const resolvedRealName = (regItem.realName || parsedReg.realName || regItem.name).trim();
+        const shortName = formatPlayerShortName(resolvedRealName, resolvedGrade, parsedReg.plusMinus);
         const newRecord = normalizePlayerRecord({
-          name: regItem.name.trim(),
+          name: shortName,
+          realName: resolvedRealName,
+          grade: resolvedGrade,
+          gender: regItem.gender || (existing ? existing.gender : 'male'),
           club: targetClub,
           teamName: (regItem.teamName || '').trim(),
           detailRating: existing ? existing.detailRating : '',
           note: (regItem.note || '').trim() || (existing ? existing.note : ''),
-          phone: (regItem.phone || '').trim() || (existing ? existing.phone : ''),
+          phone: '',
+          pin: derivedPin || (existing ? existing.pin || existing.scorerPin : ''),
           isScorer: existing ? existing.isScorer : false,
           scorerScope: existing ? existing.scorerScope : 'own',
-          scorerPin: (existing && existing.scorerPin) || derivedPin
+          scorerPin: derivedPin || (existing ? existing.scorerPin : '')
         });
         if (existIdx >= 0) {
           nextPlayers[existIdx] = newRecord;
@@ -1117,25 +1165,29 @@ export function TournamentRegistrationScreen({
       showNotice(t('notice'), t('tourneyClosedNotice'));
       return;
     }
-    const trimmedName = regName.trim();
-    const autoPhonePin = extractPhoneLast4(regPhone);
-    const trimmedPin = regPin.trim() || autoPhonePin;
-    if (!trimmedName) {
-      showNotice(t('inputCheckTitle'), t('regEnterNameMsg'));
+    const cleanReal = regRealName.trim();
+    const trimmedPin = regPin.replace(/[^0-9]/g, '').trim();
+    if (!cleanReal) {
+      showNotice(t('inputCheckTitle'), '참가자 성명을 입력해 주세요.');
       return;
     }
     if (trimmedPin.length < 4) {
-      showNotice(t('regPinCheckTitle'), t('regEnterPinMsg'));
+      showNotice(t('regPinCheckTitle'), '조회·수정 및 셀프 점수 입력용 4자리 숫자 PIN 번호를 입력해 주세요.');
       return;
     }
+
+    const trimmedName = formatPlayerShortName(cleanReal, regGrade);
 
     const newEntry = {
       id: `reg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: trimmedName,
+      realName: cleanReal,
+      grade: regGrade,
+      gender: regGender,
       club: regClub.trim() || DEFAULT_CLUB_KEY,
       teamName: regTeamName.trim(),
       division: regDivision.trim(),
-      phone: regPhone.trim(),
+      phone: '',
       pin: trimmedPin,
       note: regNote.trim(),
       status: canApprove ? 'approved' : 'pending', // 운영자가 직접 등록 시 즉시 승인
@@ -1165,11 +1217,10 @@ export function TournamentRegistrationScreen({
       await registerPlayersBatchIntoGlobalDb([newEntry]);
     }
 
-    setRegName('');
+    setRegRealName('');
     setRegClub('');
     setRegTeamName('');
     setRegDivision('');
-    setRegPhone('');
     setRegPin('');
     setRegNote('');
 
@@ -1195,7 +1246,9 @@ export function TournamentRegistrationScreen({
       return;
     }
     const matched = registrations.find((r) => {
-      if (normalizeName(r.name) !== qName) return false;
+      const pureR = normalizeName(splitPlayerNameAndGrade(r.realName || r.name, r.grade).realName);
+      const nameHit = normalizeName(r.name) === qName || pureR === qName;
+      if (!nameHit) return false;
       if (canApprove) return true; // 운영자는 비밀번호 없이도 조회·수정 가능
       return r.pin === qPin;
     });
@@ -1466,13 +1519,130 @@ export function TournamentRegistrationScreen({
               {t('regFormDesc')}
             </Text>
 
-            <Text style={styles.fieldLabel}>{t('regNameFieldLabel')}</Text>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+              <Text style={[styles.fieldLabel, { marginBottom: 0 }]}>성명 * (입력 시 공용 선수 DB 자동 검색)</Text>
+              {regRealName.trim() !== '' && (
+                <Text style={{ fontSize: 11, fontWeight: '700', color: '#2563EB' }}>
+                  대진표 표기: {formatPlayerShortName(regRealName.trim(), regGrade)}
+                </Text>
+              )}
+            </View>
             <TextInput
-              style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-              placeholder={t('regNamePlaceholder')}
-              value={regName}
-              onChangeText={setRegName}
+              style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 8 }]}
+              placeholder="성명 입력 (예: 박상일)"
+              value={regRealName}
+              onChangeText={(txt) => {
+                setRegRealName(txt);
+                setShowDbSuggest(true);
+              }}
             />
+
+            {regDbSuggestions.length > 0 && (
+              <View
+                style={{
+                  backgroundColor: '#F8FAFC',
+                  borderWidth: 1,
+                  borderColor: '#93C5FD',
+                  borderRadius: 10,
+                  marginBottom: 12,
+                  overflow: 'hidden'
+                }}
+              >
+                <Text style={{ backgroundColor: '#EFF6FF', fontSize: 11, fontWeight: '700', color: '#1D4ED8', paddingHorizontal: 10, paddingVertical: 5 }}>
+                  👥 공용 선수 DB에서 바로 선택
+                </Text>
+                {regDbSuggestions.map((p, idx) => (
+                  <TouchableOpacity
+                    key={`lreg-sug-${p.name}-${idx}`}
+                    style={{
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      paddingHorizontal: 10,
+                      paddingVertical: 8,
+                      borderTopWidth: 1,
+                      borderColor: '#E2E8F0'
+                    }}
+                    onPress={() => handlePickFromDbLegacy(p)}
+                  >
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F172A' }}>
+                      {formatPlayerDbLabel(p)}
+                    </Text>
+                    <Text style={{ fontSize: 11, color: '#64748B' }}>
+                      {getDisplayClubName(p.club, t)} · {p.gender === 'female' ? '여' : '남'}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            )}
+
+            <Text style={styles.fieldLabel}>성별</Text>
+            <View style={[styles.radioGroup, { marginBottom: 12 }]}>
+              <TouchableOpacity
+                style={[styles.radioBtn, { paddingVertical: 8 }, regGender === 'male' && styles.radioBtnActive]}
+                onPress={() => setRegGender('male')}
+              >
+                <Text style={[styles.radioText, regGender === 'male' && styles.radioTextActive]}>남자</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.radioBtn, { paddingVertical: 8 }, regGender === 'female' && styles.radioBtnActive]}
+                onPress={() => setRegGender('female')}
+              >
+                <Text style={[styles.radioText, regGender === 'female' && styles.radioTextActive]}>여자</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <Text style={[styles.fieldLabel, { marginBottom: 0 }]}>부수 선택 (선수부 ~ 15부)</Text>
+              <TextInput
+                style={{
+                  borderWidth: 1,
+                  borderColor: '#93C5FD',
+                  borderRadius: 6,
+                  paddingHorizontal: 8,
+                  paddingVertical: 4,
+                  width: 72,
+                  textAlign: 'center',
+                  fontSize: 12,
+                  fontWeight: '700',
+                  backgroundColor: '#EFF6FF',
+                  color: '#1D4ED8'
+                }}
+                placeholder="부수"
+                value={regGradeText}
+                onChangeText={(txt) => {
+                  setRegGradeText(txt);
+                  const s = txt.trim();
+                  if (!s) setRegGrade(null);
+                  else if (s.includes('선')) setRegGrade(0);
+                  else {
+                    const n = parseInt(s.replace(/[^0-9]/g, ''), 10);
+                    if (!Number.isNaN(n)) setRegGrade(Math.max(0, Math.min(15, n)));
+                  }
+                }}
+              />
+            </View>
+            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+              {PLAYER_GRADES.map((g) => {
+                const active = regGrade === g.value;
+                return (
+                  <TouchableOpacity
+                    key={`rg-${g.value}`}
+                    style={[
+                      styles.smallTag,
+                      active && { backgroundColor: '#2563EB', borderColor: '#2563EB' }
+                    ]}
+                    onPress={() => {
+                      setRegGrade(g.value);
+                      setRegGradeText(g.value === 0 ? '선수부' : String(g.value));
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#FFF' : '#334155' }}>
+                      {g.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
 
             <Text style={styles.fieldLabel}>{t('regClubFieldLabel')}</Text>
             <TextInput
@@ -1498,52 +1668,16 @@ export function TournamentRegistrationScreen({
               onChangeText={setRegDivision}
             />
 
-            <Text style={styles.fieldLabel}>{t('regPhoneLabel')}</Text>
+            <Text style={styles.fieldLabel}>간편인증 4자리 PIN 번호 * (신청 조회·수정 및 본인 경기 점수 입력용)</Text>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-              placeholder={t('regPhonePlaceholder')}
-              keyboardType="phone-pad"
-              value={regPhone}
-              onChangeText={setRegPhone}
+              placeholder="숫자 4자리 입력 (예: 1234)"
+              keyboardType="number-pad"
+              maxLength={4}
+              secureTextEntry
+              value={regPin}
+              onChangeText={(txt) => setRegPin(txt.replace(/[^0-9]/g, '').slice(0, 4))}
             />
-
-            <Text style={styles.fieldLabel}>{t('regPinLabelEnhanced')}</Text>
-            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
-              <TextInput
-                style={[styles.input, { flex: 1, marginRight: 0 }]}
-                placeholder={t('regPinPlaceholder')}
-                keyboardType="number-pad"
-                maxLength={4}
-                secureTextEntry
-                value={regPin}
-                onChangeText={(txt) => setRegPin(txt.replace(/[^0-9]/g, ''))}
-              />
-              <TouchableOpacity
-                style={{
-                  backgroundColor: '#E8F5E9',
-                  borderWidth: 1,
-                  borderColor: '#81C784',
-                  paddingVertical: 10,
-                  paddingHorizontal: 10,
-                  borderRadius: 8
-                }}
-                onPress={() => {
-                  const last4 = extractPhoneLast4(regPhone);
-                  if (!last4) {
-                    showNotice(t('notice'), t('phoneLast4MissingMsg'));
-                    return;
-                  }
-                  setRegPin(last4);
-                }}
-              >
-                <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#2E7D32' }}>
-                  {t('usePhoneLast4Btn')}
-                </Text>
-              </TouchableOpacity>
-            </View>
-            <Text style={{ fontSize: 11, color: '#666', marginBottom: 12 }}>
-              {t('regPinAutoHint')}
-            </Text>
 
             <Text style={styles.fieldLabel}>{t('regNoteFieldLabel')}</Text>
             <TextInput
@@ -1644,12 +1778,7 @@ export function TournamentRegistrationScreen({
                   onChangeText={setEditDivision}
                 />
 
-                <Text style={styles.fieldLabel}>{t('regPhoneLabel')}</Text>
-                <TextInput
-                  style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 10 }]}
-                  value={editPhone}
-                  onChangeText={setEditPhone}
-                />
+
 
                 <Text style={styles.fieldLabel}>{t('regNoteFieldLabel')}</Text>
                 <TextInput

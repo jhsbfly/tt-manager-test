@@ -37,6 +37,8 @@ import {
   DEFAULT_CLUB_KEY,
   normalizeName,
   normalizePlayerRecord,
+  splitPlayerNameAndGrade,
+  formatPlayerShortName,
   extractPhoneLast4,
   getMatchScoreLockState,
   canPlayerScoreMatch,
@@ -393,6 +395,62 @@ export default function App() {
       }
     },
     []
+  );
+
+  // v10-2: 통합 참가 신청(개인전/단체전 팀원) 승인·등록 시 공용 선수 DB 양방향 동기화
+  const syncTeamEntriesToGlobalDb = useCallback(
+    async (playersToSync = []) => {
+      const items = (playersToSync || []).filter((x) => x && (x.realName || x.name));
+      if (items.length === 0) return;
+
+      const newClubs = Array.from(
+        new Set(
+          items
+            .map((item) => String(item.club || '').trim())
+            .filter((c) => c && c !== DEFAULT_CLUB_KEY)
+        )
+      );
+      if (newClubs.length > 0) {
+        await saveGlobalClubs((serverClubs) => [...(serverClubs || []), ...newClubs]);
+      }
+
+      await saveGlobalPlayers((serverPlayers) => {
+        const nextList = [...(serverPlayers || []).map(normalizePlayerRecord).filter((p) => p.name)];
+        items.forEach((raw) => {
+          const parsed = splitPlayerNameAndGrade(raw.realName || raw.name, raw.grade);
+          const cleanReal = String(raw.realName || parsed.realName || raw.name || '').trim();
+          const finalGrade =
+            raw.grade !== undefined && raw.grade !== null && raw.grade !== ''
+              ? Number(raw.grade)
+              : parsed.grade;
+          const shortName = formatPlayerShortName(cleanReal, finalGrade, parsed.plusMinus);
+          const cleanPin = String(raw.pin || '').replace(/[^0-9]/g, '').slice(0, 4);
+          const targetClub = String(raw.club || '').trim() || DEFAULT_CLUB_KEY;
+
+          const existIdx = nextList.findIndex(
+            (p) =>
+              normalizeName(p.name) === normalizeName(shortName) ||
+              (cleanReal && normalizeName(p.realName) === normalizeName(cleanReal))
+          );
+          const existing = existIdx >= 0 ? nextList[existIdx] : null;
+          const merged = normalizePlayerRecord({
+            ...(existing || {}),
+            name: shortName,
+            realName: cleanReal,
+            grade: finalGrade !== null ? finalGrade : existing?.grade ?? null,
+            gender: raw.gender || existing?.gender || 'male',
+            club: targetClub !== DEFAULT_CLUB_KEY ? targetClub : existing?.club || DEFAULT_CLUB_KEY,
+            teamName: String(raw.teamName || '').trim() || existing?.teamName || '',
+            pin: cleanPin || existing?.pin || existing?.scorerPin || '',
+            scorerPin: cleanPin || existing?.scorerPin || existing?.pin || ''
+          });
+          if (existIdx >= 0) nextList[existIdx] = merged;
+          else nextList.push(merged);
+        });
+        return sortPlayers(nextList);
+      });
+    },
+    [saveGlobalPlayers, saveGlobalClubs]
   );
 
   // =========================================================
@@ -1348,7 +1406,13 @@ export default function App() {
     }
 
     const normInput = normalizeName(rawName);
-    const dbPlayer = (globalPlayers || []).find((p) => normalizeName(p.name) === normInput);
+    const pureInput = normalizeName(splitPlayerNameAndGrade(rawName, null).realName);
+    const matchesPlayerName = (candidateName, candidateReal = '') => {
+      const n1 = normalizeName(candidateName);
+      const n2 = normalizeName(candidateReal || splitPlayerNameAndGrade(candidateName, null).realName);
+      return (normInput && n1 === normInput) || (pureInput && n2 === pureInput);
+    };
+    const dbPlayer = (globalPlayers || []).find((p) => matchesPlayerName(p.name, p.realName));
 
     // 1순위: 공용 선수 DB에서 운영자가 지정한 진행자(isScorer === true)
     if (dbPlayer && dbPlayer.isScorer) {
@@ -1374,7 +1438,62 @@ export default function App() {
       }
     }
 
-    // 2순위: 대회 참가 신청(registrations)의 4자리 PIN 또는 휴대폰 뒷 4자리 (본인 출전 경기만 입력)
+    // 2순위: 대회 참가 신청(registrations + v10-2 entries_individual/team) 4자리 PIN 대조
+    if (activeTournament && isEnhancedTournament) {
+      const indHit = (individualEntries || []).find(
+        (e) => e.status !== 'rejected' && matchesPlayerName(e.name, e.realName) && String(e.pin || '') === pin
+      );
+      if (indHit) {
+        if (indHit.status === 'pending') {
+          showNotice(t('notice'), t('playerLoginPendingMsg', { name: indHit.name }));
+          return;
+        }
+        setPlayerScorer({
+          name: indHit.name,
+          pin,
+          scope: 'own',
+          source: 'registration',
+          verified: true,
+          tournamentId: activeTournament.id
+        });
+        setLoginModalVisible(false);
+        setPlayerLoginName('');
+        setPlayerLoginPin('');
+        showNotice(t('playerLoginSuccessTitle'), t('playerLoginSuccessOwn', { name: indHit.name }));
+        return;
+      }
+
+      const teamHit = (teamEntries || []).find((te) => {
+        if (te.status === 'rejected') return false;
+        const captainHit = matchesPlayerName(te.captainName, te.captainRealName) && String(te.captainPin || '') === pin;
+        const memberHit = (te.members || []).some(
+          (m) => matchesPlayerName(m.name, m.realName) && String(m.pin || te.captainPin || '') === pin
+        );
+        return captainHit || memberHit;
+      });
+      if (teamHit) {
+        if (teamHit.status === 'pending') {
+          showNotice(t('notice'), t('playerLoginPendingMsg', { name: rawName }));
+          return;
+        }
+        const matchedMem = (teamHit.members || []).find((m) => matchesPlayerName(m.name, m.realName));
+        const resolvedName = matchedMem?.name || teamHit.captainName || rawName;
+        setPlayerScorer({
+          name: resolvedName,
+          pin,
+          scope: 'own',
+          source: 'registration',
+          verified: true,
+          tournamentId: activeTournament.id
+        });
+        setLoginModalVisible(false);
+        setPlayerLoginName('');
+        setPlayerLoginPin('');
+        showNotice(t('playerLoginSuccessTitle'), t('playerLoginSuccessOwn', { name: resolvedName }));
+        return;
+      }
+    }
+
     const candidateTournaments = activeTournament ? [activeTournament] : tournaments;
     let foundPendingName = null;
 
@@ -1382,7 +1501,7 @@ export default function App() {
       const regs = Array.isArray(tourney.registrations) ? tourney.registrations : [];
       const matched = regs.find((r) => {
         if (r.status === 'rejected') return false;
-        if (normalizeName(r.name) !== normInput) return false;
+        if (!matchesPlayerName(r.name, r.realName)) return false;
         const phoneLast4 = extractPhoneLast4(r.phone);
         return r.pin === pin || (phoneLast4 && phoneLast4 === pin);
       });
@@ -2416,9 +2535,10 @@ export default function App() {
       );
     }
 
-    const pendingCount = (activeTournament.registrations || []).filter(
-      (r) => r.status === 'pending'
-    ).length;
+    const pendingCount = isEnhancedTournament
+      ? (individualEntries || []).filter((e) => e.status === 'pending').length +
+        (teamEntries || []).filter((e) => e.status === 'pending').length
+      : (activeTournament.registrations || []).filter((r) => r.status === 'pending').length;
 
     const userRoleDocForTeam = {
       role: isSuperAdmin ? 'superAdmin' : userRole,
@@ -2443,9 +2563,9 @@ export default function App() {
       });
     };
 
-    // 메뉴 2: 신청 / 조회 / 수정 (v10-1 단체전·다중부서 신청 + 기존 간편 신청·승인 겸용)
+    // 메뉴 2: 단일 통합 [신청 / 조회 / 수정] 화면 (단체전·오픈 대회는 선수 DB 연동 통합 화면 1개로 통일)
     if (activeTourneyTab === 'registration') {
-      if (isEnhancedTournament && regModeTab === 'enhanced') {
+      if (isEnhancedTournament) {
         return (
           <View style={styles.screenContainer}>
             <TournamentTopNavBar
@@ -2456,51 +2576,27 @@ export default function App() {
               pendingCount={isAdmin ? pendingCount : 0}
               isEnhancedTournament={isEnhancedTournament}
             />
-            <View style={{ backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 14, paddingVertical: 8 }}>
-              <View style={{ flexDirection: 'row', width: '100%', maxWidth: 960, alignSelf: 'center', backgroundColor: '#F1F5F9', borderRadius: 10, padding: 3, gap: 4 }}>
-                <TouchableOpacity
-                  style={[styles.topNavTab, { paddingVertical: 8, backgroundColor: '#FFFFFF', elevation: 1 }]}
-                  onPress={() => setRegModeTab('enhanced')}
-                >
-                  <Text style={[styles.topNavTabText, { color: '#7C3AED', fontWeight: '700' }]}>
-                    {t('regModeEnhancedTab')}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.topNavTab, { paddingVertical: 8 }]}
-                  onPress={() => setRegModeTab('legacy')}
-                >
-                  <Text style={styles.topNavTabText}>{t('regModeLegacyTab')}</Text>
-                </TouchableOpacity>
-              </View>
-            </View>
             <TeamRegistrationScreen
               db={db}
               tournament={activeTournament}
-              onRegistered={() => handleSelectTopTab('overview')}
+              isAdmin={isAdmin}
+              playerDB={globalPlayers}
+              individualEntries={individualEntries}
+              teamEntries={teamEntries}
+              onSyncPlayersToDb={syncTeamEntriesToGlobalDb}
+              onRegistered={null}
             />
           </View>
         );
       }
 
       return (
-        <View style={styles.screenContainer}>
-          {isEnhancedTournament && (
-            <View style={{ backgroundColor: '#F3E8FF', paddingVertical: 6, paddingHorizontal: 14, alignItems: 'center' }}>
-              <TouchableOpacity onPress={() => setRegModeTab('enhanced')}>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: '#6D28D9' }}>
-                  ← {t('regModeEnhancedTab')} 화면으로 돌아가기
-                </Text>
-              </TouchableOpacity>
-            </View>
-          )}
-          <TournamentRegistrationScreen
-            tournament={activeTournament}
-            onUpdateRegistrations={handleUpdateRegistrations}
-            onSelectTab={handleSelectTopTab}
-            onBackToList={handleBackToTournamentList}
-          />
-        </View>
+        <TournamentRegistrationScreen
+          tournament={activeTournament}
+          onUpdateRegistrations={handleUpdateRegistrations}
+          onSelectTab={handleSelectTopTab}
+          onBackToList={handleBackToTournamentList}
+        />
       );
     }
 
@@ -2562,6 +2658,8 @@ export default function App() {
               structures={activeTournament.matchStructures || []}
               individualEntries={individualEntries}
               teamEntries={teamEntries}
+              playerDB={globalPlayers}
+              existingAssignmentsMap={groupAssignmentsMap}
               onConfirmMatches={() => {
                 setActiveTourneyTab('play');
                 setPlaySubView('teamDivision');

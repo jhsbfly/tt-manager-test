@@ -10,7 +10,23 @@ export const ROLES = {
 };
 
 const SUPER_ADMIN_EMAIL = 'jhsbfly@naver.com';
-const normalizeName = (s) => String(s || '').replace(/\s+/g, '').trim();
+const normalizeName = (s) => String(s || '').replace(/\s+/g, '').trim().toLowerCase();
+const stripGradeSuffix = (s) =>
+  String(s || '')
+    .replace(/\((선수부|선|\d+부?|\d+[+-]?)\)\s*$/g, '')
+    .replace(/\d+[+-]?$/g, '')
+    .replace(/\s+/g, '')
+    .trim()
+    .toLowerCase();
+const isSamePlayerName = (a, b) => {
+  const na = normalizeName(a);
+  const nb = normalizeName(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const sa = stripGradeSuffix(a);
+  const sb = stripGradeSuffix(b);
+  return Boolean(sa && sb && sa === sb);
+};
 
 /**
  * 현재 사용자의 단체전 권한 범위 판별
@@ -79,10 +95,10 @@ export const resolveTeamUserScope = ({
 
     groups.forEach((group) => {
       (group.entries || []).forEach((team) => {
-        const isCaptain = normalizeName(team.captainName) === targetName;
+        const isCaptain = isSamePlayerName(team.captainName, effectivePinName);
         const isMember = (team.members || []).some(
           (m) =>
-            normalizeName(m.name) === targetName ||
+            isSamePlayerName(m.name, effectivePinName) || isSamePlayerName(m.realName, effectivePinName) ||
             (pinSession.playerId && m.playerId === pinSession.playerId)
         );
         if (isCaptain || isMember) {

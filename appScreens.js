@@ -35,6 +35,10 @@ import {
   getDisplayClubName,
   normalizeName,
   normalizePlayerRecord,
+  PLAYER_GRADES,
+  splitPlayerNameAndGrade,
+  formatPlayerShortName,
+  formatPlayerDbLabel,
   extractPhoneLast4,
   isPlayerInMatch,
   getMatchScoreLockState,
@@ -218,15 +222,17 @@ export function PlayerManagerScreen(props) {
   const [selectedClub, setSelectedClub] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // 새 선수 등록 / 수정 공용 모달 상태
+  // 새 선수 등록 / 수정 공용 모달 상태 (v10-2: 성명 + 부수 + 성별 + 4자리 PIN 단일화)
   const [playerModalVisible, setPlayerModalVisible] = useState(false);
   const [editingTarget, setEditingTarget] = useState(null); // null이면 신규 등록, 객체면 수정
-  const [inputName, setInputName] = useState('');
+  const [inputRealName, setInputRealName] = useState('');
+  const [inputGrade, setInputGrade] = useState(6);          // null 또는 0(선수부)~15(15부)
+  const [inputGradeText, setInputGradeText] = useState('6');
+  const [inputGender, setInputGender] = useState('male');   // 'male' | 'female'
   const [inputClub, setInputClub] = useState('');
   const [inputTeamName, setInputTeamName] = useState('');
   const [inputDetailRating, setInputDetailRating] = useState('');
   const [inputNote, setInputNote] = useState('');
-  const [inputPhone, setInputPhone] = useState('');
   const [inputIsScorer, setInputIsScorer] = useState(false);
   const [inputScorerScope, setInputScorerScope] = useState('own'); // 'own' (기본값) | 'all'
   const [inputScorerPin, setInputScorerPin] = useState('');
@@ -245,8 +251,11 @@ export function PlayerManagerScreen(props) {
       if (selectedClub !== 'ALL' && p.club !== selectedClub) return false;
       if (!q) return true;
       const clubLabel = getDisplayClubName(p.club, t).toLowerCase();
+      const dbLabel = formatPlayerDbLabel(p).toLowerCase();
       const matchBasic =
         p.name.toLowerCase().includes(q) ||
+        (p.realName && p.realName.toLowerCase().includes(q)) ||
+        dbLabel.includes(q) ||
         clubLabel.includes(q) ||
         (p.teamName && p.teamName.toLowerCase().includes(q)) ||
         (p.note && p.note.toLowerCase().includes(q));
@@ -255,65 +264,73 @@ export function PlayerManagerScreen(props) {
     });
   }, [normalizedPlayers, selectedClub, searchQuery, canManage, t]);
 
-  // 현재 이름에서 숫자(부수) 추출 (예: '홍길동6' -> '6')
+  // 현재 선택된 부수 기준 숫자 (세부 부수 퀵버튼 기준)
   const detectedBaseDivision = useMemo(() => {
-    const m = inputName.match(/\d+/);
-    return m ? m[0].slice(0, 2) : '';
-  }, [inputName]);
+    if (inputGrade !== null && inputGrade !== undefined) return String(inputGrade);
+    return '7';
+  }, [inputGrade]);
 
   // 새 선수 등록 창 열기
   const openCreatePlayerModal = () => {
     if (!canManage) return;
     setEditingTarget(null);
-    setInputName('');
+    setInputRealName('');
+    setInputGrade(6);
+    setInputGradeText('6');
+    setInputGender('male');
     setInputClub(
       selectedClub !== 'ALL' && selectedClub !== DEFAULT_CLUB_KEY ? selectedClub : ''
     );
     setInputTeamName('');
     setInputDetailRating('');
     setInputNote('');
-    setInputPhone('');
     setInputIsScorer(false);
     setInputScorerScope('own');
     setInputScorerPin('');
     setPlayerModalVisible(true);
   };
 
-  // 기존 선수 수정 창 열기
+  // 기존 선수 수정 창 열기 (기존 '박상일6' 레코드도 성명 '박상일' + 부수 '6'으로 자동 분리)
   const openEditPlayerModal = (player) => {
     if (!canManage) return;
+    const parsed = splitPlayerNameAndGrade(player.realName || player.name, player.grade);
+    const resolvedG =
+      player.grade !== null && player.grade !== undefined && player.grade !== ''
+        ? Number(player.grade)
+        : parsed.grade;
     setEditingTarget(player);
-    setInputName(player.name);
+    setInputRealName(player.realName || parsed.realName || player.name);
+    setInputGrade(resolvedG);
+    setInputGradeText(resolvedG === null ? '' : resolvedG === 0 ? '선수부' : String(resolvedG));
+    setInputGender(player.gender === 'female' ? 'female' : 'male');
     setInputClub(player.club === DEFAULT_CLUB_KEY ? '' : player.club);
     setInputTeamName(player.teamName || '');
     setInputDetailRating(player.detailRating || '');
     setInputNote(player.note || '');
-    setInputPhone(player.phone || '');
     setInputIsScorer(Boolean(player.isScorer));
     setInputScorerScope(player.scorerScope === 'all' ? 'all' : 'own');
-    setInputScorerPin(player.scorerPin || '');
+    setInputScorerPin(player.pin || player.scorerPin || '');
     setPlayerModalVisible(true);
   };
 
-  // 선수 등록 또는 수정 저장 처리
+  // 선수 등록 또는 수정 저장 처리 (성명 + 부수 분리 저장, name은 대진표용 짧은 표기 '박상일(6)')
   const handleSavePlayerModal = async () => {
-    const trimmedName = inputName.trim();
-    if (!trimmedName) {
+    const cleanReal = inputRealName.trim();
+    if (!cleanReal) {
       showNotice(t('notice'), t('enterName'));
       return;
     }
 
+    const trimmedName = formatPlayerShortName(cleanReal, inputGrade);
     const finalClub = inputClub.trim() || DEFAULT_CLUB_KEY;
     const finalTeam = inputTeamName.trim();
     const finalDetailRating = canManage
       ? sanitizeDetailRating(inputDetailRating)
       : editingTarget?.detailRating || '';
     const finalNote = inputNote.trim();
-    const finalPhone = inputPhone.trim();
     const finalIsScorer = canManage ? Boolean(inputIsScorer) : Boolean(editingTarget?.isScorer);
     const finalScorerScope = inputScorerScope === 'all' ? 'all' : 'own';
-    const rawPin = inputScorerPin.replace(/[^0-9]/g, '').slice(0, 4);
-    const finalScorerPin = rawPin || extractPhoneLast4(finalPhone);
+    const finalScorerPin = inputScorerPin.replace(/[^0-9]/g, '').slice(0, 4);
 
     if (finalIsScorer && finalScorerPin.length < 4) {
       showNotice(t('inputCheckTitle'), t('scorerPinRequiredMsg'));
@@ -340,11 +357,15 @@ export function PlayerManagerScreen(props) {
 
     const updatedRecord = {
       name: trimmedName,
+      realName: cleanReal,
+      grade: inputGrade,
+      gender: inputGender,
       club: finalClub,
       teamName: finalTeam,
       detailRating: finalDetailRating,
       note: finalNote,
-      phone: finalPhone,
+      phone: '',
+      pin: finalScorerPin,
       isScorer: finalIsScorer,
       scorerScope: finalScorerScope,
       scorerPin: finalScorerPin
@@ -444,11 +465,20 @@ export function PlayerManagerScreen(props) {
 
     const existingSet = new Set(normalizedPlayers.map((p) => normalizeName(p.name)));
     const newRecords = [];
-    tokens.forEach((rawName) => {
-      const norm = normalizeName(rawName);
+    tokens.forEach((rawToken) => {
+      const parsed = splitPlayerNameAndGrade(rawToken, null);
+      const shortName = formatPlayerShortName(parsed.realName, parsed.grade, parsed.plusMinus);
+      const norm = normalizeName(shortName);
       if (norm && !existingSet.has(norm)) {
         existingSet.add(norm);
-        newRecords.push(normalizePlayerRecord({ name: rawName, club: targetClub }));
+        newRecords.push(
+          normalizePlayerRecord({
+            name: shortName,
+            realName: parsed.realName,
+            grade: parsed.grade,
+            club: targetClub
+          })
+        );
       }
     });
 
@@ -696,10 +726,28 @@ export function PlayerManagerScreen(props) {
                     </Text>
                   </View>
 
-                  {/* 이름 및 부수 */}
+                  {/* 이름(부수) 표시 (선수 DB: 박상일(6부) / 대진표: 박상일(6)) */}
                   <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#222' }}>
-                    {player.name}
+                    {formatPlayerDbLabel(player)}
                   </Text>
+                  <View
+                    style={{
+                      backgroundColor: player.gender === 'female' ? '#FCE7F3' : '#EFF6FF',
+                      paddingVertical: 2,
+                      paddingHorizontal: 6,
+                      borderRadius: 6
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 10,
+                        fontWeight: '700',
+                        color: player.gender === 'female' ? '#BE185D' : '#1D4ED8'
+                      }}
+                    >
+                      {player.gender === 'female' ? '여' : '남'}
+                    </Text>
+                  </View>
 
                   {/* 팀명 배지 (입력된 경우) */}
                   {Boolean(player.teamName) && (
@@ -830,23 +878,113 @@ export function PlayerManagerScreen(props) {
                 }}
               >
                 <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#1A73E8' }}>
-                  {t('previewDisplayName')
-                    .replace('{club}', inputClub.trim() || t('defaultClub'))
-                    .replace('{name}', inputName.trim() || (t('langSwitch') === '한국어' ? 'Hong6' : '홍길동6'))}
+                  DB 표기: [{inputClub.trim() || t('defaultClub')}]{' '}
+                  {formatPlayerDbLabel({ realName: inputRealName.trim() || '박상일', grade: inputGrade })}
                   {inputTeamName.trim() ? ` · [${inputTeamName.trim()}]` : ''}
+                </Text>
+                <Text style={{ fontSize: 11, color: '#475569', marginTop: 3 }}>
+                  대진표 짧은 표기: {formatPlayerShortName(inputRealName.trim() || '박상일', inputGrade)}
                   {canManage && inputDetailRating.trim() ? t('detailPreviewSuffix', { val: inputDetailRating.trim() }) : ''}
                 </Text>
               </View>
 
-              {/* 1. 이름과 부수 */}
-              <Text style={styles.fieldLabel}>{t('playerNameLabel')} *</Text>
+              {/* 1. 성명 */}
+              <Text style={styles.fieldLabel}>성명 *</Text>
               <TextInput
-                style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 14 }]}
-                placeholder={t('playerNamePlaceholder')}
+                style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
+                placeholder="성명 입력 (예: 박상일)"
                 placeholderTextColor="#999"
-                value={inputName}
-                onChangeText={setInputName}
+                value={inputRealName}
+                onChangeText={setInputRealName}
               />
+
+              {/* 1-B. 성별 선택 */}
+              <Text style={styles.fieldLabel}>성별</Text>
+              <View style={[styles.radioGroup, { marginBottom: 12 }]}>
+                <TouchableOpacity
+                  style={[styles.radioBtn, { paddingVertical: 8 }, inputGender === 'male' && styles.radioBtnActive]}
+                  onPress={() => setInputGender('male')}
+                >
+                  <Text style={[styles.radioText, inputGender === 'male' && styles.radioTextActive]}>남자</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.radioBtn, { paddingVertical: 8 }, inputGender === 'female' && styles.radioBtnActive]}
+                  onPress={() => setInputGender('female')}
+                >
+                  <Text style={[styles.radioText, inputGender === 'female' && styles.radioTextActive]}>여자</Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* 1-C. 부수 선택 (선수부~15부 칩 또는 직접 입력) */}
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+                <Text style={[styles.fieldLabel, { marginBottom: 0 }]}>부수 선택 (선수부 ~ 15부)</Text>
+                <TextInput
+                  style={{
+                    borderWidth: 1,
+                    borderColor: '#93C5FD',
+                    borderRadius: 6,
+                    paddingHorizontal: 8,
+                    paddingVertical: 4,
+                    width: 74,
+                    textAlign: 'center',
+                    fontSize: 12,
+                    fontWeight: '700',
+                    backgroundColor: '#EFF6FF',
+                    color: '#1D4ED8'
+                  }}
+                  placeholder="직접입력"
+                  placeholderTextColor="#94A3B8"
+                  value={inputGradeText}
+                  onChangeText={(txt) => {
+                    setInputGradeText(txt);
+                    const s = txt.trim();
+                    if (!s) {
+                      setInputGrade(null);
+                    } else if (s.includes('선')) {
+                      setInputGrade(0);
+                    } else {
+                      const n = parseInt(s.replace(/[^0-9]/g, ''), 10);
+                      if (!Number.isNaN(n)) setInputGrade(Math.max(0, Math.min(15, n)));
+                    }
+                  }}
+                />
+              </View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
+                <TouchableOpacity
+                  style={[
+                    styles.smallTag,
+                    inputGrade === null && { backgroundColor: '#64748B', borderColor: '#64748B' }
+                  ]}
+                  onPress={() => {
+                    setInputGrade(null);
+                    setInputGradeText('');
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: 'bold', color: inputGrade === null ? '#fff' : '#444' }}>
+                    미지정
+                  </Text>
+                </TouchableOpacity>
+                {PLAYER_GRADES.map((g) => {
+                  const active = inputGrade === g.value;
+                  return (
+                    <TouchableOpacity
+                      key={`pg-${g.value}`}
+                      style={[
+                        styles.smallTag,
+                        active && { backgroundColor: '#1A73E8', borderColor: '#1A73E8' }
+                      ]}
+                      onPress={() => {
+                        setInputGrade(g.value);
+                        setInputGradeText(g.value === 0 ? '선수부' : String(g.value));
+                      }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: 'bold', color: active ? '#fff' : '#444' }}>
+                        {g.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </ScrollView>
 
               {/* 2. 소속 클럽 (기존 클럽 빠른 선택 + 직접 입력) */}
               <Text style={styles.fieldLabel}>{t('playerClubLabel')}</Text>
@@ -1037,18 +1175,7 @@ export function PlayerManagerScreen(props) {
                     {t('playerScorerSecTitle')}
                   </Text>
 
-                  <Text style={styles.fieldLabel}>{t('playerPhoneLabel')}</Text>
-                  <TextInput
-                    style={[
-                      styles.input,
-                      { flex: 0, marginRight: 0, marginBottom: 10, backgroundColor: '#fff' }
-                    ]}
-                    placeholder={t('playerPhonePlaceholder')}
-                    placeholderTextColor="#999"
-                    keyboardType="phone-pad"
-                    value={inputPhone}
-                    onChangeText={setInputPhone}
-                  />
+
 
                   <TouchableOpacity
                     style={{
@@ -1127,39 +1254,15 @@ export function PlayerManagerScreen(props) {
                   )}
 
                   <Text style={styles.fieldLabel}>{t('playerScorerPinLabel')}</Text>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    <TextInput
-                      style={[styles.input, { flex: 1, marginRight: 0, backgroundColor: '#fff' }]}
-                      placeholder={t('playerScorerPinPlaceholder')}
-                      placeholderTextColor="#999"
-                      keyboardType="number-pad"
-                      maxLength={4}
-                      value={inputScorerPin}
-                      onChangeText={(txt) => setInputScorerPin(txt.replace(/[^0-9]/g, ''))}
-                    />
-                    <TouchableOpacity
-                      style={{
-                        backgroundColor: '#fff',
-                        borderWidth: 1,
-                        borderColor: '#2E7D32',
-                        paddingVertical: 10,
-                        paddingHorizontal: 10,
-                        borderRadius: 8
-                      }}
-                      onPress={() => {
-                        const last4 = extractPhoneLast4(inputPhone);
-                        if (!last4) {
-                          showNotice(t('notice'), t('phoneLast4MissingMsg'));
-                          return;
-                        }
-                        setInputScorerPin(last4);
-                      }}
-                    >
-                      <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#2E7D32' }}>
-                        {t('usePhoneLast4Btn')}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
+                  <TextInput
+                    style={[styles.input, { flex: 0, marginRight: 0, backgroundColor: '#fff' }]}
+                    placeholder="숫자 4자리 입력 (예: 1234)"
+                    placeholderTextColor="#999"
+                    keyboardType="number-pad"
+                    maxLength={4}
+                    value={inputScorerPin}
+                    onChangeText={(txt) => setInputScorerPin(txt.replace(/[^0-9]/g, '').slice(0, 4))}
+                  />
                 </View>
               )}
             </ScrollView>

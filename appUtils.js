@@ -395,9 +395,100 @@ export function normalizeName(item) {
   return raw.replace(/\s+/g, '').toLowerCase();
 }
 
+// 부수 상수 (선수부=0, 1부=1 ... 15부=15)
+export const PLAYER_GRADES = [
+  { value: 0, label: '선수부', short: '선' },
+  ...Array.from({ length: 15 }, (_, i) => ({
+    value: i + 1,
+    label: `${i + 1}부`,
+    short: String(i + 1)
+  }))
+];
+
+// 기존 '박상일6', '조영임8+', '1홍길동', '박상일(6)', '홍길동(선수부)' 등 자동 분리
+export function splitPlayerNameAndGrade(rawName, explicitGrade = null) {
+  const raw = String(rawName || '').trim();
+  let realName = raw;
+  let grade =
+    explicitGrade !== null && explicitGrade !== undefined && explicitGrade !== ''
+      ? Number(explicitGrade)
+      : null;
+  let plusMinus = '';
+
+  if (Number.isNaN(grade)) grade = null;
+
+  // 1) 괄호 형태: 박상일(6), 박상일(6부), 박상일(8+), 홍길동(선), 홍길동(선수부)
+  const parenMatch = raw.match(/^(.+?)\s*\(\s*(선수부|선|\d+)\s*부?\s*([+-])?\s*\)$/);
+  if (parenMatch) {
+    realName = parenMatch[1].trim();
+    if (grade === null) {
+      grade = parenMatch[2].includes('선') ? 0 : Math.min(15, parseInt(parenMatch[2], 10));
+    }
+    plusMinus = parenMatch[3] || '';
+    return { realName, grade, plusMinus };
+  }
+
+  // 2) 뒤 숫자 형태: 박상일6, 조영임8+, 김철수10-
+  const suffixMatch = raw.match(/^([^0-9]+?)\s*(\d{1,2})\s*([+-])?$/);
+  if (suffixMatch) {
+    realName = suffixMatch[1].trim();
+    if (grade === null) {
+      grade = Math.min(15, parseInt(suffixMatch[2], 10));
+    }
+    plusMinus = suffixMatch[3] || '';
+    return { realName, grade, plusMinus };
+  }
+
+  // 3) 앞 숫자 형태: 1홍길동, 6박상일
+  const prefixMatch = raw.match(/^(\d{1,2})\s*([+-])?\s*([^0-9]+)$/);
+  if (prefixMatch) {
+    realName = prefixMatch[3].trim();
+    if (grade === null) {
+      grade = Math.min(15, parseInt(prefixMatch[1], 10));
+    }
+    plusMinus = prefixMatch[2] || '';
+    return { realName, grade, plusMinus };
+  }
+
+  return { realName, grade, plusMinus };
+}
+
+// 대진표·리그표용 짧은 표기: 박상일(6), 홍길동(선), 조영임(8+)
+export function formatPlayerShortName(realName, grade = null, plusMinus = '') {
+  const clean = String(realName || '').trim();
+  if (!clean) return '';
+  if (grade === null || grade === undefined || grade === '') return clean;
+  const num = Number(grade);
+  if (Number.isNaN(num)) return clean;
+  const gShort = num === 0 ? '선' : `${num}${plusMinus || ''}`;
+  return `${clean}(${gShort})`;
+}
+
+// 선수 관리 DB 목록·미리보기용 풀 표기: 박상일(6부), 홍길동(선수부)
+export function formatPlayerDbLabel(playerOrName) {
+  if (!playerOrName) return '';
+  if (typeof playerOrName === 'string') {
+    const parsed = splitPlayerNameAndGrade(playerOrName, null);
+    if (parsed.grade === null) return parsed.realName;
+    const gLabel = parsed.grade === 0 ? '선수부' : `${parsed.grade}부${parsed.plusMinus || ''}`;
+    return `${parsed.realName}(${gLabel})`;
+  }
+  const parsed = splitPlayerNameAndGrade(playerOrName.realName || playerOrName.name, playerOrName.grade);
+  const rName = (playerOrName.realName || parsed.realName || playerOrName.name || '').trim();
+  const gVal =
+    playerOrName.grade !== null && playerOrName.grade !== undefined && playerOrName.grade !== ''
+      ? Number(playerOrName.grade)
+      : parsed.grade;
+  if (gVal === null || Number.isNaN(gVal)) return rName;
+  const gLabel = gVal === 0 ? '선수부' : `${gVal}부${parsed.plusMinus || ''}`;
+  return `${rName}(${gLabel})`;
+}
+
 export function extractNumber(str) {
   if (!str) return 9999;
-  const match = String(str).match(/\d+/);
+  const text = String(str);
+  if (/\(\s*선(수부)?\s*\)/.test(text) || text.includes('선수부')) return 0;
+  const match = text.match(/\d+/);
   return match ? parseInt(match[0], 10) : 9999;
 }
 
@@ -490,23 +581,42 @@ export function canPlayerScoreMatch(match, authState, stage = 'any') {
   return true;
 }
 
-// 확장된 선수 DB 객체 정규화 (기존 { name, club } 데이터와 100% 하위 호환 · 진행자 기본 범위는 본인 출전 경기만)
+// 확장된 선수 DB 객체 정규화 (v10-2: realName + grade + gender + 4자리 pin 통합, 기존 데이터 100% 하위 호환)
 export function normalizePlayerRecord(item) {
   if (typeof item === 'string') {
+    const parsed = splitPlayerNameAndGrade(item.trim(), null);
     return {
       name: item.trim(),
+      realName: parsed.realName,
+      grade: parsed.grade,
+      gender: 'male',
       club: DEFAULT_CLUB_KEY,
       teamName: '',
       detailRating: '',
       note: '',
       phone: '',
+      pin: '',
       isScorer: false,
       scorerScope: 'own',
       scorerPin: ''
     };
   }
+  const rawName = (item?.name || '').trim();
+  const explicitGrade =
+    item?.grade !== undefined && item?.grade !== null && item?.grade !== ''
+      ? Number(item.grade)
+      : null;
+  const parsed = splitPlayerNameAndGrade(rawName || item?.realName || '', explicitGrade);
+  const finalRealName = (item?.realName || parsed.realName || rawName).trim();
+  const finalGrade = explicitGrade !== null && !Number.isNaN(explicitGrade) ? explicitGrade : parsed.grade;
+  const finalName = rawName || formatPlayerShortName(finalRealName, finalGrade, parsed.plusMinus);
+  const cleanPin = String(item?.pin || item?.scorerPin || '').replace(/[^0-9]/g, '').slice(0, 4);
+
   return {
-    name: (item?.name || '').trim(),
+    name: finalName,
+    realName: finalRealName,
+    grade: finalGrade,
+    gender: item?.gender === 'female' ? 'female' : 'male',
     club: (item?.club || '').trim() || DEFAULT_CLUB_KEY,
     teamName: (item?.teamName || '').trim(),
     detailRating:
@@ -515,9 +625,10 @@ export function normalizePlayerRecord(item) {
         : '',
     note: (item?.note || '').trim(),
     phone: (item?.phone || '').trim(),
+    pin: cleanPin,
     isScorer: Boolean(item?.isScorer),
     scorerScope: item?.scorerScope === 'all' ? 'all' : 'own',
-    scorerPin: String(item?.scorerPin || '').replace(/[^0-9]/g, '').slice(0, 4)
+    scorerPin: cleanPin
   };
 }
 
@@ -562,6 +673,15 @@ export function getEffectiveSkillRating(item, useDetailRating = true) {
     }
   }
   const name = isObj ? String(item.name || '') : String(item || '');
+  if (isObj && item.grade !== null && item.grade !== undefined && item.grade !== '') {
+    const gNum = Number(item.grade);
+    if (!Number.isNaN(gNum)) {
+      if (name.includes('+')) return gNum + 0.2;
+      if (name.includes('-')) return gNum + 0.8;
+      return gNum + 0.5;
+    }
+  }
+  if (/\(\s*선(수부)?\s*\)/.test(name) || name.includes('선수부')) return 0.5;
   const match = name.match(/([+-])?\s*(\d+)\s*([+-])?/);
   if (!match) return 9999;
   const base = parseInt(match[2], 10);
@@ -1931,9 +2051,9 @@ export const translations = {
     playerQuickLoginBtn: '🎯 참가선수 로그인',
     playerLoginTab: '🎯 참가선수 로그인 (PIN)',
     staffLoginTab: '🛡️ 운영자 · 스태프',
-    playerLoginDesc: '참가 신청 시 등록한 이름(부수 포함)과 4자리 PIN 번호(또는 등록된 휴대폰 뒷 4자리)로 로그인하여 본인 출전 경기의 점수를 입력할 수 있습니다.',
-    playerLoginNameLabel: '참가선수 이름과 부수 (예: 홍길동6)',
-    playerLoginPinLabel: '4자리 PIN 번호 (또는 휴대폰 뒷 4자리)',
+    playerLoginDesc: '참가 신청 또는 선수 DB에 등록된 성명과 4자리 PIN 번호로 로그인하여 본인 출전 경기의 점수를 입력할 수 있습니다.',
+    playerLoginNameLabel: '참가선수 성명 (예: 박상일)',
+    playerLoginPinLabel: '간편인증 4자리 PIN 번호',
     playerLoginPinPlaceholder: '숫자 4자리 입력',
     playerLoginSubmitBtn: '참가선수 로그인',
     playerLoginEnterBoth: '이름(부수 포함)과 4자리 숫자 PIN 번호를 모두 입력해 주세요.',
@@ -1957,11 +2077,11 @@ export const translations = {
     playerScorerToggleLabel: '선수 DB 지정 진행자 권한 부여',
     playerScorerScopeAll: '전체 경기 진행 (대회 전체)',
     playerScorerScopeOwn: '본인 출전 경기만 입력',
-    playerScorerPinLabel: '간편인증 4자리 PIN (미입력 시 휴대폰 뒷 4자리 적용)',
+    playerScorerPinLabel: '간편인증 4자리 PIN 번호 (셀프 점수 입력 · 신청 조회용)',
     playerScorerPinPlaceholder: '숫자 4자리',
     usePhoneLast4Btn: '📱 휴대폰 뒷 4자리 적용',
     phoneLast4MissingMsg: '먼저 연락처(휴대폰 번호)를 4자리 이상 입력해 주세요.',
-    scorerPinRequiredMsg: '진행자 권한을 부여하려면 4자리 PIN 번호 또는 휴대폰 번호를 입력해 주세요.',
+    scorerPinRequiredMsg: '진행자 권한을 부여하려면 4자리 숫자 PIN 번호를 입력해 주세요.',
     scorerBadgeAll: '✍️ 진행자(전체)',
     scorerBadgeOwn: '🎯 진행자(본인)',
     formAllowSelfScoreTitle: '🎯 참가 선수 본인 경기 점수 입력 허용 (간편 PIN)',
