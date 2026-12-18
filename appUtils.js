@@ -419,6 +419,48 @@ export function isPlayerInMatch(match, playerName) {
   return false;
 }
 
+// 개별 경기 점수 잠금 상태 계산 (운영자 수동 잠금 + 최초 입력 후 N분 자동 잠금 + 운영자 수동 잠금 해제)
+export function getMatchScoreLockState(match, lockMinutes = 5, nowMs = Date.now()) {
+  if (!match) {
+    return { isLocked: false, reason: null, remainingMs: 0, isManualUnlocked: false, isScored: false };
+  }
+  const isScored = Boolean(
+    match.completed ||
+      (match.winner && match.winner !== 'BYE' && match.winner !== 'WAITING') ||
+      (match.s1 !== undefined && match.s1 !== null && String(match.s1).trim() !== '') ||
+      (match.s2 !== undefined && match.s2 !== null && String(match.s2).trim() !== '')
+  );
+  if (match.scoreLocked === true) {
+    return { isLocked: true, reason: 'manual', remainingMs: 0, isManualUnlocked: false, isScored };
+  }
+  if (!isScored) {
+    return { isLocked: false, reason: null, remainingMs: 0, isManualUnlocked: false, isScored: false };
+  }
+  if (match.scoreManualUnlocked === true && !match.firstScoredAt) {
+    return { isLocked: false, reason: 'unlocked', remainingMs: 0, isManualUnlocked: true, isScored: true };
+  }
+  const mins = Number(lockMinutes);
+  if (!mins || mins <= 0) {
+    return { isLocked: false, reason: null, remainingMs: 0, isManualUnlocked: false, isScored: true };
+  }
+  const anchor = Number(match.firstScoredAt || match.lastScoredAt || 0);
+  if (!anchor) {
+    return { isLocked: false, reason: null, remainingMs: 0, isManualUnlocked: false, isScored: true };
+  }
+  const lockMs = mins * 60 * 1000;
+  const elapsed = Math.max(0, nowMs - anchor);
+  if (elapsed >= lockMs) {
+    return { isLocked: true, reason: 'auto', remainingMs: 0, isManualUnlocked: false, isScored: true };
+  }
+  return {
+    isLocked: false,
+    reason: 'countdown',
+    remainingMs: lockMs - elapsed,
+    isManualUnlocked: false,
+    isScored: true
+  };
+}
+
 // 개별 경기 점수/승자 입력 권한 판별 (운영자 · 스태프 진행자 · 선수 DB 지정 진행자 · 참가 선수 본인)
 export function canPlayerScoreMatch(match, authState, stage = 'any') {
   if (!match || !authState) return false;
@@ -437,7 +479,15 @@ export function canPlayerScoreMatch(match, authState, stage = 'any') {
   if (ps.tournamentId && authState.activeTourneyId && ps.tournamentId !== authState.activeTourneyId) {
     return false;
   }
-  return isPlayerInMatch(match, ps.name);
+  if (!isPlayerInMatch(match, ps.name)) return false;
+
+  // 하이브리드 잠금 검증 (운영자 수동 잠금 또는 최초 점수 입력 후 N분 경과 시 자동 잠금)
+  const lockMinutes =
+    authState.selfScoreLockMinutes !== undefined ? authState.selfScoreLockMinutes : 5;
+  const lockState = getMatchScoreLockState(match, lockMinutes, authState.nowMs || Date.now());
+  if (lockState.isLocked) return false;
+
+  return true;
 }
 
 // 확장된 선수 DB 객체 정규화 (기존 { name, club } 데이터와 100% 하위 호환 · 진행자 기본 범위는 본인 출전 경기만)
@@ -842,7 +892,8 @@ export function createDefaultTourneyDetails() {
     attachmentNote: '',         // 추가 파일·안내 메모
     allowPlayerSelfScore: true, // 참가 선수 본인 출전 경기 점수 입력 허용 (전체 기본값)
     allowLeagueSelfScore: true, // 리그전 참가자 전체 본인 출전 경기 진행자 권한 ON/OFF
-    allowTourneySelfScore: true // 토너먼트 참가자 전체 본인 출전 경기 진행자 권한 ON/OFF
+    allowTourneySelfScore: true, // 토너먼트 참가자 전체 본인 출전 경기 진행자 권한 ON/OFF
+    selfScoreLockMinutes: 5     // 참가자 최초 점수 입력 후 자동 잠금 대기 시간(분 · 0이면 자동 잠금 끄기)
   };
 }
 
@@ -1959,7 +2010,50 @@ export const translations = {
     reopenTourneyConfirmMsg: '[{name}] 대회의 종료 잠금을 해제하고 다시 수정 가능 상태로 전환하시겠습니까?',
     reopenTourneyDoneTitle: '잠금 해제 완료',
     reopenTourneyDoneMsg: '[{name}] 대회가 다시 수정 가능한 상태로 전환되었습니다.',
-    goToResultsBtn: '🏆 대회 결과 보기'
+    goToResultsBtn: '🏆 대회 결과 보기',
+    // --- 점수 입력 5분 자동 잠금 & 하이브리드 운영자 수동 잠금/해제 ---
+    autoLockOptionLabel: '⏱️ 자동 잠금: {val}',
+    autoLockMinutesVal: '{mins}분',
+    autoLockSecondsVal: '{secs}초',
+    autoLockOffVal: '끄기',
+    formAutoLockTitle: '⏱️ 참가자 점수 입력 후 자동 잠금 시간 (하이브리드)',
+    formAutoLockDesc: '참가자가 점수를 처음 입력한 뒤 설정 시간이 지나면 자동으로 수정이 잠깁니다. 운영자는 언제든 수동 잠금·해제가 가능합니다.',
+    matchLockBadgeManual: '🔒 운영자 잠금',
+    matchLockBadgeAuto: '🔒 자동 잠금',
+    matchLockBadgeUnlocked: '🔓 잠금 해제됨',
+    matchLockCountdownMin: '⏳ {mins}분 후 잠금',
+    matchLockCountdownSec: '⏳ {secs}초 후 잠금',
+    matchLockBtn: '🔒 잠금',
+    matchUnlockBtn: '🔓 잠금 해제',
+    batchLockCompletedBtn: '🔒 완료경기 일괄잠금 ({count})',
+    batchUnlockGroupBtn: '🔓 조 전체 잠금해제 ({count})',
+    batchLockDoneMsg: '완료된 {count}개 경기를 잠금 처리했습니다.',
+    batchUnlockDoneMsg: '잠겨 있던 {count}개 경기의 잠금을 해제했습니다.',
+    matchScoreLockedTitle: '점수 수정 잠금 안내',
+    matchScoreLockedAlert: '점수 입력 후 제한 시간({mins}분)이 지났거나 운영자가 확정 잠금 처리한 경기입니다.\n수정이 필요하면 운영자에게 잠금 해제를 요청해 주세요.',
+    matchScoreLockedManualAlert: '운영자가 확정 잠금 처리한 경기입니다.\n수정이 필요하면 운영자에게 잠금 해제를 요청해 주세요.',
+    tourneyModalLockStatusManual: '🔒 운영자 수동 잠금 상태 (참가자 수정 불가)',
+    tourneyModalLockStatusAuto: '🔒 {mins}분 경과로 자동 잠금 상태 (참가자 수정 불가)',
+    tourneyModalLockStatusUnlocked: '🔓 운영자가 잠금을 해제함 (참가자 재입력 시 {mins}분 후 재잠금)',
+    tourneyModalLockStatusCountdown: '⏳ 참가자 수정 가능 ({time} 후 자동 잠금)',
+    tourneyModalManualLockBtn: '🔒 운영자 확인 · 즉시 잠금',
+    tourneyModalManualUnlockBtn: '🔓 참가자 수정 잠금 해제',
+    tourneyMatchLockedDone: '경기가 잠금 처리되었습니다. (운영자는 언제든 수정 가능)',
+    tourneyMatchUnlockedDone: '경기 잠금이 해제되었습니다. 참가자가 다시 수정할 수 있습니다.',
+    // --- v10-1 단체전 · 다중부서 · 4대 최적화 ---
+    navOperation: '구조화·매칭',
+    createEnhancedTourneyBtn: '+ 단체전·오픈 개설',
+    teamDivisionBtn: '🤝 단체전 · 다중부서 통합 진행',
+    enhancedTourneyBadge: '🤝 단체전·다중부서',
+    refreshListBtn: '🔄 목록 새로고침',
+    refreshBoardBtn: '🔄 새로고침',
+    liveSyncOn: '● 실시간 ON',
+    liveSyncOff: '○ 실시간 OFF',
+    savingInProgress: '저장 중...',
+    savedToastMsg: '✓ 저장 완료',
+    offlineRetryMsg: '⚠️ 통신 지연 — 잠시 후 다시 시도해 주세요',
+    regModeEnhancedTab: '🤝 단체전·부서별 신청 (v10-1)',
+    regModeLegacyTab: '📋 기존 간편 신청·조회·승인'
   },
   en: {
     appName: 'Table Tennis Live Manager',
@@ -2672,7 +2766,50 @@ export const translations = {
     reopenTourneyConfirmMsg: 'Unlock [{name}] and allow editing again?',
     reopenTourneyDoneTitle: 'Tournament Unlocked',
     reopenTourneyDoneMsg: '[{name}] is now open for editing again.',
-    goToResultsBtn: '🏆 View Results'
+    goToResultsBtn: '🏆 View Results',
+    // --- 5-Minute Auto Score Lock & Hybrid Operator Lock/Unlock ---
+    autoLockOptionLabel: '⏱️ Auto-Lock: {val}',
+    autoLockMinutesVal: '{mins}m',
+    autoLockSecondsVal: '{secs}s',
+    autoLockOffVal: 'OFF',
+    formAutoLockTitle: '⏱️ Auto-Lock Timer After Player Score Entry (Hybrid)',
+    formAutoLockDesc: 'Automatically locks player score edits after the set time. Operators can manually lock or unlock any match anytime.',
+    matchLockBadgeManual: '🔒 Locked',
+    matchLockBadgeAuto: '🔒 Auto-Locked',
+    matchLockBadgeUnlocked: '🔓 Unlocked',
+    matchLockCountdownMin: '⏳ Locks in {mins}m',
+    matchLockCountdownSec: '⏳ Locks in {secs}s',
+    matchLockBtn: '🔒 Lock',
+    matchUnlockBtn: '🔓 Unlock',
+    batchLockCompletedBtn: '🔒 Lock Completed ({count})',
+    batchUnlockGroupBtn: '🔓 Unlock All ({count})',
+    batchLockDoneMsg: 'Locked {count} completed matches.',
+    batchUnlockDoneMsg: 'Unlocked {count} locked matches.',
+    matchScoreLockedTitle: 'Score Locked',
+    matchScoreLockedAlert: 'This match is locked because the {mins}-minute edit window expired or an operator confirmed it.\nPlease ask an operator to unlock it if a correction is needed.',
+    matchScoreLockedManualAlert: 'This match was locked by an operator.\nPlease ask an operator to unlock it if a correction is needed.',
+    tourneyModalLockStatusManual: '🔒 Manually locked by operator (Player edit blocked)',
+    tourneyModalLockStatusAuto: '🔒 Auto-locked after {mins}m (Player edit blocked)',
+    tourneyModalLockStatusUnlocked: '🔓 Unlocked by operator (Re-locks {mins}m after next player edit)',
+    tourneyModalLockStatusCountdown: '⏳ Player editable (Auto-locks in {time})',
+    tourneyModalManualLockBtn: '🔒 Confirm & Lock Now',
+    tourneyModalManualUnlockBtn: '🔓 Unlock for Player Edit',
+    tourneyMatchLockedDone: 'Match locked for players (operators can still edit anytime).',
+    tourneyMatchUnlockedDone: 'Match unlocked. Players can edit this match again.',
+    // --- v10-1 Team Events · Multi-Division · Optimization ---
+    navOperation: 'Setup·Match',
+    createEnhancedTourneyBtn: '+ Team / Open Event',
+    teamDivisionBtn: '🤝 Team & Multi-Division Play',
+    enhancedTourneyBadge: '🤝 Team · Multi-Div',
+    refreshListBtn: '🔄 Refresh List',
+    refreshBoardBtn: '🔄 Refresh',
+    liveSyncOn: '● Live ON',
+    liveSyncOff: '○ Live OFF',
+    savingInProgress: 'Saving...',
+    savedToastMsg: '✓ Saved',
+    offlineRetryMsg: '⚠️ Network slow — please retry',
+    regModeEnhancedTab: '🤝 Team / Division Reg (v10-1)',
+    regModeLegacyTab: '📋 Classic Quick Reg & Lookup'
   }
 };
 

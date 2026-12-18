@@ -16,6 +16,7 @@ import * as MediaLibrary from 'expo-media-library';
 import { db } from './firebaseConfig';
 import {
   doc,
+  getDoc,
   setDoc,
   deleteDoc,
   onSnapshot,
@@ -36,6 +37,7 @@ import {
   normalizePlayerRecord,
   extractPhoneLast4,
   isPlayerInMatch,
+  getMatchScoreLockState,
   sanitizeDetailRating,
   extractNumber,
   sortPlayers,
@@ -1325,7 +1327,7 @@ export function PlayerManagerScreen(props) {
 // ==========================================
 // 🏆 화면 3: 토너먼트 (본선 대진)
 // ==========================================
-const TournamentMatchCard = React.memo(({ m, rIdx, mIdx, isFinal, canScore, isMyMatch, onSelect }) => {
+const TournamentMatchCard = React.memo(({ m, rIdx, mIdx, isFinal, canScore, isMyMatch, isScoreLocked, onSelect, onLockedTap }) => {
   const { t } = useContext(TranslationContext);
   if (!m || (m.p1 === 'BYE' && m.p2 === 'BYE')) {
     return <View style={[styles.matchWrapper, { opacity: 0 }]} />;
@@ -1333,7 +1335,9 @@ const TournamentMatchCard = React.memo(({ m, rIdx, mIdx, isFinal, canScore, isMy
 
   const p1Display = m.p1 === 'WAITING' ? t('waiting') : m.p1 === 'BYE' ? t('bye') : m.p1;
   const p2Display = m.p2 === 'WAITING' ? t('waiting') : m.p2 === 'BYE' ? t('bye') : m.p2;
-  const isDisabled = !canScore || m.p1 === 'WAITING' || m.p2 === 'WAITING' || m.p1 === 'BYE' || m.p2 === 'BYE';
+  const isPlayableMatch = m.p1 !== 'WAITING' && m.p2 !== 'WAITING' && m.p1 !== 'BYE' && m.p2 !== 'BYE';
+  const allowLockedNoticeTap = isPlayableMatch && !canScore && isMyMatch && isScoreLocked;
+  const isDisabled = !isPlayableMatch || (!canScore && !allowLockedNoticeTap);
   const s1Str = m.s1 !== undefined && m.s1 !== null ? String(m.s1).trim() : '';
   const s2Str = m.s2 !== undefined && m.s2 !== null ? String(m.s2).trim() : '';
   const hasScore = s1Str !== '' || s2Str !== '';
@@ -1349,8 +1353,30 @@ const TournamentMatchCard = React.memo(({ m, rIdx, mIdx, isFinal, canScore, isMy
           isMyMatch && { borderColor: '#2563EB', borderWidth: 2 }
         ]}
         disabled={isDisabled}
-        onPress={() => onSelect(rIdx, mIdx, m)}
+        onPress={() => {
+          if (allowLockedNoticeTap) {
+            onLockedTap?.(m);
+            return;
+          }
+          onSelect(rIdx, mIdx, m);
+        }}
       >
+        {isScoreLocked && isPlayableMatch && (
+          <View
+            style={{
+              position: 'absolute',
+              top: 2,
+              right: 2,
+              zIndex: 5,
+              backgroundColor: 'rgba(15, 23, 42, 0.72)',
+              borderRadius: 6,
+              paddingHorizontal: 3,
+              paddingVertical: 1
+            }}
+          >
+            <Text style={{ fontSize: 8, color: '#FFFFFF', fontWeight: '700' }}>🔒</Text>
+          </View>
+        )}
         <View style={[styles.playerSlot, p1Win && styles.winnerSlot]}>
           <Text
             numberOfLines={1}
@@ -1409,6 +1435,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     canScoreMatch,
     isTournamentClosed,
     allowTourneySelfScore,
+    selfScoreLockMinutes,
     scorerDisplayName,
     activeTourneyId
   } = useContext(AuthContext);
@@ -1421,8 +1448,28 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     tourneySessions,
     updateTourneySessions,
     rankingSystem,
-    toggleSelfScorePermission
+    toggleSelfScorePermission,
+    updateSelfScoreLockMinutes,
+    shouldUseLiveSync = true,
+    lastTourneySyncAt = 0,
+    showSaveToast
   } = useContext(TournamentContext);
+
+  const lockMinutes = selfScoreLockMinutes !== undefined ? Number(selfScoreLockMinutes) : 5;
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (isClosed || lockMinutes <= 0) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 10000);
+    return () => clearInterval(timer);
+  }, [isClosed, lockMinutes]);
+
+  const cycleAutoLockMinutes = () => {
+    if (!canEditTourney || !updateSelfScoreLockMinutes) return;
+    const seq = [5, 10, 0, 3];
+    const idx = seq.indexOf(lockMinutes);
+    const nextVal = seq[(idx + 1) % seq.length];
+    updateSelfScoreLockMinutes(nextVal);
+  };
 
   const [activeSessionId, setActiveSessionId] = useState('t1');
   const [viewMode, setViewMode] = useState('auto'); // 'auto' | 'setup' | 'bracket'
@@ -1438,6 +1485,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
   const [modalScore1, setModalScore1] = useState('');
   const [modalScore2, setModalScore2] = useState('');
   const [modalPickedWinner, setModalPickedWinner] = useState(null);
+  const [isSavingWinner, setIsSavingWinner] = useState(false);
   const [isTourneySaveModal, setIsTourneySaveModal] = useState(false);
   const [isTourneySummaryModal, setIsTourneySummaryModal] = useState(false);
 
@@ -1473,15 +1521,33 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     }
   }, [isPlayerScorer, playerScorer?.name]);
 
-  // 관전 화면 및 다중 기기 실시간 동기화를 위한 부서 서브컬렉션 구독 (tournaments/{id}/brackets/{safeDivisionKey})
+  // 관전 화면(getDoc 절감) 및 운영자/참가자 실시간 동기화(onSnapshot)를 위한 부서 서브컬렉션 조회
   useEffect(() => {
     if (!activeTourneyId || !baseActiveSession?.name) {
       setLiveBracketDoc(null);
       return;
     }
     const divisionKey = baseActiveSession.name;
+    const bracketRef = doc(db, 'tournaments', activeTourneyId, 'brackets', toSafeDocId(divisionKey));
+
+    // 관전자 절약 모드: 실시간 구독 대신 getDoc 1회 조회 (새로고침 버튼 누를 때 재조회)
+    if (!shouldUseLiveSync) {
+      let cancelled = false;
+      getDoc(bracketRef)
+        .then((snap) => {
+          if (cancelled) return;
+          setLiveBracketDoc(snap.exists() ? snap.data() : null);
+        })
+        .catch(() => {
+          if (!cancelled) setLiveBracketDoc(null);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
     const unsub = onSnapshot(
-      doc(db, 'tournaments', activeTourneyId, 'brackets', toSafeDocId(divisionKey)),
+      bracketRef,
       (snap) => {
         if (snap.exists()) {
           setLiveBracketDoc(snap.data());
@@ -1494,7 +1560,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
       }
     );
     return () => unsub();
-  }, [activeTourneyId, baseActiveSession?.name]);
+  }, [activeTourneyId, baseActiveSession?.name, shouldUseLiveSync, lastTourneySyncAt]);
 
   // 메인 문서(tourneySessions)와 서브컬렉션(brackets/{division}) 병합하여 최신 라운드 보장
   const activeSession = useMemo(() => {
@@ -1953,7 +2019,8 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     }
 
     const applyWinTransactional = async () => {
-      if (!activeTourneyId) return;
+      if (!activeTourneyId || isSavingWinner) return;
+      setIsSavingWinner(true);
       setSyncStatus('saving');
       try {
         const tourneyRef = doc(db, 'tournaments', activeTourneyId);
@@ -1971,14 +2038,19 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
             }
 
             const processWin = (currentName, currentRIdx, currentMIdx, scorePair = null) => {
+              const now = Date.now();
               const prevWinner = freshRounds[currentRIdx][currentMIdx].winner;
               freshRounds[currentRIdx][currentMIdx].winner = currentName;
               if (scorePair) {
                 freshRounds[currentRIdx][currentMIdx].s1 = scorePair.s1;
                 freshRounds[currentRIdx][currentMIdx].s2 = scorePair.s2;
+                if (!freshRounds[currentRIdx][currentMIdx].firstScoredAt) {
+                  freshRounds[currentRIdx][currentMIdx].firstScoredAt = now;
+                }
+                freshRounds[currentRIdx][currentMIdx].scoreManualUnlocked = false;
               }
               freshRounds[currentRIdx][currentMIdx].lastScoredBy = scorerDisplayName || '';
-              freshRounds[currentRIdx][currentMIdx].lastScoredAt = Date.now();
+              freshRounds[currentRIdx][currentMIdx].lastScoredAt = now;
 
               if (prevWinner && prevWinner !== currentName) {
                 let tempR = currentRIdx + 1;
@@ -1991,6 +2063,9 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
                       freshRounds[tempR][tempM].winner = null;
                       freshRounds[tempR][tempM].s1 = '';
                       freshRounds[tempR][tempM].s2 = '';
+                      freshRounds[tempR][tempM].firstScoredAt = null;
+                      freshRounds[tempR][tempM].scoreLocked = false;
+                      freshRounds[tempR][tempM].scoreManualUnlocked = false;
                     }
                     tempPos = tempM % 2 === 0 ? 'p1' : 'p2';
                     tempM = Math.floor(tempM / 2);
@@ -2056,13 +2131,18 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
         }
 
         setSyncStatus('saved');
+        showSaveToast?.(t('savedToastMsg'));
         setSelectedMatchInfo(null);
       } catch (e) {
         console.error('Tournament winner transaction error:', e);
         setSyncStatus('error');
         if (e?.code === 'permission-denied') {
           showNotice(t('error'), t('firestorePermErr'));
+        } else {
+          showSaveToast?.(t('offlineRetryMsg'), 'error');
         }
+      } finally {
+        setIsSavingWinner(false);
       }
     };
 
@@ -2076,6 +2156,85 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
       );
     } else {
       applyWinTransactional();
+    }
+  };
+
+  // 운영자 전용: 토너먼트 개별 경기 수동 잠금 / 잠금 해제 (하이브리드 제어)
+  const handleToggleTourneyMatchLock = async (rIdx, mIdx, nextLocked) => {
+    if (!canEditTourney || !activeTourneyId || !activeSession) return;
+    setSyncStatus('saving');
+    try {
+      const tourneyRef = doc(db, 'tournaments', activeTourneyId);
+      const now = Date.now();
+      let committedSession = null;
+
+      await runTransaction(db, async (tx) => {
+        const snap = await tx.get(tourneyRef);
+        if (!snap.exists() || snap.data()?.isClosed) return;
+        const serverSessions = deserializeTourneySessionsFromFirestore(snap.data().tourneySessions);
+        const nextSessions = serverSessions.map((s) => {
+          if (s.id !== activeSession.id) return s;
+          const freshRounds = JSON.parse(JSON.stringify(s.rounds || []));
+          const target = freshRounds[rIdx]?.[mIdx];
+          if (!target) return s;
+          if (nextLocked) {
+            target.scoreLocked = true;
+            target.scoreManualUnlocked = false;
+            target.lockedBy = scorerDisplayName || t('roleAdminShort');
+            target.lockedAt = now;
+          } else {
+            target.scoreLocked = false;
+            target.firstScoredAt = null;
+            target.scoreManualUnlocked = true;
+            target.unlockedBy = scorerDisplayName || t('roleAdminShort');
+            target.unlockedAt = now;
+          }
+          committedSession = {
+            ...s,
+            rounds: freshRounds,
+            roundsMap: serializeRoundsForFirestore(freshRounds),
+            isActive: true,
+            isLocked: true
+          };
+          return committedSession;
+        });
+        if (!committedSession) return;
+        tx.set(
+          tourneyRef,
+          {
+            tourneySessions: serializeTourneySessionsForFirestore(nextSessions),
+            updatedAt: serverTimestamp()
+          },
+          { merge: true }
+        );
+      });
+
+      if (committedSession) {
+        await setDoc(
+          doc(db, 'tournaments', activeTourneyId, 'brackets', toSafeDocId(committedSession.name)),
+          {
+            division: committedSession.name,
+            sessionId: committedSession.id,
+            size: committedSession.size || 4,
+            entryList: committedSession.entryList || [],
+            roundsMap: committedSession.roundsMap || {},
+            isCreated: true,
+            isActive: true,
+            isLocked: true,
+            updatedAt: serverTimestamp()
+          }
+        );
+      }
+
+      setSyncStatus('saved');
+      setNowMs(Date.now());
+      showNotice(
+        t('notice'),
+        nextLocked ? t('tourneyMatchLockedDone') : t('tourneyMatchUnlockedDone')
+      );
+    } catch (e) {
+      console.error('Tournament match lock toggle error:', e);
+      setSyncStatus('error');
     }
   };
 
@@ -2449,22 +2608,51 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
               </View>
             </TouchableOpacity>
 
-            {hasBracket && (
-              <View
+            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <TouchableOpacity
                 style={{
-                  backgroundColor: '#FFFBEB',
+                  backgroundColor: lockMinutes > 0 ? '#EFF6FF' : '#F8FAFC',
                   borderWidth: 1,
-                  borderColor: '#FDE68A',
+                  borderColor: lockMinutes > 0 ? '#BFDBFE' : '#CBD5E1',
                   paddingVertical: 5,
                   paddingHorizontal: 10,
                   borderRadius: 999
                 }}
+                onPress={cycleAutoLockMinutes}
               >
-                <Text style={{ fontSize: 11, color: '#B45309', fontWeight: '600' }}>
-                  🔒 {t('bracketLockedAlertTitle')}
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: '700',
+                    color: lockMinutes > 0 ? '#1D4ED8' : '#64748B'
+                  }}
+                >
+                  {t('autoLockOptionLabel', {
+                    val:
+                      lockMinutes > 0
+                        ? t('autoLockMinutesVal', { mins: lockMinutes })
+                        : t('autoLockOffVal')
+                  })}
                 </Text>
-              </View>
-            )}
+              </TouchableOpacity>
+
+              {hasBracket && (
+                <View
+                  style={{
+                    backgroundColor: '#FFFBEB',
+                    borderWidth: 1,
+                    borderColor: '#FDE68A',
+                    paddingVertical: 5,
+                    paddingHorizontal: 10,
+                    borderRadius: 999
+                  }}
+                >
+                  <Text style={{ fontSize: 11, color: '#B45309', fontWeight: '600' }}>
+                    🔒 {t('bracketLockedAlertTitle')}
+                  </Text>
+                </View>
+              )}
+            </View>
           </View>
         )}
 
@@ -2527,33 +2715,57 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
                         <View key={`round-${rIdx}`} style={styles.roundColumn}>
                           <Text style={styles.roundTitle}>{roundName}</Text>
                           <View style={styles.matchesColumn}>
-                            {round.map((m, mIdx) => (
-                              <TournamentMatchCard
-                                key={m ? m.id : `empty-${mIdx}`}
-                                m={m}
-                                rIdx={rIdx}
-                                mIdx={mIdx}
-                                isFinal={isFinal}
-                                canScore={canScoreMatch(m, 'tournament')}
-                                isMyMatch={Boolean(playerScorer?.name) && isPlayerInMatch(m, playerScorer.name)}
-                                onSelect={(r, mId, matchObj) => {
-                                  if (!canScoreMatch(matchObj, 'tournament')) return;
-                                  setSelectedMatchInfo({
-                                    rIdx: r,
-                                    mIdx: mId,
-                                    p1: matchObj.p1,
-                                    p2: matchObj.p2
-                                  });
-                                  setModalScore1(
-                                    matchObj.s1 !== undefined && matchObj.s1 !== null ? String(matchObj.s1) : ''
-                                  );
-                                  setModalScore2(
-                                    matchObj.s2 !== undefined && matchObj.s2 !== null ? String(matchObj.s2) : ''
-                                  );
-                                  setModalPickedWinner(matchObj.winner || null);
-                                }}
-                              />
-                            ))}
+                            {round.map((m, mIdx) => {
+                              const lockState = getMatchScoreLockState(m, lockMinutes, nowMs);
+                              return (
+                                <TournamentMatchCard
+                                  key={m ? m.id : `empty-${mIdx}`}
+                                  m={m}
+                                  rIdx={rIdx}
+                                  mIdx={mIdx}
+                                  isFinal={isFinal}
+                                  canScore={canScoreMatch(m, 'tournament', nowMs)}
+                                  isMyMatch={Boolean(playerScorer?.name) && isPlayerInMatch(m, playerScorer.name)}
+                                  isScoreLocked={lockState.isLocked}
+                                  onLockedTap={(matchObj) => {
+                                    const ls = getMatchScoreLockState(matchObj, lockMinutes, Date.now());
+                                    showNotice(
+                                      t('matchScoreLockedTitle'),
+                                      ls.reason === 'manual'
+                                        ? t('matchScoreLockedManualAlert')
+                                        : t('matchScoreLockedAlert', { mins: lockMinutes })
+                                    );
+                                  }}
+                                  onSelect={(r, mId, matchObj) => {
+                                    if (!canScoreMatch(matchObj, 'tournament', Date.now())) {
+                                      const ls = getMatchScoreLockState(matchObj, lockMinutes, Date.now());
+                                      if (ls.isLocked) {
+                                        showNotice(
+                                          t('matchScoreLockedTitle'),
+                                          ls.reason === 'manual'
+                                            ? t('matchScoreLockedManualAlert')
+                                            : t('matchScoreLockedAlert', { mins: lockMinutes })
+                                        );
+                                      }
+                                      return;
+                                    }
+                                    setSelectedMatchInfo({
+                                      rIdx: r,
+                                      mIdx: mId,
+                                      p1: matchObj.p1,
+                                      p2: matchObj.p2
+                                    });
+                                    setModalScore1(
+                                      matchObj.s1 !== undefined && matchObj.s1 !== null ? String(matchObj.s1) : ''
+                                    );
+                                    setModalScore2(
+                                      matchObj.s2 !== undefined && matchObj.s2 !== null ? String(matchObj.s2) : ''
+                                    );
+                                    setModalPickedWinner(matchObj.winner || null);
+                                  }}
+                                />
+                              );
+                            })}
                           </View>
                         </View>
                       );
@@ -2638,13 +2850,65 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
         )}
 
         {/* 승자 선택 · 세트 점수 입력 및 1:1 경기 기록지 모달 */}
-        {canScore && Boolean(selectedMatchInfo) && (
+        {canScore && Boolean(selectedMatchInfo) && (() => {
+          const liveSelectedMatch = activeRounds[selectedMatchInfo.rIdx]?.[selectedMatchInfo.mIdx] || null;
+          const modalLockState = getMatchScoreLockState(liveSelectedMatch, lockMinutes, nowMs);
+          const remSecs = Math.max(1, Math.ceil((modalLockState.remainingMs || 0) / 1000));
+          const remTimeText =
+            remSecs >= 60
+              ? t('autoLockMinutesVal', { mins: Math.ceil(remSecs / 60) })
+              : t('autoLockSecondsVal', { secs: remSecs });
+          return (
           <Modal visible={true} transparent animationType="fade" onRequestClose={() => setSelectedMatchInfo(null)}>
             <View style={styles.modalBg}>
               <View style={[styles.modalBox, { maxWidth: 440 }]}>
-                <Text style={{ fontSize: 17, fontWeight: '800', color: '#0F172A', marginBottom: 14, textAlign: 'center' }}>
+                <Text style={{ fontSize: 17, fontWeight: '800', color: '#0F172A', marginBottom: 12, textAlign: 'center' }}>
                   {t('tourneyMatchModalTitle')}
                 </Text>
+
+                {/* 하이브리드 잠금 상태 배너 */}
+                {(modalLockState.isLocked || modalLockState.reason === 'countdown' || modalLockState.isManualUnlocked) && (
+                  <View
+                    style={{
+                      backgroundColor: modalLockState.isLocked
+                        ? '#FEF2F2'
+                        : modalLockState.isManualUnlocked
+                        ? '#ECFDF5'
+                        : '#FFFBEB',
+                      borderWidth: 1,
+                      borderColor: modalLockState.isLocked
+                        ? '#FECACA'
+                        : modalLockState.isManualUnlocked
+                        ? '#A7F3D0'
+                        : '#FDE68A',
+                      borderRadius: 10,
+                      paddingVertical: 8,
+                      paddingHorizontal: 10,
+                      marginBottom: 12
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '700',
+                        color: modalLockState.isLocked
+                          ? '#DC2626'
+                          : modalLockState.isManualUnlocked
+                          ? '#047857'
+                          : '#B45309',
+                        textAlign: 'center'
+                      }}
+                    >
+                      {modalLockState.reason === 'manual'
+                        ? t('tourneyModalLockStatusManual')
+                        : modalLockState.reason === 'auto'
+                        ? t('tourneyModalLockStatusAuto', { mins: lockMinutes })
+                        : modalLockState.isManualUnlocked
+                        ? t('tourneyModalLockStatusUnlocked', { mins: lockMinutes })
+                        : t('tourneyModalLockStatusCountdown', { time: remTimeText })}
+                    </Text>
+                  </View>
+                )}
 
                 {/* 세트 점수 입력 영역 (+/- 및 직접 입력) */}
                 <View
@@ -2814,28 +3078,69 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
                   </TouchableOpacity>
                 </View>
 
-                {/* 저장 / 취소 버튼 */}
+                {/* 저장 / 취소 버튼 (중복 클릭 방지 로딩 처리) */}
                 <View style={{ flexDirection: 'row', gap: 10 }}>
                   <TouchableOpacity
-                    style={[styles.genBtn, { flex: 1, backgroundColor: '#E2E8F0', paddingVertical: 12, shadowOpacity: 0, elevation: 0 }]}
+                    disabled={isSavingWinner}
+                    style={[
+                      styles.genBtn,
+                      { flex: 1, backgroundColor: '#E2E8F0', paddingVertical: 12, shadowOpacity: 0, elevation: 0, opacity: isSavingWinner ? 0.6 : 1 }
+                    ]}
                     onPress={() => setSelectedMatchInfo(null)}
                   >
                     <Text style={[styles.genBtnText, { color: '#334155', fontSize: 14 }]}>{t('cancel')}</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
+                    disabled={isSavingWinner}
                     style={[
                       styles.genBtn,
                       {
                         flex: 2,
                         paddingVertical: 12,
-                        backgroundColor: modalPickedWinner ? '#2563EB' : '#94A3B8'
+                        backgroundColor: isSavingWinner ? '#64748B' : modalPickedWinner ? '#2563EB' : '#94A3B8'
                       }
                     ]}
                     onPress={() => handleSelectWinner(modalPickedWinner, modalScore1, modalScore2)}
                   >
-                    <Text style={[styles.genBtnText, { fontSize: 15 }]}>{t('tourneySaveResultBtn')}</Text>
+                    <Text style={[styles.genBtnText, { fontSize: 15 }]}>
+                      {isSavingWinner ? t('savingInProgress') : t('tourneySaveResultBtn')}
+                    </Text>
                   </TouchableOpacity>
                 </View>
+
+                {/* 운영자 전용: 수동 잠금 / 잠금 해제 버튼 */}
+                {canEditTourney && modalLockState.isScored && (
+                  <TouchableOpacity
+                    style={{
+                      marginTop: 10,
+                      paddingVertical: 10,
+                      borderRadius: 10,
+                      borderWidth: 1,
+                      alignItems: 'center',
+                      backgroundColor: modalLockState.isLocked ? '#ECFDF5' : '#FFF7ED',
+                      borderColor: modalLockState.isLocked ? '#6EE7B7' : '#FDBA74'
+                    }}
+                    onPress={() =>
+                      handleToggleTourneyMatchLock(
+                        selectedMatchInfo.rIdx,
+                        selectedMatchInfo.mIdx,
+                        !modalLockState.isLocked
+                      )
+                    }
+                  >
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: '700',
+                        color: modalLockState.isLocked ? '#047857' : '#C2410C'
+                      }}
+                    >
+                      {modalLockState.isLocked
+                        ? t('tourneyModalManualUnlockBtn')
+                        : t('tourneyModalManualLockBtn')}
+                    </Text>
+                  </TouchableOpacity>
+                )}
 
                 <TouchableOpacity
                   style={{ marginTop: 14, alignItems: 'center', paddingVertical: 4 }}
@@ -2848,7 +3153,8 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
               </View>
             </View>
           </Modal>
-        )}
+          );
+        })()}
 
         {renderTourneySummaryModal()}
 
@@ -3232,7 +3538,18 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
 // ==========================================
 // 🔄 화면 4: 리그전 (조별 예선) 편성 및 실시간 현황판
 // ==========================================
-const LeagueMatchCard = React.memo(({ matchInfo, idx, updateScore, isColorMode, canScore, isMyMatch }) => {
+const LeagueMatchCard = React.memo(({
+  matchInfo,
+  idx,
+  updateScore,
+  isColorMode,
+  canScore,
+  isMyMatch,
+  lockReason,
+  remainingLabel,
+  canManageLock,
+  onToggleLock
+}) => {
   const { t } = useContext(TranslationContext);
   const [localS1, setLocalS1] = useState(matchInfo.s1);
   const [localS2, setLocalS2] = useState(matchInfo.s2);
@@ -3340,11 +3657,55 @@ const LeagueMatchCard = React.memo(({ matchInfo, idx, updateScore, isColorMode, 
         <Text style={[styles.matchInfo, { marginBottom: 0, flexShrink: 1 }]} numberOfLines={1}>
           {t('matchNumber', { num: idx + 1, ref: matchInfo.referee || matchInfo.ref || '-' })}
         </Text>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 }}>
           {Boolean(matchInfo.lastScoredBy) && (
             <Text style={{ fontSize: 10, color: '#94A3B8' }}>
               {t('lastScoredByLabel', { name: matchInfo.lastScoredBy })}
             </Text>
+          )}
+          {(lockReason === 'manual' || lockReason === 'auto') && (
+            <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA', paddingVertical: 2, paddingHorizontal: 7, borderRadius: 999 }}>
+              <Text style={{ fontSize: 10, fontWeight: '700', color: '#DC2626' }}>
+                {lockReason === 'manual' ? t('matchLockBadgeManual') : t('matchLockBadgeAuto')}
+              </Text>
+            </View>
+          )}
+          {lockReason === 'countdown' && Boolean(remainingLabel) && (
+            <View style={{ backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', paddingVertical: 2, paddingHorizontal: 7, borderRadius: 999 }}>
+              <Text style={{ fontSize: 10, fontWeight: '700', color: '#B45309' }}>
+                {remainingLabel}
+              </Text>
+            </View>
+          )}
+          {lockReason === 'unlocked' && (
+            <View style={{ backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', paddingVertical: 2, paddingHorizontal: 7, borderRadius: 999 }}>
+              <Text style={{ fontSize: 10, fontWeight: '700', color: '#047857' }}>
+                {t('matchLockBadgeUnlocked')}
+              </Text>
+            </View>
+          )}
+          {canManageLock && (matchInfo.completed || lockReason === 'manual' || lockReason === 'auto') && (
+            <TouchableOpacity
+              style={{
+                backgroundColor: lockReason === 'manual' || lockReason === 'auto' ? '#ECFDF5' : '#F8FAFC',
+                borderWidth: 1,
+                borderColor: lockReason === 'manual' || lockReason === 'auto' ? '#6EE7B7' : '#CBD5E1',
+                paddingVertical: 2,
+                paddingHorizontal: 8,
+                borderRadius: 999
+              }}
+              onPress={() => onToggleLock?.(matchInfo.id, !(lockReason === 'manual' || lockReason === 'auto'))}
+            >
+              <Text
+                style={{
+                  fontSize: 10,
+                  fontWeight: '700',
+                  color: lockReason === 'manual' || lockReason === 'auto' ? '#047857' : '#475569'
+                }}
+              >
+                {lockReason === 'manual' || lockReason === 'auto' ? t('matchUnlockBtn') : t('matchLockBtn')}
+              </Text>
+            </TouchableOpacity>
           )}
           {isMyMatch && (
             <View style={{ backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#BFDBFE', paddingVertical: 2, paddingHorizontal: 8, borderRadius: 999 }}>
@@ -4660,7 +5021,8 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
     canScore,
     canScoreMatch,
     isTournamentClosed,
-    allowLeagueSelfScore
+    allowLeagueSelfScore,
+    selfScoreLockMinutes
   } = useContext(AuthContext);
   const isClosed = Boolean(isTournamentClosed);
   const canEditLeague = isAdmin && !isClosed;
@@ -4670,12 +5032,32 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
     leagueSessions: sessions,
     updateLeagueSessions: setSessions,
     updateLeagueMatchScore,
+    toggleLeagueMatchLock,
+    batchLeagueGroupLock,
     rankingSystem,
     updateRankingSystem: setRankingSystem,
     savedTemplates,
     updateSavedTemplates: setSavedTemplates,
-    toggleSelfScorePermission
+    toggleSelfScorePermission,
+    updateSelfScoreLockMinutes,
+    syncStatus
   } = useContext(TournamentContext);
+
+  const lockMinutes = selfScoreLockMinutes !== undefined ? Number(selfScoreLockMinutes) : 5;
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (isClosed || lockMinutes <= 0) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 10000);
+    return () => clearInterval(timer);
+  }, [isClosed, lockMinutes]);
+
+  const cycleAutoLockMinutes = () => {
+    if (!canEditLeague || !updateSelfScoreLockMinutes) return;
+    const seq = [5, 10, 0, 3];
+    const idx = seq.indexOf(lockMinutes);
+    const nextVal = seq[(idx + 1) % seq.length];
+    updateSelfScoreLockMinutes(nextVal);
+  };
 
   const [activeSessionId, setActiveSessionId] = useState(sessions[0]?.id || null);
   const [viewMode, setViewMode] = useState('auto'); // 'auto' | 'setup' | 'board'
@@ -4931,17 +5313,39 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
     [standings]
   );
 
-  // 경기 점수 원자적 업데이트 (개별 경기 권한 검증)
+  // 경기 점수 원자적 업데이트 (개별 경기 권한 + 하이브리드 잠금 검증)
   const handleScoreChange = useCallback(
     (mId, s1, s2) => {
       if (isClosed || !activeSession) return;
       const targetMatch = (activeSession.matches || []).find((m) => m.id === mId);
-      if (!targetMatch || !canScoreMatch(targetMatch, 'league')) return;
+      if (!targetMatch) return;
+      const now = Date.now();
+      if (!canScoreMatch(targetMatch, 'league', now)) {
+        const ls = getMatchScoreLockState(targetMatch, lockMinutes, now);
+        if (ls.isLocked) {
+          showNotice(
+            t('matchScoreLockedTitle'),
+            ls.reason === 'manual'
+              ? t('matchScoreLockedManualAlert')
+              : t('matchScoreLockedAlert', { mins: lockMinutes })
+          );
+        }
+        return;
+      }
       if (typeof updateLeagueMatchScore === 'function') {
         updateLeagueMatchScore(activeSession.id, mId, s1, s2);
       }
     },
-    [activeSession, canScoreMatch, updateLeagueMatchScore]
+    [isClosed, activeSession, canScoreMatch, lockMinutes, updateLeagueMatchScore, t]
+  );
+
+  // 운영자 개별 경기 수동 잠금 / 잠금 해제
+  const handleToggleMatchLock = useCallback(
+    (mId, nextLocked) => {
+      if (!canEditLeague || !activeSession || typeof toggleLeagueMatchLock !== 'function') return;
+      toggleLeagueMatchLock(activeSession.id, mId, nextLocked);
+    },
+    [canEditLeague, activeSession, toggleLeagueMatchLock]
   );
 
   const updateTieBreaker = (playerName, priorityValue) => {
@@ -5294,8 +5698,45 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
             {isClosed ? t('closedTag') : isScorer ? t('scorerTag') : !isAdmin ? t('spectatorTag') : ''}
           </Text>
           {canScore && !isClosed ? (
-            <TouchableOpacity onPress={handleSaveProgress}>
-              <Text style={[styles.backBtn, { color: '#34A853' }]}>{t('saveProgress')}</Text>
+            <TouchableOpacity
+              onPress={handleSaveProgress}
+              style={{
+                paddingVertical: 5,
+                paddingHorizontal: 9,
+                borderRadius: 12,
+                backgroundColor:
+                  syncStatus === 'error'
+                    ? '#FEF2F2'
+                    : syncStatus === 'saving'
+                    ? '#FFFBEB'
+                    : '#ECFDF5',
+                borderWidth: 1,
+                borderColor:
+                  syncStatus === 'error'
+                    ? '#FCA5A5'
+                    : syncStatus === 'saving'
+                    ? '#FCD34D'
+                    : '#6EE7B7'
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 11,
+                  fontWeight: '700',
+                  color:
+                    syncStatus === 'error'
+                      ? '#DC2626'
+                      : syncStatus === 'saving'
+                      ? '#B45309'
+                      : '#047857'
+                }}
+              >
+                {syncStatus === 'saving'
+                  ? t('syncSaving')
+                  : syncStatus === 'error'
+                  ? t('syncError')
+                  : t('syncSaved')}
+              </Text>
             </TouchableOpacity>
           ) : (
             <View style={{ width: 50 }} />
@@ -5335,45 +5776,74 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
           </ScrollView>
         </View>
 
-        {/* 운영자 통합 컨트롤 바 (참가자 본인 입력 ON/OFF + 순위 기준을 한 줄로 정리) */}
+        {/* 운영자 통합 컨트롤 바 (참가자 본인 입력 ON/OFF + 자동 잠금 시간 + 순위 기준) */}
         {canEditLeague && (
           <View style={styles.operatorControlStrip}>
-            <TouchableOpacity
-              style={{
-                flexDirection: 'row',
-                alignItems: 'center',
-                gap: 8,
-                backgroundColor: allowLeagueSelfScore ? '#ECFDF5' : '#F8FAFC',
-                borderWidth: 1,
-                borderColor: allowLeagueSelfScore ? '#A7F3D0' : '#E2E8F0',
-                paddingVertical: 6,
-                paddingHorizontal: 11,
-                borderRadius: 999
-              }}
-              onPress={() => toggleSelfScorePermission?.('league')}
-            >
-              <Text
+            <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+              <TouchableOpacity
                 style={{
-                  fontSize: 12,
-                  fontWeight: '700',
-                  color: allowLeagueSelfScore ? '#047857' : '#475569'
-                }}
-              >
-                {t('leagueSelfScoreToggleTitle')}
-              </Text>
-              <View
-                style={{
-                  backgroundColor: allowLeagueSelfScore ? '#059669' : '#94A3B8',
-                  paddingVertical: 2,
-                  paddingHorizontal: 8,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 8,
+                  backgroundColor: allowLeagueSelfScore ? '#ECFDF5' : '#F8FAFC',
+                  borderWidth: 1,
+                  borderColor: allowLeagueSelfScore ? '#A7F3D0' : '#E2E8F0',
+                  paddingVertical: 6,
+                  paddingHorizontal: 11,
                   borderRadius: 999
                 }}
+                onPress={() => toggleSelfScorePermission?.('league')}
               >
-                <Text style={{ fontSize: 10, fontWeight: '700', color: '#FFFFFF' }}>
-                  {allowLeagueSelfScore ? 'ON' : 'OFF'}
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '700',
+                    color: allowLeagueSelfScore ? '#047857' : '#475569'
+                  }}
+                >
+                  {t('leagueSelfScoreToggleTitle')}
                 </Text>
-              </View>
-            </TouchableOpacity>
+                <View
+                  style={{
+                    backgroundColor: allowLeagueSelfScore ? '#059669' : '#94A3B8',
+                    paddingVertical: 2,
+                    paddingHorizontal: 8,
+                    borderRadius: 999
+                  }}
+                >
+                  <Text style={{ fontSize: 10, fontWeight: '700', color: '#FFFFFF' }}>
+                    {allowLeagueSelfScore ? 'ON' : 'OFF'}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={{
+                  backgroundColor: lockMinutes > 0 ? '#EFF6FF' : '#F8FAFC',
+                  borderWidth: 1,
+                  borderColor: lockMinutes > 0 ? '#BFDBFE' : '#CBD5E1',
+                  paddingVertical: 6,
+                  paddingHorizontal: 10,
+                  borderRadius: 999
+                }}
+                onPress={cycleAutoLockMinutes}
+              >
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: '700',
+                    color: lockMinutes > 0 ? '#1D4ED8' : '#64748B'
+                  }}
+                >
+                  {t('autoLockOptionLabel', {
+                    val:
+                      lockMinutes > 0
+                        ? t('autoLockMinutesVal', { mins: lockMinutes })
+                        : t('autoLockOffVal')
+                  })}
+                </Text>
+              </TouchableOpacity>
+            </View>
 
             {matches.length > 0 && (
               <View
@@ -5554,6 +6024,43 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                 {canScore ? t('scoreBoard') : t('spectatorScoreBoard')}
               </Text>
               <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 4 }}>
+                {canEditLeague && (() => {
+                  const unlockableCount = matches.filter((m) => getMatchScoreLockState(m, lockMinutes, nowMs).isLocked).length;
+                  const lockableCount = matches.filter((m) => {
+                    const ls = getMatchScoreLockState(m, lockMinutes, nowMs);
+                    return ls.isScored && m.scoreLocked !== true;
+                  }).length;
+                  return (
+                    <>
+                      {lockableCount > 0 && (
+                        <TouchableOpacity
+                          onPress={async () => {
+                            const cnt = await batchLeagueGroupLock?.(activeSession.id, true);
+                            if (cnt > 0) showNotice(t('notice'), t('batchLockDoneMsg', { count: cnt }));
+                          }}
+                          style={[styles.sortBtn, { backgroundColor: '#FFF7ED', borderColor: '#FDBA74' }]}
+                        >
+                          <Text style={[styles.sortBtnText, { color: '#C2410C' }]}>
+                            {t('batchLockCompletedBtn', { count: lockableCount })}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                      {unlockableCount > 0 && (
+                        <TouchableOpacity
+                          onPress={async () => {
+                            const cnt = await batchLeagueGroupLock?.(activeSession.id, false);
+                            if (cnt > 0) showNotice(t('notice'), t('batchUnlockDoneMsg', { count: cnt }));
+                          }}
+                          style={[styles.sortBtn, { backgroundColor: '#ECFDF5', borderColor: '#6EE7B7' }]}
+                        >
+                          <Text style={[styles.sortBtnText, { color: '#047857' }]}>
+                            {t('batchUnlockGroupBtn', { count: unlockableCount })}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                    </>
+                  );
+                })()}
                 {isPlayerScorer && (
                   <TouchableOpacity
                     onPress={() => setOnlyMyMatches((v) => !v)}
@@ -5595,17 +6102,32 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
             </View>
 
             <View style={{ paddingVertical: 4 }}>
-              {displayedMatches.map((m, i) => (
-                <LeagueMatchCard
-                  key={m.id}
-                  matchInfo={m}
-                  idx={m.orgIdx ?? i}
-                  updateScore={handleScoreChange}
-                  isColorMode={isColorMode}
-                  canScore={canScoreMatch(m, 'league')}
-                  isMyMatch={Boolean(playerScorer?.name) && isPlayerInMatch(m, playerScorer.name)}
-                />
-              ))}
+              {displayedMatches.map((m, i) => {
+                const lockState = getMatchScoreLockState(m, lockMinutes, nowMs);
+                let remainingLabel = '';
+                if (lockState.reason === 'countdown') {
+                  const secs = Math.max(1, Math.ceil(lockState.remainingMs / 1000));
+                  remainingLabel =
+                    secs >= 60
+                      ? t('matchLockCountdownMin', { mins: Math.ceil(secs / 60) })
+                      : t('matchLockCountdownSec', { secs });
+                }
+                return (
+                  <LeagueMatchCard
+                    key={m.id}
+                    matchInfo={m}
+                    idx={m.orgIdx ?? i}
+                    updateScore={handleScoreChange}
+                    isColorMode={isColorMode}
+                    canScore={canScoreMatch(m, 'league', nowMs)}
+                    isMyMatch={Boolean(playerScorer?.name) && isPlayerInMatch(m, playerScorer.name)}
+                    lockReason={lockState.reason || ''}
+                    remainingLabel={remainingLabel}
+                    canManageLock={canEditLeague}
+                    onToggleLock={handleToggleMatchLock}
+                  />
+                );
+              })}
             </View>
 
             {/* 하단 결과 공유 · 이미지 저장 · 인쇄 바 */}

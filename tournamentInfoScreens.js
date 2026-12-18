@@ -48,12 +48,26 @@ export function TournamentTopNavBar({
   onBackToList,
   tournamentName,
   pendingCount = 0,
-  isClosed
+  isClosed,
+  isEnhancedTournament
 }) {
   const { t } = useContext(TranslationContext);
   const authCtx = useContext(AuthContext) || {};
   const tourneyCtx = useContext(TournamentContext) || {};
   const closed = isClosed !== undefined ? Boolean(isClosed) : Boolean(tourneyCtx.isTournamentClosed);
+  const isEnhanced =
+    isEnhancedTournament !== undefined
+      ? Boolean(isEnhancedTournament)
+      : Boolean(tourneyCtx.isEnhancedTournament);
+  const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
+  const isViewerOnly = !isAdmin && !authCtx.isStaffScorer && !authCtx.isPlayerScorer;
+
+  const formatSyncClock = (ms) => {
+    if (!ms) return '';
+    const d = new Date(ms);
+    const pad = (n) => String(n).padStart(2, '0');
+    return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  };
 
   const tabs = [
     { key: 'overview', label: t('navOverview') },
@@ -64,6 +78,7 @@ export function TournamentTopNavBar({
           ? t('navRegistrationPending', { count: pendingCount })
           : t('navRegistration')
     },
+    ...(isAdmin && isEnhanced && !closed ? [{ key: 'operation', label: t('navOperation') }] : []),
     { key: 'bracketOverview', label: t('navBracketOverview') },
     { key: 'play', label: t('navPlay') },
     { key: 'results', label: t('navResults') }
@@ -162,6 +177,73 @@ export function TournamentTopNavBar({
       </View>
       </View>
 
+      {/* v10-1 최적화: 관전자 전용 수동 새로고침(getDoc) & 실시간 ON/OFF 절감 바 */}
+      {isViewerOnly && !closed && typeof tourneyCtx.refreshActiveTournament === 'function' && (
+        <View
+          style={{
+            backgroundColor: '#F8FAFC',
+            borderTopWidth: 1,
+            borderColor: '#E2E8F0',
+            paddingVertical: 6,
+            paddingHorizontal: 14
+          }}
+        >
+          <View
+            style={{
+              width: '100%',
+              maxWidth: 960,
+              alignSelf: 'center',
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8
+            }}
+          >
+            <Text style={{ fontSize: 11, color: '#64748B', fontWeight: '600' }}>
+              {tourneyCtx.viewerLiveSync
+                ? '● 실시간 자동 동기화 중'
+                : `절약 모드(수동 갱신)${tourneyCtx.lastTourneySyncAt ? ` · ${formatSyncClock(tourneyCtx.lastTourneySyncAt)}` : ''}`}
+            </Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <TouchableOpacity
+                disabled={Boolean(tourneyCtx.tourneyRefreshing)}
+                style={{
+                  backgroundColor: '#0284C7',
+                  paddingVertical: 4,
+                  paddingHorizontal: 10,
+                  borderRadius: 999,
+                  opacity: tourneyCtx.tourneyRefreshing ? 0.65 : 1
+                }}
+                onPress={() => tourneyCtx.refreshActiveTournament?.()}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '700', color: '#FFFFFF' }}>
+                  {tourneyCtx.tourneyRefreshing ? t('savingInProgress') : t('refreshBoardBtn')}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={{
+                  backgroundColor: tourneyCtx.viewerLiveSync ? '#059669' : '#E2E8F0',
+                  paddingVertical: 4,
+                  paddingHorizontal: 9,
+                  borderRadius: 999
+                }}
+                onPress={() => tourneyCtx.toggleViewerLiveSync?.()}
+              >
+                <Text
+                  style={{
+                    fontSize: 11,
+                    fontWeight: '700',
+                    color: tourneyCtx.viewerLiveSync ? '#FFFFFF' : '#334155'
+                  }}
+                >
+                  {tourneyCtx.viewerLiveSync ? t('liveSyncOn') : t('liveSyncOff')}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      )}
+
       {closed && (
         <View style={styles.closedBannerBar}>
           <Text style={{ fontSize: 12, fontWeight: '700', color: '#F8FAFC', textAlign: 'center' }}>
@@ -208,6 +290,9 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
   const [allowPlayerSelfScore, setAllowPlayerSelfScore] = useState(
     initDetails.allowPlayerSelfScore !== false
   );
+  const [selfScoreLockMinutes, setSelfScoreLockMinutes] = useState(
+    initDetails.selfScoreLockMinutes !== undefined ? Number(initDetails.selfScoreLockMinutes) : 5
+  );
 
   // 모달 열릴 때마다 최신 initialData 동기화
   React.useEffect(() => {
@@ -236,6 +321,9 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
       setPosterImage(d.posterImage || '');
       setAttachmentNote(d.attachmentNote || '');
       setAllowPlayerSelfScore(d.allowPlayerSelfScore !== false);
+      setSelfScoreLockMinutes(
+        d.selfScoreLockMinutes !== undefined ? Number(d.selfScoreLockMinutes) : 5
+      );
     }
   }, [visible, initialData]);
 
@@ -305,7 +393,8 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
         attachmentNote: attachmentNote.trim(),
         allowPlayerSelfScore,
         allowLeagueSelfScore: allowPlayerSelfScore,
-        allowTourneySelfScore: allowPlayerSelfScore
+        allowTourneySelfScore: allowPlayerSelfScore,
+        selfScoreLockMinutes: Number(selfScoreLockMinutes) || 0
       }
     });
   };
@@ -524,6 +613,62 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
                 {allowPlayerSelfScore ? 'ON' : 'OFF'}
               </Text>
             </TouchableOpacity>
+
+            {/* 참가자 점수 입력 후 자동 잠금 시간 (기본 5분 · 하이브리드) */}
+            {allowPlayerSelfScore && (
+              <View
+                style={{
+                  backgroundColor: '#F8FAFC',
+                  borderWidth: 1,
+                  borderColor: '#E2E8F0',
+                  borderRadius: 10,
+                  padding: 12,
+                  marginBottom: 14
+                }}
+              >
+                <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F172A', marginBottom: 4 }}>
+                  {t('formAutoLockTitle')}
+                </Text>
+                <Text style={{ fontSize: 11, color: '#64748B', lineHeight: 16, marginBottom: 10 }}>
+                  {t('formAutoLockDesc')}
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 6 }}>
+                  {[
+                    { val: 0, label: t('autoLockOffVal') },
+                    { val: 3, label: t('autoLockMinutesVal', { mins: 3 }) },
+                    { val: 5, label: t('autoLockMinutesVal', { mins: 5 }) },
+                    { val: 10, label: t('autoLockMinutesVal', { mins: 10 }) }
+                  ].map((opt) => {
+                    const active = Number(selfScoreLockMinutes) === opt.val;
+                    return (
+                      <TouchableOpacity
+                        key={`lock-opt-${opt.val}`}
+                        style={{
+                          flex: 1,
+                          paddingVertical: 8,
+                          borderRadius: 8,
+                          borderWidth: 1,
+                          alignItems: 'center',
+                          backgroundColor: active ? '#2563EB' : '#FFFFFF',
+                          borderColor: active ? '#2563EB' : '#CBD5E1'
+                        }}
+                        onPress={() => setSelfScoreLockMinutes(opt.val)}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 12,
+                            fontWeight: '700',
+                            color: active ? '#FFFFFF' : '#475569'
+                          }}
+                        >
+                          {opt.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+              </View>
+            )}
 
             {/* 6. 대회 요강 이미지 및 파일 메모 첨부 */}
             <Text style={styles.infoSectionHeader}>{t('formSec6')}</Text>
