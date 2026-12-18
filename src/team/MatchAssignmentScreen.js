@@ -33,7 +33,12 @@ import {
   validateTeamEntry,
   buildInitialStructures,
   autoMatchEntriesToGroups,
+  generateTeamLeagueMatches,
 } from './teamDivisionUtils';
+import {
+  extractLeagueMatches,
+  buildMatchesMapPayload,
+} from './firestoreOptimizedUtils';
 import {
   DEFAULT_CLUB_KEY,
   normalizePlayerRecord,
@@ -772,6 +777,70 @@ export default function MatchAssignmentScreen({
             updatedAt: Date.now(),
           }),
           { merge: true }
+        );
+      } else if (
+        currentStructure.eventType === 'team' &&
+        currentStructure.stageMode !== 'knockout_only'
+      ) {
+        // v11.1.1: 단체전 매칭 확정/재편성 시 team_leagues/{structureId}를 최신 조 편성으로 완전 동기화
+        // (동일한 조 + 동일 양팀 조합의 기존 입력 기록만 보존하고, 삭제·변경된 구 팀 매치는 완전 제거)
+        const leagueRef = doc(db, 'tournaments', tournament.id, 'team_leagues', activeStructureId);
+        const prevSnap = await getDoc(leagueRef).catch(() => null);
+        const prevData = prevSnap && prevSnap.exists() ? prevSnap.data() : null;
+        const prevMatches = extractLeagueMatches(prevData);
+
+        const prevByPairKey = {};
+        prevMatches.forEach((m) => {
+          if (!m?.groupId || !m?.teamAId || !m?.teamBId) return;
+          const pairKey = `${m.groupId}__${[m.teamAId, m.teamBId].sort().join('__')}`;
+          prevByPairKey[pairKey] = m;
+        });
+
+        const freshMatches = generateTeamLeagueMatches(currentGroups, currentStructure);
+        const formatId = currentStructure?.teamConfig?.formatId || 'BO3_SSS';
+
+        const mergedMatches = freshMatches.map((fresh) => {
+          const pairKey = `${fresh.groupId}__${[fresh.teamAId, fresh.teamBId].sort().join('__')}`;
+          const prev = prevByPairKey[pairKey];
+          if (
+            prev &&
+            prev.formatId === fresh.formatId &&
+            prev.teamAId === fresh.teamAId &&
+            prev.teamBId === fresh.teamBId
+          ) {
+            return {
+              ...prev,
+              matchId: fresh.matchId,
+              groupId: fresh.groupId,
+              teamAName: fresh.teamAName,
+              teamBName: fresh.teamBName,
+            };
+          }
+          return fresh;
+        });
+
+        // 웹 브라우저에 구버전 비격리 임시저장 키(tt_draft_G1_M1 등)가 남아 있으면 함께 제거
+        if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+          mergedMatches.forEach((m) => {
+            try {
+              window.localStorage.removeItem(`tt_draft_${m.matchId}`);
+            } catch (_) {}
+          });
+        }
+
+        const { matchesMap, matchOrder } = buildMatchesMapPayload(mergedMatches);
+        await setDoc(
+          leagueRef,
+          sanitizeFirestoreData({
+            structureId: activeStructureId,
+            divisionName: currentStructure.name || '',
+            formatId,
+            matchesMap,
+            matchOrder,
+            matches: mergedMatches,
+            manualOverrides: {},
+            updatedAt: serverTimestamp(),
+          })
         );
       }
 

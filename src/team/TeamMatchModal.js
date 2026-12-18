@@ -1,9 +1,14 @@
 // src/team/TeamMatchModal.js
+// v11.1.1:
+// - 고정 3:0~0:3 버튼 대신 직접 숫자 입력 + (- / +) 증감 버튼으로 교체 (3세트·5세트·7세트 등 모든 세트제 자유 입력)
+// - localStorage 임시저장 키를 대회·부서·매치·양팀 ID 조합으로 격리하여 이전 팀(예: 부여 3팀 vs 굿뜨래a) 잔여 캐시 덮어쓰기 원천 차단
+
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   Modal,
   View,
   Text,
+  TextInput,
   TouchableOpacity,
   ScrollView,
   ActivityIndicator,
@@ -13,18 +18,16 @@ import {
 import { evaluateTeamMatch, TEAM_MATCH_FORMATS } from './teamDivisionUtils';
 import { getMatchLockStatus, DEFAULT_AUTO_LOCK_MINUTES } from './teamLockUtils';
 
-const QUICK_SCORES = [
-  [3, 0],
-  [3, 1],
-  [3, 2],
-  [2, 3],
-  [1, 3],
-  [0, 3],
-];
-
-// 체육관 통신 음영 대비 로컬 임시저장(웹 localStorage, 실패 시 메모리 안전 폴백)
+// 체육관 통신 음영 대비 로컬 임시저장(대회·부서·양팀 ID까지 포함해 타 매치 오염 원천 차단)
 const draftMemoryStore = {};
+
+const buildDraftKey = (scopeKey, match) => {
+  if (!match?.matchId) return '';
+  return `${scopeKey || 'default'}__${match.matchId}__${match.teamAId || 'A'}__${match.teamBId || 'B'}`;
+};
+
 const saveLocalDraft = (key, data) => {
+  if (!key) return;
   draftMemoryStore[key] = data;
   if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
     try {
@@ -32,7 +35,9 @@ const saveLocalDraft = (key, data) => {
     } catch (_) {}
   }
 };
+
 const loadLocalDraft = (key) => {
+  if (!key) return null;
   if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
     try {
       const raw = window.localStorage.getItem(`tt_draft_${key}`);
@@ -41,18 +46,31 @@ const loadLocalDraft = (key) => {
   }
   return draftMemoryStore[key] || null;
 };
-const clearLocalDraft = (key) => {
-  delete draftMemoryStore[key];
-  if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
-    try {
-      window.localStorage.removeItem(`tt_draft_${key}`);
-    } catch (_) {}
+
+const clearLocalDraft = (key, legacyMatchId = null) => {
+  if (key) {
+    delete draftMemoryStore[key];
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      try {
+        window.localStorage.removeItem(`tt_draft_${key}`);
+      } catch (_) {}
+    }
+  }
+  // 구버전(v10-1~v11.1) 단일 matchId 키(tt_draft_G1_M1 등) 잔여 캐시도 함께 정리
+  if (legacyMatchId) {
+    delete draftMemoryStore[legacyMatchId];
+    if (Platform.OS === 'web' && typeof window !== 'undefined' && window.localStorage) {
+      try {
+        window.localStorage.removeItem(`tt_draft_${legacyMatchId}`);
+      } catch (_) {}
+    }
   }
 };
 
 export default function TeamMatchModal({
   visible,
   match,
+  draftScopeKey = '',
   teamAMembers = [],
   teamBMembers = [],
   stopOnDecided = true,
@@ -71,20 +89,41 @@ export default function TeamMatchModal({
   const [saveFeedback, setSaveFeedback] = useState(null); // { type: 'ok'|'err', text }
   const [hasUnsavedLocalDraft, setHasUnsavedLocalDraft] = useState(false);
 
-  // 모달이 열릴 때 서버 매치 로드 + 미전송 로컬 임시저장 복구 감지
+  const storageKey = useMemo(
+    () => buildDraftKey(draftScopeKey, match),
+    [draftScopeKey, match?.matchId, match?.teamAId, match?.teamBId]
+  );
+
+  // 모달이 열릴 때 서버 매치 로드 + 동일 팀 조합의 미전송 로컬 임시저장만 안전 복구
   useEffect(() => {
     if (!visible || !match) return;
-    const cached = loadLocalDraft(match.matchId);
-    if (cached) {
-      setDraft(cached);
+    // 구버전 비격리 키(tt_draft_G1_M1)가 남아 있으면 무조건 삭제
+    clearLocalDraft(null, match.matchId);
+
+    const cached = loadLocalDraft(storageKey);
+    const isValidCached =
+      cached &&
+      cached.matchId === match.matchId &&
+      cached.teamAId === match.teamAId &&
+      cached.teamBId === match.teamBId &&
+      cached.formatId === match.formatId;
+
+    if (isValidCached) {
+      // 팀명이 수정되었을 수 있으므로 최신 teamAName/teamBName은 항상 서버 기준으로 동기화
+      setDraft({
+        ...cached,
+        teamAName: match.teamAName,
+        teamBName: match.teamBName,
+      });
       setHasUnsavedLocalDraft(true);
     } else {
+      if (cached) clearLocalDraft(storageKey, match.matchId);
       setDraft(match);
       setHasUnsavedLocalDraft(false);
     }
     setNowMs(Date.now());
     setSaveFeedback(null);
-  }, [visible, match]);
+  }, [visible, match, storageKey]);
 
   // 10초 간격 실시간 타이머 갱신 (⏳ 4분 후 잠금 -> 🔒 자동 잠금 자동 전환)
   useEffect(() => {
@@ -108,12 +147,40 @@ export default function TeamMatchModal({
 
   const handleSetSubScore = (order, scoreA, scoreB) => {
     if (effectiveReadOnly || isSaving) return;
+    const safeA = Math.max(0, Math.min(99, Number(scoreA) || 0));
+    const safeB = Math.max(0, Math.min(99, Number(scoreB) || 0));
     const nextSubs = (draft.subMatches || []).map((sub) =>
-      sub.order === order ? { ...sub, setScoreA: scoreA, setScoreB: scoreB } : sub
+      sub.order === order ? { ...sub, setScoreA: safeA, setScoreB: safeB } : sub
     );
     const evaluated = evaluateTeamMatch({ ...draft, subMatches: nextSubs }, stopOnDecided);
     setDraft(evaluated);
-    saveLocalDraft(draft.matchId, evaluated);
+    saveLocalDraft(storageKey, evaluated);
+  };
+
+  const handleAdjustSubScore = (order, side, delta) => {
+    if (effectiveReadOnly || isSaving) return;
+    const target = (draft.subMatches || []).find((s) => s.order === order);
+    if (!target) return;
+    const curA = Number(target.setScoreA || 0);
+    const curB = Number(target.setScoreB || 0);
+    if (side === 'A') {
+      handleSetSubScore(order, Math.max(0, curA + delta), curB);
+    } else {
+      handleSetSubScore(order, curA, Math.max(0, curB + delta));
+    }
+  };
+
+  const handleChangeSubScoreInput = (order, side, rawText) => {
+    if (effectiveReadOnly || isSaving) return;
+    const cleaned = String(rawText || '').replace(/[^0-9]/g, '');
+    const parsed = cleaned === '' ? 0 : Math.min(99, parseInt(cleaned, 10));
+    const target = (draft.subMatches || []).find((s) => s.order === order);
+    if (!target) return;
+    if (side === 'A') {
+      handleSetSubScore(order, parsed, Number(target.setScoreB || 0));
+    } else {
+      handleSetSubScore(order, Number(target.setScoreA || 0), parsed);
+    }
   };
 
   const togglePlayer = (order, side, playerName) => {
@@ -134,7 +201,14 @@ export default function TeamMatchModal({
     });
     const nextDraft = { ...draft, subMatches: nextSubs };
     setDraft(nextDraft);
-    saveLocalDraft(draft.matchId, nextDraft);
+    saveLocalDraft(storageKey, nextDraft);
+  };
+
+  const handleDiscardLocalDraft = () => {
+    clearLocalDraft(storageKey, match?.matchId);
+    setDraft(match);
+    setHasUnsavedLocalDraft(false);
+    setSaveFeedback(null);
   };
 
   // 중복 클릭 차단 + 저장 완료/통신 지연 명확 피드백
@@ -144,7 +218,7 @@ export default function TeamMatchModal({
     setSaveFeedback(null);
     try {
       await onSave(draft);
-      clearLocalDraft(draft.matchId);
+      clearLocalDraft(storageKey, draft.matchId);
       setHasUnsavedLocalDraft(false);
       setSaveFeedback({ type: 'ok', text: '저장 완료 ✓' });
       setTimeout(() => {
@@ -152,8 +226,8 @@ export default function TeamMatchModal({
         onClose();
       }, 450);
     } catch (err) {
-      // 통신 지연/오프라인 실패 시 로컬 임시저장 보존 -> 입력값 유실 제로
-      saveLocalDraft(draft.matchId, draft);
+      // 통신 지연/오프라인 실패 시 격리 키로 로컬 임시저장 보존 -> 입력값 유실 제로
+      saveLocalDraft(storageKey, draft);
       setHasUnsavedLocalDraft(true);
       setSaveFeedback({
         type: 'err',
@@ -235,9 +309,12 @@ export default function TeamMatchModal({
 
             {hasUnsavedLocalDraft && (
               <View style={styles.draftNoticeBox}>
-                <Text style={styles.draftNoticeText}>
+                <Text style={[styles.draftNoticeText, { flex: 1 }]}>
                   기기에 임시 보관된 미전송 입력값이 복구되었습니다. 통신 확인 후 저장해 주세요.
                 </Text>
+                <TouchableOpacity style={styles.discardDraftBtn} onPress={handleDiscardLocalDraft}>
+                  <Text style={styles.discardDraftTxt}>임시값 버리기</Text>
+                </TouchableOpacity>
               </View>
             )}
 
@@ -272,87 +349,188 @@ export default function TeamMatchModal({
             )}
           </View>
 
-          <ScrollView style={styles.body}>
-            {(draft.subMatches || []).map((sub) => (
-              <View
-                key={sub.order}
-                style={[styles.subCard, sub.isSkipped && styles.subCardSkipped]}
-              >
-                <View style={styles.subHeader}>
-                  <Text style={styles.subTitle}>
-                    {sub.order}경기 ({sub.type === 'doubles' ? '복식' : '단식'})
-                  </Text>
-                  <Text style={styles.subScoreText}>
-                    {sub.isSkipped ? '승부 확정(미진행)' : `${sub.setScoreA} : ${sub.setScoreB}`}
-                  </Text>
-                </View>
+          <ScrollView style={styles.body} keyboardShouldPersistTaps="handled">
+            {(draft.subMatches || []).map((sub) => {
+              const sA = Number(sub.setScoreA || 0);
+              const sB = Number(sub.setScoreB || 0);
+              const aWon = sub.winner === 'A';
+              const bWon = sub.winner === 'B';
+              return (
+                <View
+                  key={sub.order}
+                  style={[styles.subCard, sub.isSkipped && styles.subCardSkipped]}
+                >
+                  <View style={styles.subHeader}>
+                    <Text style={styles.subTitle}>
+                      {sub.order}경기 ({sub.type === 'doubles' ? '복식' : '단식'})
+                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                      <Text style={styles.subScoreText}>
+                        {sub.isSkipped ? '승부 확정(미진행)' : `${sA} : ${sB}`}
+                      </Text>
+                      {!sub.isSkipped && !effectiveReadOnly && (sA > 0 || sB > 0) && (
+                        <TouchableOpacity
+                          style={styles.resetSubBtn}
+                          onPress={() => handleSetSubScore(sub.order, 0, 0)}
+                        >
+                          <Text style={styles.resetSubTxt}>초기화</Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                  </View>
 
-                {!sub.isSkipped && (
-                  <>
-                    {(teamAMembers.length > 0 || teamBMembers.length > 0) && (
-                      <View style={styles.orderRow}>
-                        <View style={styles.orderCol}>
-                          {teamAMembers.map((m) => {
-                            const active = (sub.playersA || []).includes(m.name);
-                            return (
-                              <TouchableOpacity
-                                key={m.name}
-                                disabled={effectiveReadOnly || isSaving}
-                                style={[styles.playerChip, active && styles.playerChipActive]}
-                                onPress={() => togglePlayer(sub.order, 'A', m.name)}
-                              >
-                                <Text style={[styles.playerText, active && styles.playerTextActive]}>
-                                  {m.name}
-                                </Text>
-                              </TouchableOpacity>
-                            );
-                          })}
+                  {!sub.isSkipped && (
+                    <>
+                      {(teamAMembers.length > 0 || teamBMembers.length > 0) && (
+                        <View style={styles.orderRow}>
+                          <View style={styles.orderCol}>
+                            {teamAMembers.map((m) => {
+                              const active = (sub.playersA || []).includes(m.name);
+                              return (
+                                <TouchableOpacity
+                                  key={m.name}
+                                  disabled={effectiveReadOnly || isSaving}
+                                  style={[styles.playerChip, active && styles.playerChipActive]}
+                                  onPress={() => togglePlayer(sub.order, 'A', m.name)}
+                                >
+                                  <Text style={[styles.playerText, active && styles.playerTextActive]}>
+                                    {m.name}
+                                  </Text>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
+                          <View style={styles.orderCol}>
+                            {teamBMembers.map((m) => {
+                              const active = (sub.playersB || []).includes(m.name);
+                              return (
+                                <TouchableOpacity
+                                  key={m.name}
+                                  disabled={effectiveReadOnly || isSaving}
+                                  style={[styles.playerChip, active && styles.playerChipActiveB]}
+                                  onPress={() => togglePlayer(sub.order, 'B', m.name)}
+                                >
+                                  <Text style={[styles.playerText, active && styles.playerTextActive]}>
+                                    {m.name}
+                                  </Text>
+                                </TouchableOpacity>
+                              );
+                            })}
+                          </View>
                         </View>
-                        <View style={styles.orderCol}>
-                          {teamBMembers.map((m) => {
-                            const active = (sub.playersB || []).includes(m.name);
-                            return (
-                              <TouchableOpacity
-                                key={m.name}
-                                disabled={effectiveReadOnly || isSaving}
-                                style={[styles.playerChip, active && styles.playerChipActiveB]}
-                                onPress={() => togglePlayer(sub.order, 'B', m.name)}
-                              >
-                                <Text style={[styles.playerText, active && styles.playerTextActive]}>
-                                  {m.name}
-                                </Text>
-                              </TouchableOpacity>
-                            );
-                          })}
+                      )}
+
+                      {/* 세트 점수 직접 입력 + (- / +) 증감 버튼 (3세트·5세트·7세트 자유 입력) */}
+                      <View style={styles.scoreStepperBar}>
+                        {/* A팀 점수 조절 */}
+                        <View style={styles.sideScoreWrap}>
+                          <Text
+                            numberOfLines={1}
+                            style={[styles.sideTeamLabel, aWon && { color: '#1D4ED8', fontWeight: '800' }]}
+                          >
+                            {aWon ? '🏆 ' : ''}
+                            {(sub.playersA || []).length > 0
+                              ? sub.playersA.join('·')
+                              : draft.teamAName}
+                          </Text>
+                          <View style={styles.stepperGroup}>
+                            <TouchableOpacity
+                              disabled={effectiveReadOnly || isSaving || sA <= 0}
+                              style={[
+                                styles.stepBtn,
+                                (effectiveReadOnly || sA <= 0) && styles.stepBtnDisabled,
+                              ]}
+                              onPress={() => handleAdjustSubScore(sub.order, 'A', -1)}
+                            >
+                              <Text style={styles.stepBtnTxt}>-</Text>
+                            </TouchableOpacity>
+                            <TextInput
+                              editable={!effectiveReadOnly && !isSaving}
+                              keyboardType="number-pad"
+                              maxLength={2}
+                              selectTextOnFocus
+                              style={[
+                                styles.scoreInput,
+                                aWon && styles.scoreInputWinA,
+                                effectiveReadOnly && styles.scoreInputReadOnly,
+                              ]}
+                              value={String(sA)}
+                              onChangeText={(txt) => handleChangeSubScoreInput(sub.order, 'A', txt)}
+                            />
+                            <TouchableOpacity
+                              disabled={effectiveReadOnly || isSaving}
+                              style={[
+                                styles.stepBtn,
+                                styles.stepBtnPlusA,
+                                effectiveReadOnly && styles.stepBtnDisabled,
+                              ]}
+                              onPress={() => handleAdjustSubScore(sub.order, 'A', 1)}
+                            >
+                              <Text style={[styles.stepBtnTxt, { color: '#1D4ED8' }]}>+</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+
+                        <Text style={styles.scoreColon}>:</Text>
+
+                        {/* B팀 점수 조절 */}
+                        <View style={[styles.sideScoreWrap, styles.sideScoreWrapRight]}>
+                          <View style={styles.stepperGroup}>
+                            <TouchableOpacity
+                              disabled={effectiveReadOnly || isSaving || sB <= 0}
+                              style={[
+                                styles.stepBtn,
+                                (effectiveReadOnly || sB <= 0) && styles.stepBtnDisabled,
+                              ]}
+                              onPress={() => handleAdjustSubScore(sub.order, 'B', -1)}
+                            >
+                              <Text style={styles.stepBtnTxt}>-</Text>
+                            </TouchableOpacity>
+                            <TextInput
+                              editable={!effectiveReadOnly && !isSaving}
+                              keyboardType="number-pad"
+                              maxLength={2}
+                              selectTextOnFocus
+                              style={[
+                                styles.scoreInput,
+                                bWon && styles.scoreInputWinB,
+                                effectiveReadOnly && styles.scoreInputReadOnly,
+                              ]}
+                              value={String(sB)}
+                              onChangeText={(txt) => handleChangeSubScoreInput(sub.order, 'B', txt)}
+                            />
+                            <TouchableOpacity
+                              disabled={effectiveReadOnly || isSaving}
+                              style={[
+                                styles.stepBtn,
+                                styles.stepBtnPlusB,
+                                effectiveReadOnly && styles.stepBtnDisabled,
+                              ]}
+                              onPress={() => handleAdjustSubScore(sub.order, 'B', 1)}
+                            >
+                              <Text style={[styles.stepBtnTxt, { color: '#DC2626' }]}>+</Text>
+                            </TouchableOpacity>
+                          </View>
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              styles.sideTeamLabel,
+                              { textAlign: 'right' },
+                              bWon && { color: '#DC2626', fontWeight: '800' },
+                            ]}
+                          >
+                            {bWon ? '🏆 ' : ''}
+                            {(sub.playersB || []).length > 0
+                              ? sub.playersB.join('·')
+                              : draft.teamBName}
+                          </Text>
                         </View>
                       </View>
-                    )}
-
-                    <View style={styles.quickRow}>
-                      {QUICK_SCORES.map(([sA, sB]) => {
-                        const isPicked = sub.setScoreA === sA && sub.setScoreB === sB;
-                        return (
-                          <TouchableOpacity
-                            key={`${sA}-${sB}`}
-                            disabled={effectiveReadOnly || isSaving}
-                            style={[
-                              styles.quickBtn,
-                              isPicked && styles.quickBtnActive,
-                              effectiveReadOnly && { opacity: 0.55 },
-                            ]}
-                            onPress={() => handleSetSubScore(sub.order, sA, sB)}
-                          >
-                            <Text style={[styles.quickBtnText, isPicked && styles.quickBtnTextActive]}>
-                              {sA}:{sB}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </View>
-                  </>
-                )}
-              </View>
-            ))}
+                    </>
+                  )}
+                </View>
+              );
+            })}
           </ScrollView>
 
           {/* v9-1: 운영자 전용 하단 수동 잠금 / 잠금 해제 제어 바 */}
@@ -433,8 +611,10 @@ const styles = StyleSheet.create({
 
   readOnlyBox: { backgroundColor: '#F1F5F9', padding: 8, borderRadius: 8, marginBottom: 6 },
   readOnlyText: { fontSize: 12, fontWeight: '600', color: '#475569' },
-  draftNoticeBox: { backgroundColor: '#EFF6FF', padding: 8, borderRadius: 8, marginBottom: 6, borderWidth: 1, borderColor: '#93C5FD' },
+  draftNoticeBox: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#EFF6FF', padding: 8, borderRadius: 8, marginBottom: 6, borderWidth: 1, borderColor: '#93C5FD' },
   draftNoticeText: { fontSize: 11.5, color: '#1D4ED8', fontWeight: '600' },
+  discardDraftBtn: { backgroundColor: '#FFF', borderWidth: 1, borderColor: '#93C5FD', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6 },
+  discardDraftTxt: { fontSize: 11, fontWeight: '700', color: '#1D4ED8' },
   feedbackBox: { padding: 8, borderRadius: 8, marginBottom: 6 },
   feedbackOk: { backgroundColor: '#DCFCE7' },
   feedbackErr: { backgroundColor: '#FEE2E2' },
@@ -444,23 +624,113 @@ const styles = StyleSheet.create({
   auditText: { fontSize: 11, color: '#64748B', marginBottom: 4 },
 
   body: { padding: 14 },
-  subCard: { backgroundColor: '#F8FAFC', borderRadius: 10, padding: 10, marginBottom: 10, borderWidth: 1, borderColor: '#E2E8F0' },
+  subCard: { backgroundColor: '#F8FAFC', borderRadius: 10, padding: 12, marginBottom: 10, borderWidth: 1, borderColor: '#E2E8F0' },
   subCardSkipped: { opacity: 0.5, backgroundColor: '#EDF2F7' },
-  subHeader: { flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 },
+  subHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
   subTitle: { fontSize: 14, fontWeight: '700', color: '#1E293B' },
-  subScoreText: { fontSize: 14, fontWeight: '700', color: '#2563EB' },
-  orderRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 8, marginBottom: 8 },
+  subScoreText: { fontSize: 14, fontWeight: '800', color: '#2563EB' },
+  resetSubBtn: { paddingHorizontal: 7, paddingVertical: 3, borderRadius: 6, backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#CBD5E1' },
+  resetSubTxt: { fontSize: 10.5, fontWeight: '700', color: '#64748B' },
+  orderRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 8, marginBottom: 10 },
   orderCol: { flex: 1, flexDirection: 'row', flexWrap: 'wrap', gap: 4 },
   playerChip: { paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, borderWidth: 1, borderColor: '#CBD5E0', backgroundColor: '#FFF' },
   playerChipActive: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
   playerChipActiveB: { backgroundColor: '#DC2626', borderColor: '#DC2626' },
   playerText: { fontSize: 11, color: '#334155' },
   playerTextActive: { color: '#FFF', fontWeight: '700' },
-  quickRow: { flexDirection: 'row', justifyContent: 'space-between', gap: 4 },
-  quickBtn: { flex: 1, paddingVertical: 8, borderRadius: 6, borderWidth: 1, borderColor: '#CBD5E0', alignItems: 'center', backgroundColor: '#FFF' },
-  quickBtnActive: { backgroundColor: '#1D4ED8', borderColor: '#1D4ED8' },
-  quickBtnText: { fontSize: 12, fontWeight: '700', color: '#334155' },
-  quickBtnTextActive: { color: '#FFF' },
+
+  scoreStepperBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#FFFFFF',
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingVertical: 10,
+    paddingHorizontal: 10,
+    gap: 8,
+  },
+  sideScoreWrap: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  sideScoreWrapRight: {
+    justifyContent: 'space-between',
+  },
+  sideTeamLabel: {
+    flex: 1,
+    fontSize: 12.5,
+    fontWeight: '600',
+    color: '#334155',
+  },
+  stepperGroup: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  stepBtn: {
+    width: 34,
+    height: 34,
+    borderRadius: 9,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F1F5F9',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepBtnPlusA: {
+    backgroundColor: '#EFF6FF',
+    borderColor: '#93C5FD',
+  },
+  stepBtnPlusB: {
+    backgroundColor: '#FEF2F2',
+    borderColor: '#FCA5A5',
+  },
+  stepBtnDisabled: {
+    opacity: 0.4,
+  },
+  stepBtnTxt: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#334155',
+  },
+  scoreInput: {
+    width: 44,
+    height: 36,
+    borderRadius: 9,
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+    textAlign: 'center',
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#0F172A',
+    padding: 0,
+  },
+  scoreInputWinA: {
+    borderColor: '#2563EB',
+    backgroundColor: '#EFF6FF',
+    color: '#1D4ED8',
+  },
+  scoreInputWinB: {
+    borderColor: '#DC2626',
+    backgroundColor: '#FEF2F2',
+    color: '#DC2626',
+  },
+  scoreInputReadOnly: {
+    backgroundColor: '#F1F5F9',
+    color: '#64748B',
+  },
+  scoreColon: {
+    fontSize: 18,
+    fontWeight: '800',
+    color: '#94A3B8',
+    marginHorizontal: 2,
+  },
 
   adminLockBar: { paddingHorizontal: 14, paddingTop: 8, paddingBottom: 4, borderTopWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#F8FAFC' },
   lockAdminBtn: { backgroundColor: '#334155', paddingVertical: 10, borderRadius: 8, alignItems: 'center' },

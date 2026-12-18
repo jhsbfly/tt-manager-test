@@ -45,6 +45,65 @@ const formatClock = (ms) => {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 };
 
+// v11.1.1: 현재 확정 조(groups)와 team_leagues 문서 간 불일치(이전 팀 잔존·팀명 변경·누락 매치) 자동 복구
+const reconcileTeamLeagueMatches = (existingMatches = [], groups = [], structure = {}) => {
+  if (!Array.isArray(groups) || groups.length === 0) {
+    return { matches: existingMatches, needsSync: false };
+  }
+  const teamMapById = {};
+  const groupTeamIds = {};
+  groups.forEach((g) => {
+    const idSet = new Set();
+    (g.entries || []).forEach((team) => {
+      if (team?.id) {
+        teamMapById[team.id] = team;
+        idSet.add(team.id);
+      }
+    });
+    groupTeamIds[g.groupId] = idSet;
+  });
+
+  const existingByPair = {};
+  let hasOrphanOrMismatch = false;
+
+  (existingMatches || []).forEach((m) => {
+    const gSet = groupTeamIds[m?.groupId];
+    const validTeams = Boolean(gSet && gSet.has(m?.teamAId) && gSet.has(m?.teamBId));
+    if (!validTeams) {
+      hasOrphanOrMismatch = true;
+      return;
+    }
+    const pairKey = `${m.groupId}__${[m.teamAId, m.teamBId].sort().join('__')}`;
+    existingByPair[pairKey] = m;
+  });
+
+  const expectedMatches = generateTeamLeagueMatches(groups, structure);
+  let missingOrRenamed = false;
+
+  const reconciled = expectedMatches.map((fresh) => {
+    const pairKey = `${fresh.groupId}__${[fresh.teamAId, fresh.teamBId].sort().join('__')}`;
+    const prev = existingByPair[pairKey];
+    if (prev) {
+      const latestAName = teamMapById[prev.teamAId]?.teamName || fresh.teamAName;
+      const latestBName = teamMapById[prev.teamBId]?.teamName || fresh.teamBName;
+      if (prev.teamAName !== latestAName || prev.teamBName !== latestBName || prev.matchId !== fresh.matchId) {
+        missingOrRenamed = true;
+        return { ...prev, matchId: fresh.matchId, teamAName: latestAName, teamBName: latestBName };
+      }
+      return prev;
+    }
+    missingOrRenamed = true;
+    return fresh;
+  });
+
+  const needsSync =
+    hasOrphanOrMismatch ||
+    missingOrRenamed ||
+    reconciled.length !== (existingMatches || []).length;
+
+  return { matches: reconciled, needsSync };
+};
+
 export default function TeamTournamentBoardScreen({
   db,
   tournamentId,
@@ -139,7 +198,9 @@ export default function TeamTournamentBoardScreen({
         const snap = await getDoc(leagueRef);
         if (snap.exists()) {
           const data = snap.data();
-          setLeagueMatches(extractLeagueMatches(data));
+          const rawMatches = extractLeagueMatches(data);
+          const { matches: cleanMatches } = reconcileTeamLeagueMatches(rawMatches, groups, structure);
+          setLeagueMatches(cleanMatches);
           setManualOverrides(data.manualOverrides || {});
         }
       } else {
@@ -159,7 +220,7 @@ export default function TeamTournamentBoardScreen({
       setRefreshing(false);
       setLoading(false);
     }
-  }, [db, tournamentId, structureId, activeTab]);
+  }, [db, tournamentId, structureId, activeTab, groups, structure]);
 
   // 현재 보고 있는 탭 1개만 선택적으로 구독 (예선 볼 때 본선 구독 안 함 -> 읽기 절반 절감)
   useEffect(() => {
@@ -175,8 +236,34 @@ export default function TeamTournamentBoardScreen({
       const unsub = onSnapshot(leagueRef, async (snap) => {
         if (snap.exists()) {
           const data = snap.data();
-          setLeagueMatches(extractLeagueMatches(data));
+          const rawMatches = extractLeagueMatches(data);
+          const { matches: cleanMatches, needsSync } = reconcileTeamLeagueMatches(
+            rawMatches,
+            groups,
+            structure
+          );
+          setLeagueMatches(cleanMatches);
           setManualOverrides(data.manualOverrides || {});
+
+          // 운영자 화면에서 구 팀 잔존/불일치가 감지되면 Firestore team_leagues를 즉시 자동 정리
+          if (
+            needsSync &&
+            groups.length > 0 &&
+            structure.stageMode !== 'knockout_only' &&
+            userScope.canManageExceptions
+          ) {
+            const { matchesMap, matchOrder } = buildMatchesMapPayload(cleanMatches);
+            await setDoc(leagueRef, {
+              structureId,
+              divisionName: structure.name,
+              formatId,
+              matchesMap,
+              matchOrder,
+              matches: cleanMatches,
+              manualOverrides: data.manualOverrides || {},
+              updatedAt: serverTimestamp(),
+            });
+          }
         } else if (groups.length > 0 && structure.stageMode !== 'knockout_only' && userScope.canManageExceptions) {
           const initialMatches = generateTeamLeagueMatches(groups, structure);
           const { matchesMap, matchOrder } = buildMatchesMapPayload(initialMatches);
@@ -880,6 +967,7 @@ export default function TeamTournamentBoardScreen({
       <TeamMatchModal
         visible={!!modalTarget}
         match={modalTarget?.match || null}
+        draftScopeKey={`${tournamentId}_${structureId}`}
         teamAMembers={teamMap[modalTarget?.match?.teamAId]?.members || []}
         teamBMembers={teamMap[modalTarget?.match?.teamBId]?.members || []}
         stopOnDecided={
