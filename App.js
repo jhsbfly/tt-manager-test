@@ -869,6 +869,7 @@ export default function App() {
       registrations: [],
       leagueSessions: createDefaultLeagueSessions(),
       tourneySessions: serializeTourneySessionsForFirestore(createDefaultTourneySessions(t)),
+      isClosed: false,
       rankingSystem: 'wins',
       savedBrackets: [],
       createdAt: Date.now(),

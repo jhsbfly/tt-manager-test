@@ -693,11 +693,11 @@ export default function TournamentRegistrationScreen({
                   }}
                 />
               </View>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 4 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginVertical: 6 }}>
                 {GRADES.map((g) => (
                   <TouchableOpacity
                     key={g.value}
-                    style={[styles.gradePill, grade === g.value && styles.chipActive]}
+                    style={[styles.gradePill, { marginRight: 0 }, grade === g.value && styles.chipActive]}
                     onPress={() => {
                       setGrade(g.value);
                       setGradeText(g.value === 0 ? '선수부' : String(g.value));
@@ -708,7 +708,7 @@ export default function TournamentRegistrationScreen({
                     </Text>
                   </TouchableOpacity>
                 ))}
-              </ScrollView>
+              </View>
             </View>
 
             {/* 2. 종목 체크박스 */}

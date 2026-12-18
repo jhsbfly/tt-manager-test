@@ -423,23 +423,27 @@ export default function MatchAssignmentScreen({
 
   return (
     <View style={styles.container}>
-      {/* 상단 부서 탭 */}
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.tabBar}>
+      {/* 상단 부서 탭 (줄바꿈 칩 래퍼 — 웹/모바일 글자 잘림 완전 방지) */}
+      <View style={styles.tabBar}>
         {activeStructures.map((s) => {
           const active = s.structureId === activeStructureId;
+          const isTeam = s.eventType === 'team';
           return (
             <TouchableOpacity
               key={s.structureId}
-              style={[styles.tab, active && styles.tabActive]}
+              style={[
+                styles.tab,
+                active && (isTeam ? styles.tabActiveTeam : styles.tabActive),
+              ]}
               onPress={() => setActiveStructureId(s.structureId)}
             >
               <Text style={[styles.tabText, active && styles.tabTextActive]}>
-                [{s.eventType === 'team' ? '단체' : '개인'}] {s.name}
+                [{isTeam ? '단체' : '개인'}] {s.name}
               </Text>
             </TouchableOpacity>
           );
         })}
-      </ScrollView>
+      </View>
 
       {/* 툴바: 공용 선수 DB 불러오기 / 자동 매칭 / 타 부서 보기 / 비우기 */}
       <View style={styles.toolbar}>
@@ -663,11 +667,29 @@ export default function MatchAssignmentScreen({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F5F7FA' },
   emptyBox: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
-  tabBar: { backgroundColor: '#FFF', maxHeight: 50, borderBottomWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 10 },
-  tab: { paddingHorizontal: 14, paddingVertical: 12, marginRight: 6, borderBottomWidth: 2, borderColor: 'transparent' },
-  tabActive: { borderColor: '#1D4ED8' },
-  tabText: { fontSize: 13, fontWeight: '600', color: '#64748B' },
-  tabTextActive: { color: '#1D4ED8', fontWeight: '700' },
+  tabBar: {
+    flexShrink: 0,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    backgroundColor: '#FFF',
+    borderBottomWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  tab: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+  },
+  tabActive: { backgroundColor: '#1D4ED8', borderColor: '#1D4ED8' },
+  tabActiveTeam: { backgroundColor: '#7C3AED', borderColor: '#7C3AED' },
+  tabText: { fontSize: 12.5, fontWeight: '600', color: '#475569' },
+  tabTextActive: { color: '#FFF', fontWeight: '700' },
   toolbar: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, padding: 10, backgroundColor: '#FFF', borderBottomWidth: 1, borderColor: '#E2E8F0' },
   dbImportBtn: { backgroundColor: '#7C3AED', paddingHorizontal: 11, paddingVertical: 9, borderRadius: 8 },
   dbImportTxt: { color: '#FFF', fontWeight: '700', fontSize: 12 },

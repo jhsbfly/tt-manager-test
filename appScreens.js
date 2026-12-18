@@ -949,10 +949,11 @@ export function PlayerManagerScreen(props) {
                   }}
                 />
               </View>
-              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 14 }}>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 14 }}>
                 <TouchableOpacity
                   style={[
                     styles.smallTag,
+                    { marginRight: 0 },
                     inputGrade === null && { backgroundColor: '#64748B', borderColor: '#64748B' }
                   ]}
                   onPress={() => {
@@ -971,6 +972,7 @@ export function PlayerManagerScreen(props) {
                       key={`pg-${g.value}`}
                       style={[
                         styles.smallTag,
+                        { marginRight: 0 },
                         active && { backgroundColor: '#1A73E8', borderColor: '#1A73E8' }
                       ]}
                       onPress={() => {
@@ -984,15 +986,11 @@ export function PlayerManagerScreen(props) {
                     </TouchableOpacity>
                   );
                 })}
-              </ScrollView>
+              </View>
 
               {/* 2. 소속 클럽 (기존 클럽 빠른 선택 + 직접 입력) */}
               <Text style={styles.fieldLabel}>{t('playerClubLabel')}</Text>
-              <ScrollView
-                horizontal
-                showsHorizontalScrollIndicator={false}
-                style={{ marginBottom: 8 }}
-              >
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
                 {allClubs.map((cKey) => {
                   const label = getDisplayClubName(cKey, t);
                   const isCurrent =
@@ -1002,6 +1000,7 @@ export function PlayerManagerScreen(props) {
                       key={cKey}
                       style={[
                         styles.smallTag,
+                        { marginRight: 0 },
                         isCurrent && { backgroundColor: '#1A73E8', borderColor: '#1A73E8' }
                       ]}
                       onPress={() => setInputClub(cKey === DEFAULT_CLUB_KEY ? '' : cKey)}
@@ -1018,7 +1017,7 @@ export function PlayerManagerScreen(props) {
                     </TouchableOpacity>
                   );
                 })}
-              </ScrollView>
+              </View>
               <TextInput
                 style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 14 }]}
                 placeholder={t('playerClubPlaceholder')}

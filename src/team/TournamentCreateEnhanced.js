@@ -234,6 +234,7 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
         autoLockMinutes: Number(autoLockMinutes) || 0,
         genderMode,
         divisions,
+        isClosed: false,
         status: 'registration_open',
         createdBy: authUser?.email || authUser?.uid || 'admin',
         createdAt: Date.now(),

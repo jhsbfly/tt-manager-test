@@ -1621,7 +1621,7 @@ export function TournamentRegistrationScreen({
                 }}
               />
             </View>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 12 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
               {PLAYER_GRADES.map((g) => {
                 const active = regGrade === g.value;
                 return (
@@ -1629,6 +1629,7 @@ export function TournamentRegistrationScreen({
                     key={`rg-${g.value}`}
                     style={[
                       styles.smallTag,
+                      { marginRight: 0 },
                       active && { backgroundColor: '#2563EB', borderColor: '#2563EB' }
                     ]}
                     onPress={() => {
@@ -1642,7 +1643,7 @@ export function TournamentRegistrationScreen({
                   </TouchableOpacity>
                 );
               })}
-            </ScrollView>
+            </View>
 
             <Text style={styles.fieldLabel}>{t('regClubFieldLabel')}</Text>
             <TextInput

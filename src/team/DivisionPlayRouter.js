@@ -94,13 +94,8 @@ export default function DivisionPlayRouter({
 
   return (
     <View style={{ flex: 1 }}>
-      {/* 상단 부서 전환 바 (개인전 + 단체전) */}
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        style={styles.divBar}
-        contentContainerStyle={{ alignItems: 'center', paddingHorizontal: 10 }}
-      >
+      {/* 상단 부서 전환 바 (개인전 + 단체전 — 잘림 방지 줄바꿈 레이아웃) */}
+      <View style={styles.divBar}>
         {activeStructures.map((str) => {
           const active = str.structureId === currentStructure.structureId;
           const isTeam = str.eventType === 'team';
@@ -119,7 +114,7 @@ export default function DivisionPlayRouter({
             </TouchableOpacity>
           );
         })}
-      </ScrollView>
+      </View>
 
       {groups.length === 0 ? (
         <View style={styles.empty}>
@@ -181,8 +176,18 @@ export default function DivisionPlayRouter({
 }
 
 const styles = StyleSheet.create({
-  divBar: { maxHeight: 48, backgroundColor: '#F8FAFC', borderBottomWidth: 1, borderColor: '#E2E8F0' },
-  divChip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16, borderWidth: 1, borderColor: '#CBD5E0', backgroundColor: '#FFF', marginRight: 6 },
+  divBar: {
+    flexShrink: 0,
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    backgroundColor: '#F8FAFC',
+    borderBottomWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+  },
+  divChip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16, borderWidth: 1, borderColor: '#CBD5E0', backgroundColor: '#FFF' },
   divChipIndOn: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
   divChipTeamOn: { backgroundColor: '#7C3AED', borderColor: '#7C3AED' },
   divChipText: { fontSize: 12, fontWeight: '600', color: '#475569' },
