@@ -42,6 +42,28 @@ const notify = (t, m) => {
   else Alert.alert(t, m);
 };
 
+// Firestore 저장 전 undefined 값 재귀 제거 (Timestamp / serverTimestamp 객체는 원형 보존)
+const sanitizeFirestoreData = (val) => {
+  if (val === undefined) return null;
+  if (val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) {
+    return val.map((item) => (item === undefined ? null : sanitizeFirestoreData(item)));
+  }
+  const proto = Object.getPrototypeOf(val);
+  if (proto !== Object.prototype && proto !== null) {
+    return val;
+  }
+  const out = {};
+  Object.keys(val).forEach((k) => {
+    const v = val[k];
+    if (v !== undefined) {
+      out[k] = sanitizeFirestoreData(v);
+    }
+  });
+  return out;
+};
+
+
 export default function MatchAssignmentScreen({
   db,
   tournament,
@@ -393,34 +415,34 @@ export default function MatchAssignmentScreen({
 
       await setDoc(
         doc(db, 'tournaments', tournament.id, 'group_assignments', activeStructureId),
-        {
+        sanitizeFirestoreData({
           structure: currentStructure,
           groups: currentGroups,
           locked: true,
           updatedAt: serverTimestamp(),
-        }
+        })
       );
 
       // v10-3: 개인전 부서 확정 시 부서 전용 ind_divisions/{structureId} 문서에 조 명단 자동 동기화
-      // (대회보기 진입 시 이미 편성된 1조, 2조, 3조가 그대로 열리고 수정·경기 시작 가능!)
+      // (v11.0.1 수정: hasStarted를 Boolean()으로 강제 변환 및 sanitizeFirestoreData로 undefined 저장 원천 차단)
       if (currentStructure.eventType === 'individual') {
         const indRef = doc(db, 'tournaments', tournament.id, 'ind_divisions', activeStructureId);
         const prevSnap = await getDoc(indRef).catch(() => null);
         const prevData = prevSnap && prevSnap.exists() ? prevSnap.data() : null;
         const prevLeagueMap = {};
         (prevData?.leagueSessions || []).forEach((ls) => {
-          prevLeagueMap[ls.id] = ls;
+          if (ls?.id) prevLeagueMap[ls.id] = ls;
         });
 
-        const nextLeagueSessions = currentGroups.map((g) => {
-          const prev = prevLeagueMap[g.groupId];
+        const nextLeagueSessions = currentGroups.map((g, gIdx) => {
+          const prev = prevLeagueMap[g.groupId] || null;
           const players = (g.entries || []).map((e) =>
             formatShortPlayerName(e.realName || e.name, e.grade)
           );
-          const hasStarted = prev && Array.isArray(prev.matches) && prev.matches.length > 0;
+          const hasStarted = Boolean(prev && Array.isArray(prev.matches) && prev.matches.length > 0);
           return {
-            id: g.groupId,
-            name: g.groupName,
+            id: g.groupId || `G${gIdx + 1}`,
+            name: g.groupName || `${gIdx + 1}조`,
             players,
             matches: hasStarted ? prev.matches : [],
             tieBreakers: hasStarted ? prev.tieBreakers || {} : {},
@@ -430,18 +452,18 @@ export default function MatchAssignmentScreen({
 
         await setDoc(
           indRef,
-          {
+          sanitizeFirestoreData({
             structureId: activeStructureId,
-            divisionName: currentStructure.name,
+            divisionName: currentStructure.name || '',
             leagueSessions: nextLeagueSessions,
             tourneySessions:
-              prevData?.tourneySessions?.length > 0
+              Array.isArray(prevData?.tourneySessions) && prevData.tourneySessions.length > 0
                 ? prevData.tourneySessions
                 : serializeTourneySessionsForFirestore(createDefaultTourneySessions()),
             rankingSystem: prevData?.rankingSystem || tournament?.rankingSystem || 'wins',
-            savedBrackets: prevData?.savedBrackets || [],
+            savedBrackets: Array.isArray(prevData?.savedBrackets) ? prevData.savedBrackets : [],
             updatedAt: Date.now(),
-          },
+          }),
           { merge: true }
         );
       }

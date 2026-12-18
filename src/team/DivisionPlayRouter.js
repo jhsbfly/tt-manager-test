@@ -32,6 +32,28 @@ import {
   showNotice,
 } from '../../appUtils';
 
+
+// Firestore 저장 전 undefined 값 재귀 제거 (Timestamp / serverTimestamp 객체는 원형 보존)
+const sanitizeFirestoreData = (val) => {
+  if (val === undefined) return null;
+  if (val === null || typeof val !== 'object') return val;
+  if (Array.isArray(val)) {
+    return val.map((item) => (item === undefined ? null : sanitizeFirestoreData(item)));
+  }
+  const proto = Object.getPrototypeOf(val);
+  if (proto !== Object.prototype && proto !== null) {
+    return val;
+  }
+  const out = {};
+  Object.keys(val).forEach((k) => {
+    const v = val[k];
+    if (v !== undefined) {
+      out[k] = sanitizeFirestoreData(v);
+    }
+  });
+  return out;
+};
+
 // 개인전 부서 전용 Firestore(tournaments/{tId}/ind_divisions/{structureId}) <-> v9-1 League/Tournament Context 브릿지
 function IndividualDivisionBridge({
   db,
@@ -141,12 +163,12 @@ function IndividualDivisionBridge({
       try {
         await setDoc(
           doc(db, 'tournaments', tournamentId, 'ind_divisions', structureId),
-          {
+          sanitizeFirestoreData({
             structureId,
-            divisionName: structure.name,
+            divisionName: structure.name || '',
             ...patch,
             updatedAt: Date.now(),
-          },
+          }),
           { merge: true }
         );
         setDivSyncStatus('saved');
