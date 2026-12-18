@@ -21,6 +21,8 @@ import { db } from './firebaseConfig';
 import {
   DEFAULT_CLUB_KEY,
   toSafeDocId,
+  parseDeadlineMs,
+  getRegistrationCloseState,
   compressImageOnWeb,
   captureViewToImage,
   downloadImageOnWeb,
@@ -306,6 +308,18 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
   const [selfScoreLockMinutes, setSelfScoreLockMinutes] = useState(
     initDetails.selfScoreLockMinutes !== undefined ? Number(initDetails.selfScoreLockMinutes) : 5
   );
+  const [registrationClosed, setRegistrationClosed] = useState(
+    Boolean(initialData?.registrationClosed ?? initDetails.registrationClosed)
+  );
+  const [registrationEditClosed, setRegistrationEditClosed] = useState(
+    Boolean(initialData?.registrationEditClosed ?? initDetails.registrationEditClosed)
+  );
+  const [registrationDeadline, setRegistrationDeadline] = useState(
+    String(initialData?.registrationDeadline ?? initDetails.registrationDeadline ?? '')
+  );
+  const [registrationEditDeadline, setRegistrationEditDeadline] = useState(
+    String(initialData?.registrationEditDeadline ?? initDetails.registrationEditDeadline ?? '')
+  );
 
   // 모달 열릴 때마다 최신 initialData 동기화
   React.useEffect(() => {
@@ -337,6 +351,10 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
       setSelfScoreLockMinutes(
         d.selfScoreLockMinutes !== undefined ? Number(d.selfScoreLockMinutes) : 5
       );
+      setRegistrationClosed(Boolean(initialData?.registrationClosed ?? d.registrationClosed));
+      setRegistrationEditClosed(Boolean(initialData?.registrationEditClosed ?? d.registrationEditClosed));
+      setRegistrationDeadline(String(initialData?.registrationDeadline ?? d.registrationDeadline ?? ''));
+      setRegistrationEditDeadline(String(initialData?.registrationEditDeadline ?? d.registrationEditDeadline ?? ''));
     }
   }, [visible, initialData]);
 
@@ -383,6 +401,16 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
       showNotice(t('inputCheckTitle'), t('enterTourneyName'));
       return;
     }
+    const cleanRegDl = registrationDeadline.trim();
+    const cleanEditDl = registrationEditDeadline.trim();
+    if (cleanRegDl && parseDeadlineMs(cleanRegDl) === null) {
+      showNotice(t('inputCheckTitle'), t('regDeadlineInvalidMsg'));
+      return;
+    }
+    if (cleanEditDl && parseDeadlineMs(cleanEditDl) === null) {
+      showNotice(t('inputCheckTitle'), t('regDeadlineInvalidMsg'));
+      return;
+    }
     onSubmit({
       name: trimmedName,
       details: {
@@ -407,7 +435,13 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
         allowPlayerSelfScore,
         allowLeagueSelfScore: allowPlayerSelfScore,
         allowTourneySelfScore: allowPlayerSelfScore,
-        selfScoreLockMinutes: Number(selfScoreLockMinutes) || 0
+        selfScoreLockMinutes: Number(selfScoreLockMinutes) || 0,
+        registrationClosed,
+        registrationEditClosed,
+        registrationDeadline: cleanRegDl,
+        registrationEditDeadline: cleanEditDl,
+        registrationDeadlineMs: parseDeadlineMs(cleanRegDl),
+        registrationEditDeadlineMs: parseDeadlineMs(cleanEditDl)
       }
     });
   };
@@ -683,6 +717,80 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
               </View>
             )}
 
+            {/* 참가신청 마감 & 신청조회·수정 마감 설정 */}
+            <View
+              style={{
+                backgroundColor: '#F8FAFC',
+                borderWidth: 1,
+                borderColor: '#CBD5E1',
+                borderRadius: 10,
+                padding: 12,
+                marginBottom: 14
+              }}
+            >
+              <Text style={{ fontSize: 13, fontWeight: '700', color: '#0F172A', marginBottom: 8 }}>
+                🔒 참가신청 · 신청조회/수정 마감 설정
+              </Text>
+              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
+                <TouchableOpacity
+                  style={{
+                    flex: 1,
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: 10,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: registrationClosed ? '#FCA5A5' : '#86EFAC',
+                    backgroundColor: registrationClosed ? '#FEF2F2' : '#F0FDF4'
+                  }}
+                  onPress={() => setRegistrationClosed((v) => !v)}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: registrationClosed ? '#B91C1C' : '#047857' }}>
+                    참가신청
+                  </Text>
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: registrationClosed ? '#DC2626' : '#059669' }}>
+                    {registrationClosed ? '마감' : '진행중'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={{
+                    flex: 1,
+                    flexDirection: 'row',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    padding: 10,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: registrationEditClosed ? '#FCD34D' : '#86EFAC',
+                    backgroundColor: registrationEditClosed ? '#FFFBEB' : '#F0FDF4'
+                  }}
+                  onPress={() => setRegistrationEditClosed((v) => !v)}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: registrationEditClosed ? '#B45309' : '#047857' }}>
+                    조회·수정
+                  </Text>
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: registrationEditClosed ? '#D97706' : '#059669' }}>
+                    {registrationEditClosed ? '마감' : '허용중'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              <Text style={styles.fieldLabel}>참가신청 자동 마감 일시 (예: 2026-12-25 18:00)</Text>
+              <TextInput
+                style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 8, backgroundColor: '#FFF' }]}
+                placeholder="비워두면 자동 마감 없음"
+                value={registrationDeadline}
+                onChangeText={setRegistrationDeadline}
+              />
+              <Text style={styles.fieldLabel}>조회·수정 자동 마감 일시 (예: 2026-12-26 23:59)</Text>
+              <TextInput
+                style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 0, backgroundColor: '#FFF' }]}
+                placeholder="비워두면 자동 마감 없음"
+                value={registrationEditDeadline}
+                onChangeText={setRegistrationEditDeadline}
+              />
+            </View>
+
             {/* 6. 대회 요강 이미지 및 파일 메모 첨부 */}
             <Text style={styles.infoSectionHeader}>{t('formSec6')}</Text>
             <View style={{ flexDirection: 'row', gap: 8, marginBottom: 10 }}>
@@ -774,6 +882,7 @@ export function TournamentOverviewScreen({
   const authCtx = useContext(AuthContext) || {};
   const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
   const isClosed = Boolean(tournament?.isClosed);
+  const closeState = useMemo(() => getRegistrationCloseState(tournament), [tournament]);
   const [editModalVisible, setEditModalVisible] = useState(false);
 
   const details = useMemo(
@@ -829,12 +938,29 @@ export function TournamentOverviewScreen({
                 </Text>
               )}
               <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-                {isClosed && (
+                {isClosed ? (
                   <View style={styles.statusBadgeClosed}>
                     <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
                       {t('closedBadge')}
                     </Text>
                   </View>
+                ) : (
+                  <>
+                    {closeState.isRegClosed && (
+                      <View style={styles.statusBadgeRejected}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626' }}>
+                          {t('regClosedBadge')}
+                        </Text>
+                      </View>
+                    )}
+                    {closeState.isEditClosed && (
+                      <View style={styles.statusBadgePending}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#B45309' }}>
+                          {t('regEditClosedBadge')}
+                        </Text>
+                      </View>
+                    )}
+                  </>
                 )}
                 <View style={styles.statusBadgeApproved}>
                   <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#2E7D32' }}>
@@ -900,6 +1026,8 @@ export function TournamentOverviewScreen({
           <Text style={styles.infoSectionHeader}>{t('overviewSec1')}</Text>
           {renderInfoRow(t('labelEventDate'), details.eventDate || t('notEntered'))}
           {renderInfoRow(t('labelRegPeriod'), details.regPeriod || t('notEntered'))}
+          {renderInfoRow(t('regDeadlineLabel'), closeState.regDeadline)}
+          {renderInfoRow(t('regEditDeadlineLabel'), closeState.editDeadline)}
           {renderInfoRow(t('labelVenue'), details.venue || t('notEntered'))}
           {renderInfoRow(t('labelAddress'), details.address)}
         </View>
@@ -1012,6 +1140,7 @@ export function TournamentOverviewScreen({
 export function TournamentRegistrationScreen({
   tournament,
   onUpdateRegistrations,
+  onUpdateRegistrationControls = null,
   onSelectTab,
   onBackToList
 }) {
@@ -1022,14 +1151,107 @@ export function TournamentRegistrationScreen({
   const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
   const isClosed = Boolean(tournament?.isClosed);
   const canApprove = isAdmin && !isClosed;
+
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  React.useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const closeState = useMemo(
+    () => getRegistrationCloseState(tournament, nowMs),
+    [tournament, nowMs]
+  );
+  const isRegClosed = closeState.isRegClosed;
+  const isEditClosed = closeState.isEditClosed;
+
+  const updateRegControls = onUpdateRegistrationControls || tourneyCtx.updateRegistrationControls;
+  const [showDeadlineForm, setShowDeadlineForm] = useState(false);
+  const [draftRegDeadline, setDraftRegDeadline] = useState(closeState.regDeadline || '');
+  const [draftEditDeadline, setDraftEditDeadline] = useState(closeState.editDeadline || '');
+  const [savingControls, setSavingControls] = useState(false);
+
+  React.useEffect(() => {
+    setDraftRegDeadline(closeState.regDeadline || '');
+    setDraftEditDeadline(closeState.editDeadline || '');
+  }, [closeState.regDeadline, closeState.editDeadline]);
+
+  const applyLegacyControls = async (patch) => {
+    if (!canApprove || !updateRegControls || savingControls) return false;
+    setSavingControls(true);
+    try {
+      return await updateRegControls(patch);
+    } finally {
+      setSavingControls(false);
+    }
+  };
+
+  const handleToggleRegClosed = () => {
+    if (!canApprove) return;
+    if (isRegClosed) {
+      if (closeState.autoRegExpired) {
+        confirmAction(
+          '참가신청 마감 해제',
+          `설정된 자동 마감 일시(${closeState.regDeadline})가 이미 지났습니다.\n자동 마감 일시를 지우고 참가신청을 다시 열까요?`,
+          () => applyLegacyControls({ registrationClosed: false, registrationDeadline: '' }),
+          t('confirm'),
+          t('cancel')
+        );
+        return;
+      }
+      applyLegacyControls({ registrationClosed: false });
+    } else {
+      applyLegacyControls({ registrationClosed: true });
+    }
+  };
+
+  const handleToggleEditClosed = () => {
+    if (!canApprove) return;
+    if (isEditClosed) {
+      if (closeState.autoEditExpired) {
+        confirmAction(
+          '신청 조회·수정 마감 해제',
+          `설정된 자동 마감 일시(${closeState.editDeadline})가 이미 지났습니다.\n자동 마감 일시를 지우고 신청 조회·수정을 다시 열까요?`,
+          () => applyLegacyControls({ registrationEditClosed: false, registrationEditDeadline: '' }),
+          t('confirm'),
+          t('cancel')
+        );
+        return;
+      }
+      applyLegacyControls({ registrationEditClosed: false });
+    } else {
+      applyLegacyControls({ registrationEditClosed: true });
+    }
+  };
+
+  const handleSaveDeadlines = async () => {
+    const rStr = draftRegDeadline.trim();
+    const eStr = draftEditDeadline.trim();
+    if (rStr && parseDeadlineMs(rStr) === null) {
+      showNotice(t('inputCheckTitle'), t('regDeadlineInvalidMsg'));
+      return;
+    }
+    if (eStr && parseDeadlineMs(eStr) === null) {
+      showNotice(t('inputCheckTitle'), t('regDeadlineInvalidMsg'));
+      return;
+    }
+    const ok = await applyLegacyControls({
+      registrationDeadline: rStr,
+      registrationEditDeadline: eStr
+    });
+    if (ok) setShowDeadlineForm(false);
+  };
+
   // 하위 탭: 'apply'(참가 신청) | 'lookup'(내 신청 조회/수정) | 'manage'(운영자 승인 관리)
-  const [subTab, setSubTab] = useState(isClosed ? 'lookup' : canApprove ? 'manage' : 'apply');
+  const [subTab, setSubTab] = useState(
+    isClosed ? 'lookup' : canApprove ? 'manage' : isRegClosed ? 'lookup' : 'apply'
+  );
 
   React.useEffect(() => {
     if (!canApprove && subTab === 'manage') {
-      setSubTab('apply');
+      setSubTab(isRegClosed ? 'lookup' : 'apply');
     }
-  }, [canApprove, subTab]);
+  }, [canApprove, subTab, isRegClosed]);
 
   const globalPlayers = tourneyCtx.globalPlayers || [];
   const setGlobalPlayers = tourneyCtx.setGlobalPlayers;
@@ -1177,6 +1399,10 @@ export function TournamentRegistrationScreen({
       showNotice(t('notice'), t('tourneyClosedNotice'));
       return;
     }
+    if (!canApprove && getRegistrationCloseState(tournament, Date.now()).isRegClosed) {
+      showNotice(t('regClosedNoticeTitle'), t('regClosedNoticeMsg'));
+      return;
+    }
     const cleanReal = regRealName.trim();
     const trimmedPin = regPin.replace(/[^0-9]/g, '').trim();
     if (!cleanReal) {
@@ -1218,7 +1444,7 @@ export function TournamentRegistrationScreen({
         return null;
       }
       return [...(serverRegs || []), newEntry];
-    });
+    }, { guard: 'apply' });
 
     if (isDup) {
       showNotice(t('regDupTitle'), t('regDupMsg', { name: trimmedName }));
@@ -1253,6 +1479,10 @@ export function TournamentRegistrationScreen({
   );
 
   const handleSearchMyRegistration = () => {
+    if (!canApprove && getRegistrationCloseState(tournament, Date.now()).isEditClosed) {
+      showNotice(t('regEditClosedNoticeTitle'), t('regEditClosedNoticeMsg'));
+      return;
+    }
     const qName = normalizeName(searchName);
     const qPin = searchPin.trim();
     if (!qName) {
@@ -1292,6 +1522,10 @@ export function TournamentRegistrationScreen({
       showNotice(t('notice'), t('tourneyClosedNotice'));
       return;
     }
+    if (!canApprove && getRegistrationCloseState(tournament, Date.now()).isEditClosed) {
+      showNotice(t('regEditClosedNoticeTitle'), t('regEditClosedNoticeMsg'));
+      return;
+    }
     if (foundItem.status === 'approved' && !canApprove) {
       showNotice(t('regEditRestrictedTitle'), t('regEditRestrictedMsg'));
       return;
@@ -1326,7 +1560,7 @@ export function TournamentRegistrationScreen({
         return null;
       }
       return (serverRegs || []).map((r) => (r.id === foundItem.id ? updatedItem : r));
-    });
+    }, { guard: 'edit' });
 
     if (isDup) {
       showNotice(t('regDupNameTitle'), t('regDupNameMsg', { name: trimmedName }));
@@ -1354,6 +1588,10 @@ export function TournamentRegistrationScreen({
       showNotice(t('notice'), t('tourneyClosedNotice'));
       return;
     }
+    if (!canApprove && getRegistrationCloseState(tournament, Date.now()).isEditClosed) {
+      showNotice(t('regEditClosedNoticeTitle'), t('regEditClosedNoticeMsg'));
+      return;
+    }
     if (targetItem.status === 'approved' && !canApprove) {
       showNotice(t('regCancelRestrictedTitle'), t('regCancelRestrictedMsg'));
       return;
@@ -1363,7 +1601,8 @@ export function TournamentRegistrationScreen({
       t('regCancelConfirmMsg', { name: targetItem.name }),
       async () => {
         await onUpdateRegistrations((serverRegs) =>
-          (serverRegs || []).filter((r) => r.id !== targetItem.id)
+          (serverRegs || []).filter((r) => r.id !== targetItem.id),
+          { guard: 'edit' }
         );
         if (foundItemId === targetItem.id) setFoundItemId(null);
       },
@@ -1475,7 +1714,7 @@ export function TournamentRegistrationScreen({
             onPress={() => setSubTab('apply')}
           >
             <Text style={[styles.topNavTabText, subTab === 'apply' && { color: '#2563EB', fontWeight: '700' }]}>
-              {t('regSubApply')}
+              {!isClosed && isRegClosed ? '🔒 참가신청 마감' : t('regSubApply')}
             </Text>
           </TouchableOpacity>
 
@@ -1488,7 +1727,7 @@ export function TournamentRegistrationScreen({
             onPress={() => setSubTab('lookup')}
           >
             <Text style={[styles.topNavTabText, subTab === 'lookup' && { color: '#2563EB', fontWeight: '700' }]}>
-              {t('regSubLookup')}
+              {!isClosed && isEditClosed ? '🔒 조회·수정 마감' : t('regSubLookup')}
             </Text>
           </TouchableOpacity>
 
@@ -1510,6 +1749,142 @@ export function TournamentRegistrationScreen({
       </View>
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.pageContentWrap}>
+        {canApprove && (
+          <View style={[styles.cardBox, { padding: 14, borderColor: '#CBD5E1' }]}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#0F172A', flexShrink: 1 }}>
+                🔒 신청 · 조회·수정 마감 설정 (운영자 전용)
+              </Text>
+              <TouchableOpacity
+                style={{ paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999, backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#CBD5E1' }}
+                onPress={() => setShowDeadlineForm((v) => !v)}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '700', color: '#334155' }}>
+                  {showDeadlineForm ? '일시 설정 ▲' : '자동 마감 일시 ▼'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              <TouchableOpacity
+                disabled={savingControls}
+                style={{
+                  flex: 1,
+                  minWidth: 210,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  paddingVertical: 10,
+                  paddingHorizontal: 12,
+                  borderRadius: 10,
+                  borderWidth: 1.5,
+                  gap: 8,
+                  backgroundColor: isRegClosed ? '#FEF2F2' : '#F0FDF4',
+                  borderColor: isRegClosed ? '#FCA5A5' : '#86EFAC'
+                }}
+                onPress={handleToggleRegClosed}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: isRegClosed ? '#B91C1C' : '#0F172A' }}>
+                    참가신청
+                  </Text>
+                  <Text style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>
+                    {isRegClosed
+                      ? closeState.regCloseReason === 'deadline'
+                        ? `자동 마감됨 (${closeState.regDeadline})`
+                        : '수동 마감됨 (신규 신청 차단)'
+                      : closeState.regDeadline
+                      ? `진행 중 · 자동 ${closeState.regDeadline}`
+                      : '진행 중 (신규 신청 가능)'}
+                  </Text>
+                </View>
+                <View style={{ backgroundColor: isRegClosed ? '#DC2626' : '#059669', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 }}>
+                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#FFF' }}>
+                    {isRegClosed ? '마감 해제' : '마감하기'}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                disabled={savingControls}
+                style={{
+                  flex: 1,
+                  minWidth: 210,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  paddingVertical: 10,
+                  paddingHorizontal: 12,
+                  borderRadius: 10,
+                  borderWidth: 1.5,
+                  gap: 8,
+                  backgroundColor: isEditClosed ? '#FFFBEB' : '#F0FDF4',
+                  borderColor: isEditClosed ? '#FCD34D' : '#86EFAC'
+                }}
+                onPress={handleToggleEditClosed}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: isEditClosed ? '#B45309' : '#0F172A' }}>
+                    신청 조회 · 수정
+                  </Text>
+                  <Text style={{ fontSize: 11, color: '#475569', marginTop: 2 }}>
+                    {isEditClosed
+                      ? closeState.editCloseReason === 'deadline'
+                        ? `자동 마감됨 (${closeState.editDeadline})`
+                        : '수동 마감됨 (조회·취소 차단)'
+                      : closeState.editDeadline
+                      ? `허용 중 · 자동 ${closeState.editDeadline}`
+                      : '허용 중 (조회·취소 가능)'}
+                  </Text>
+                </View>
+                <View style={{ backgroundColor: isEditClosed ? '#D97706' : '#059669', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8 }}>
+                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#FFF' }}>
+                    {isEditClosed ? '마감 해제' : '마감하기'}
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            </View>
+            {showDeadlineForm && (
+              <View style={{ marginTop: 10, padding: 10, backgroundColor: '#F8FAFC', borderRadius: 10, borderWidth: 1, borderColor: '#E2E8F0' }}>
+                <Text style={styles.fieldLabel}>참가신청 자동 마감 일시 (예: 2026-12-25 18:00)</Text>
+                <TextInput
+                  style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 8, backgroundColor: '#FFF' }]}
+                  placeholder="비워두면 자동 마감 없음 (날짜만 입력 시 23:59)"
+                  value={draftRegDeadline}
+                  onChangeText={setDraftRegDeadline}
+                />
+                <Text style={styles.fieldLabel}>신청 조회·수정 자동 마감 일시 (예: 2026-12-26 23:59)</Text>
+                <TextInput
+                  style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 8, backgroundColor: '#FFF' }]}
+                  placeholder="비워두면 자동 마감 없음 (날짜만 입력 시 23:59)"
+                  value={draftEditDeadline}
+                  onChangeText={setDraftEditDeadline}
+                />
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TouchableOpacity
+                    disabled={savingControls}
+                    style={{ flex: 1, backgroundColor: '#E2E8F0', paddingVertical: 9, borderRadius: 8, alignItems: 'center' }}
+                    onPress={() => {
+                      setDraftRegDeadline('');
+                      setDraftEditDeadline('');
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155' }}>일시 비우기</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    disabled={savingControls}
+                    style={{ flex: 2, backgroundColor: '#2563EB', paddingVertical: 9, borderRadius: 8, alignItems: 'center' }}
+                    onPress={handleSaveDeadlines}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFF' }}>
+                      {savingControls ? '저장 중...' : '자동 마감 일시 저장'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
+          </View>
+        )}
+
         {isClosed && (
           <View
             style={[
@@ -1526,8 +1901,36 @@ export function TournamentRegistrationScreen({
         {/* ===================================================== */}
         {/* SUB-TAB 1: 참가 신청하기 */}
         {/* ===================================================== */}
-        {subTab === 'apply' && !isClosed && (
+        {subTab === 'apply' && !isClosed && isRegClosed && !canApprove && (
+          <View style={[styles.cardBox, { borderColor: '#FCA5A5', alignItems: 'center', paddingVertical: 24 }]}>
+            <Text style={{ fontSize: 16, fontWeight: '800', color: '#B91C1C', marginBottom: 6 }}>
+              🔒 참가신청이 마감되었습니다
+            </Text>
+            <Text style={{ fontSize: 13, color: '#475569', textAlign: 'center', lineHeight: 20 }}>
+              {closeState.regCloseReason === 'deadline'
+                ? `마감 일시(${closeState.regDeadline})가 지나 신규 참가신청이 종료되었습니다.`
+                : '운영자에 의해 참가신청이 마감되어 신규 신청할 수 없습니다.'}
+            </Text>
+            {!isEditClosed && (
+              <TouchableOpacity
+                style={{ marginTop: 12, backgroundColor: '#2563EB', paddingVertical: 9, paddingHorizontal: 16, borderRadius: 9 }}
+                onPress={() => setSubTab('lookup')}
+              >
+                <Text style={{ color: '#FFF', fontSize: 13, fontWeight: '700' }}>신청 조회 · 수정으로 이동 →</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
+
+        {subTab === 'apply' && !isClosed && (!isRegClosed || canApprove) && (
           <View style={styles.cardBox}>
+            {isRegClosed && canApprove && (
+              <View style={{ backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', borderRadius: 10, padding: 10, marginBottom: 12 }}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#B45309', textAlign: 'center' }}>
+                  🔒 현재 일반 참가신청 마감 상태입니다. (운영자 권한으로 현장 추가 등록 가능)
+                </Text>
+              </View>
+            )}
             <Text style={styles.sectionTitle}>{t('regFormTitle')}</Text>
             <Text style={styles.infoText}>
               {t('regFormDesc')}
@@ -1751,6 +2154,27 @@ export function TournamentRegistrationScreen({
         {/* ===================================================== */}
         {subTab === 'lookup' && (
           <View>
+            {!isClosed && isEditClosed && !canApprove ? (
+              <View style={[styles.cardBox, { borderColor: '#FCA5A5', alignItems: 'center', paddingVertical: 24 }]}>
+                <Text style={{ fontSize: 16, fontWeight: '800', color: '#B91C1C', marginBottom: 6 }}>
+                  🔒 신청 조회 · 수정이 마감되었습니다
+                </Text>
+                <Text style={{ fontSize: 13, color: '#475569', textAlign: 'center', lineHeight: 20 }}>
+                  {closeState.editCloseReason === 'deadline'
+                    ? `마감 일시(${closeState.editDeadline})가 지나 개별 신청 조회 및 수정·취소가 제한됩니다.`
+                    : '운영자에 의해 신청 조회 및 수정·취소가 마감되었습니다.'}
+                  {'\n'}변경이 필요한 경우 대회 운영자에게 문의해 주세요.
+                </Text>
+              </View>
+            ) : (
+            <>
+            {!isClosed && isEditClosed && canApprove && (
+              <View style={{ backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', borderRadius: 10, padding: 10, marginBottom: 12 }}>
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#B45309', textAlign: 'center' }}>
+                  🔒 현재 일반 신청 조회·수정 마감 상태입니다. (운영자 권한으로 조회·수정·취소 가능)
+                </Text>
+              </View>
+            )}
             <View style={styles.cardBox}>
               <Text style={styles.sectionTitle}>{t('regLookupTitle')}</Text>
               <Text style={styles.infoText}>
@@ -1785,7 +2209,7 @@ export function TournamentRegistrationScreen({
               </TouchableOpacity>
             </View>
 
-            {foundItem && (
+            {foundItem && (!isEditClosed || canApprove) && (
               <View style={styles.cardBox}>
                 <View
                   style={{
@@ -1855,6 +2279,9 @@ export function TournamentRegistrationScreen({
                   </View>
                 )}
               </View>
+            )}
+
+            </>
             )}
 
             {/* 현재 확정 참가자 공개 명단 */}

@@ -42,6 +42,8 @@ import {
   extractPhoneLast4,
   getMatchScoreLockState,
   canPlayerScoreMatch,
+  parseDeadlineMs,
+  getRegistrationCloseState,
   sortPlayers,
   createDefaultTourneyDetails,
   sortTournamentsByLatest,
@@ -874,6 +876,12 @@ export default function App() {
       leagueSessions: createDefaultLeagueSessions(),
       tourneySessions: serializeTourneySessionsForFirestore(createDefaultTourneySessions(t)),
       isClosed: false,
+      registrationClosed: Boolean(details?.registrationClosed),
+      registrationEditClosed: Boolean(details?.registrationEditClosed),
+      registrationDeadline: String(details?.registrationDeadline || '').trim(),
+      registrationEditDeadline: String(details?.registrationEditDeadline || '').trim(),
+      registrationDeadlineMs: parseDeadlineMs(details?.registrationDeadline),
+      registrationEditDeadlineMs: parseDeadlineMs(details?.registrationEditDeadline),
       rankingSystem: 'wins',
       savedBrackets: [],
       createdAt: Date.now(),
@@ -952,11 +960,29 @@ export default function App() {
     }
     setSyncStatus('saving');
     try {
+      const regClosed = Boolean(details?.registrationClosed);
+      const editClosed = Boolean(details?.registrationEditClosed);
+      const regDl = String(details?.registrationDeadline || '').trim();
+      const editDl = String(details?.registrationEditDeadline || '').trim();
+      const regDlMs = parseDeadlineMs(regDl);
+      const editDlMs = parseDeadlineMs(editDl);
       await updateDoc(doc(db, 'tournaments', activeTournament.id), {
         name,
+        registrationClosed: regClosed,
+        registrationEditClosed: editClosed,
+        registrationDeadline: regDl,
+        registrationEditDeadline: editDl,
+        registrationDeadlineMs: regDlMs,
+        registrationEditDeadlineMs: editDlMs,
         details: {
           ...createDefaultTourneyDetails(),
-          ...details
+          ...details,
+          registrationClosed: regClosed,
+          registrationEditClosed: editClosed,
+          registrationDeadline: regDl,
+          registrationEditDeadline: editDl,
+          registrationDeadlineMs: regDlMs,
+          registrationEditDeadlineMs: editDlMs
         },
         updatedAt: Date.now()
       });
@@ -969,7 +995,7 @@ export default function App() {
     }
   };
 
-  const handleUpdateRegistrations = async (nextRegistrationsOrUpdater) => {
+  const handleUpdateRegistrations = async (nextRegistrationsOrUpdater, opts = {}) => {
     if (!activeTournament) return false;
     if (activeTournament.isClosed) {
       showNotice(t('notice'), t('tourneyClosedNotice'));
@@ -980,11 +1006,26 @@ export default function App() {
       const tourneyRef = doc(db, 'tournaments', activeTournament.id);
       if (typeof nextRegistrationsOrUpdater === 'function') {
         let aborted = false;
+        let blockedReason = null;
         await runTransaction(db, async (tx) => {
           const snap = await tx.get(tourneyRef);
           if (!snap.exists() || snap.data()?.isClosed) {
             aborted = true;
+            blockedReason = 'tournament';
             return;
+          }
+          if (!isAdmin && opts?.guard) {
+            const serverClose = getRegistrationCloseState(snap.data(), Date.now());
+            if (opts.guard === 'apply' && serverClose.isRegClosed) {
+              aborted = true;
+              blockedReason = 'regClosed';
+              return;
+            }
+            if (opts.guard === 'edit' && serverClose.isEditClosed) {
+              aborted = true;
+              blockedReason = 'editClosed';
+              return;
+            }
           }
           const serverRegs = Array.isArray(snap.data().registrations) ? snap.data().registrations : [];
           const nextRegs = nextRegistrationsOrUpdater(serverRegs);
@@ -998,6 +1039,11 @@ export default function App() {
           });
         });
         setSyncStatus('saved');
+        if (blockedReason === 'regClosed') {
+          showNotice(t('regClosedNoticeTitle'), t('regClosedNoticeMsg'));
+        } else if (blockedReason === 'editClosed') {
+          showNotice(t('regEditClosedNoticeTitle'), t('regEditClosedNoticeMsg'));
+        }
         return !aborted;
       } else {
         await updateDoc(tourneyRef, {
@@ -1180,6 +1226,65 @@ export default function App() {
       }
     },
     [isAdmin, activeTournament, t]
+  );
+
+  // 운영자 이상 전용: 참가신청 마감 및 신청조회·수정 마감 즉시 토글 / 자동 마감 일시 저장
+  const handleUpdateRegistrationControls = useCallback(
+    async (patch = {}) => {
+      if (!isAdmin || !activeTournament?.id || activeTournament.isClosed) return false;
+      const d = {
+        ...createDefaultTourneyDetails(),
+        ...(activeTournament.details || {})
+      };
+      const nextRegClosed =
+        patch.registrationClosed !== undefined
+          ? Boolean(patch.registrationClosed)
+          : Boolean(activeTournament.registrationClosed ?? d.registrationClosed);
+      const nextEditClosed =
+        patch.registrationEditClosed !== undefined
+          ? Boolean(patch.registrationEditClosed)
+          : Boolean(activeTournament.registrationEditClosed ?? d.registrationEditClosed);
+      const nextRegDl =
+        patch.registrationDeadline !== undefined
+          ? String(patch.registrationDeadline || '').trim()
+          : String(activeTournament.registrationDeadline ?? d.registrationDeadline ?? '').trim();
+      const nextEditDl =
+        patch.registrationEditDeadline !== undefined
+          ? String(patch.registrationEditDeadline || '').trim()
+          : String(activeTournament.registrationEditDeadline ?? d.registrationEditDeadline ?? '').trim();
+      const nextRegDlMs = parseDeadlineMs(nextRegDl);
+      const nextEditDlMs = parseDeadlineMs(nextEditDl);
+
+      setSyncStatus('saving');
+      try {
+        await updateDoc(doc(db, 'tournaments', activeTournament.id), {
+          registrationClosed: nextRegClosed,
+          registrationEditClosed: nextEditClosed,
+          registrationDeadline: nextRegDl,
+          registrationEditDeadline: nextEditDl,
+          registrationDeadlineMs: nextRegDlMs,
+          registrationEditDeadlineMs: nextEditDlMs,
+          details: {
+            ...d,
+            registrationClosed: nextRegClosed,
+            registrationEditClosed: nextEditClosed,
+            registrationDeadline: nextRegDl,
+            registrationEditDeadline: nextEditDl,
+            registrationDeadlineMs: nextRegDlMs,
+            registrationEditDeadlineMs: nextEditDlMs
+          },
+          updatedAt: Date.now()
+        });
+        setSyncStatus('saved');
+        showSaveToast(t('regControlSavedMsg'));
+        return true;
+      } catch (e) {
+        setSyncStatus('error');
+        showNotice(t('error'), t('regControlSaveErr', { msg: e?.message || '' }));
+        return false;
+      }
+    },
+    [isAdmin, activeTournament, showSaveToast, t]
   );
 
   // 운영자 전용: 리그전 개별 경기 수동 잠금 / 잠금 해제 (하이브리드 제어)
@@ -1882,6 +1987,7 @@ export default function App() {
       selfScoreLockMinutes,
       toggleSelfScorePermission: handleToggleSelfScorePermission,
       updateSelfScoreLockMinutes: handleUpdateSelfScoreLockMinutes,
+      updateRegistrationControls: handleUpdateRegistrationControls,
       syncStatus,
       isEnhancedTournament,
       shouldUseLiveSync,
@@ -1914,6 +2020,7 @@ export default function App() {
       selfScoreLockMinutes,
       handleToggleSelfScorePermission,
       handleUpdateSelfScoreLockMinutes,
+      handleUpdateRegistrationControls,
       syncStatus,
       isEnhancedTournament,
       shouldUseLiveSync,
@@ -2381,13 +2488,33 @@ export default function App() {
                               </View>
                             );
                           })()}
-                          {Boolean(item.isClosed) && (
+                          {Boolean(item.isClosed) ? (
                             <View style={styles.statusBadgeClosed}>
                               <Text style={{ fontSize: 11, fontWeight: '700', color: '#FFFFFF' }}>
                                 {t('closedBadge')}
                               </Text>
                             </View>
-                          )}
+                          ) : (() => {
+                            const cs = getRegistrationCloseState(item);
+                            return (
+                              <>
+                                {cs.isRegClosed && (
+                                  <View style={{ backgroundColor: '#FEF2F2', borderWidth: 1, borderColor: '#FECACA', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 }}>
+                                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626' }}>
+                                      {t('regClosedBadge')}
+                                    </Text>
+                                  </View>
+                                )}
+                                {cs.isEditClosed && (
+                                  <View style={{ backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 }}>
+                                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#B45309' }}>
+                                      {t('regEditClosedBadge')}
+                                    </Text>
+                                  </View>
+                                )}
+                              </>
+                            );
+                          })()}
                         </View>
 
                         {/* 2. 날짜 · 장소 · 참가 인원 메타 칩 */}
@@ -2608,6 +2735,7 @@ export default function App() {
               individualEntries={individualEntries}
               teamEntries={teamEntries}
               onSyncPlayersToDb={syncTeamEntriesToGlobalDb}
+              onUpdateRegistrationControls={handleUpdateRegistrationControls}
               onRegistered={null}
             />
           </View>
@@ -2618,6 +2746,7 @@ export default function App() {
         <TournamentRegistrationScreen
           tournament={activeTournament}
           onUpdateRegistrations={handleUpdateRegistrations}
+          onUpdateRegistrationControls={handleUpdateRegistrationControls}
           onSelectTab={handleSelectTopTab}
           onBackToList={handleBackToTournamentList}
         />

@@ -37,6 +37,8 @@ import {
   formatPlayerDbLabel,
   formatPlayerShortName,
   splitPlayerNameAndGrade,
+  parseDeadlineMs,
+  getRegistrationCloseState,
 } from '../../appUtils';
 
 const showMsg = (title, msg) => {
@@ -83,10 +85,159 @@ export default function TournamentRegistrationScreen({
   individualEntries = [],
   teamEntries = [],
   onSyncPlayersToDb = null, // async (playerList) => void
+  onUpdateRegistrationControls = null,
   onRegistered = null,
 }) {
   const isClosed = Boolean(tournament?.isClosed);
   const canApprove = Boolean(isAdmin && !isClosed);
+
+  // 자동 마감 일시 실시간 반영 (추가 Firestore 읽기 0회)
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const closeState = useMemo(
+    () => getRegistrationCloseState(tournament, nowMs),
+    [tournament, nowMs]
+  );
+  const isRegClosed = closeState.isRegClosed;
+  const isEditClosed = closeState.isEditClosed;
+
+  // 운영자 마감 설정 패널 상태
+  const [showDeadlineForm, setShowDeadlineForm] = useState(false);
+  const [draftRegDeadline, setDraftRegDeadline] = useState(closeState.regDeadline || '');
+  const [draftEditDeadline, setDraftEditDeadline] = useState(closeState.editDeadline || '');
+  const [savingControls, setSavingControls] = useState(false);
+
+  useEffect(() => {
+    setDraftRegDeadline(closeState.regDeadline || '');
+    setDraftEditDeadline(closeState.editDeadline || '');
+  }, [closeState.regDeadline, closeState.editDeadline]);
+
+  const applyRegistrationControls = async (patch) => {
+    if (!canApprove || !tournament?.id || savingControls) return false;
+    setSavingControls(true);
+    try {
+      if (typeof onUpdateRegistrationControls === 'function') {
+        return await onUpdateRegistrationControls(patch);
+      }
+      const d = tournament?.details || {};
+      const nextRegClosed =
+        patch.registrationClosed !== undefined
+          ? Boolean(patch.registrationClosed)
+          : closeState.manualRegClosed;
+      const nextEditClosed =
+        patch.registrationEditClosed !== undefined
+          ? Boolean(patch.registrationEditClosed)
+          : closeState.manualEditClosed;
+      const nextRegDl =
+        patch.registrationDeadline !== undefined
+          ? String(patch.registrationDeadline || '').trim()
+          : closeState.regDeadline;
+      const nextEditDl =
+        patch.registrationEditDeadline !== undefined
+          ? String(patch.registrationEditDeadline || '').trim()
+          : closeState.editDeadline;
+      const nextRegDlMs = parseDeadlineMs(nextRegDl);
+      const nextEditDlMs = parseDeadlineMs(nextEditDl);
+
+      await updateDoc(doc(db, 'tournaments', tournament.id), {
+        registrationClosed: nextRegClosed,
+        registrationEditClosed: nextEditClosed,
+        registrationDeadline: nextRegDl,
+        registrationEditDeadline: nextEditDl,
+        registrationDeadlineMs: nextRegDlMs,
+        registrationEditDeadlineMs: nextEditDlMs,
+        details: {
+          ...d,
+          registrationClosed: nextRegClosed,
+          registrationEditClosed: nextEditClosed,
+          registrationDeadline: nextRegDl,
+          registrationEditDeadline: nextEditDl,
+          registrationDeadlineMs: nextRegDlMs,
+          registrationEditDeadlineMs: nextEditDlMs,
+        },
+        updatedAt: Date.now(),
+      });
+      showMsg('저장 완료', '마감 설정이 저장되었습니다.');
+      return true;
+    } catch (err) {
+      showMsg('저장 오류', err.message);
+      return false;
+    } finally {
+      setSavingControls(false);
+    }
+  };
+
+  const handleToggleRegClosed = () => {
+    if (!canApprove) return;
+    if (isRegClosed) {
+      // 자동 마감 일시가 이미 지나서 닫혀있는 경우 해제 시 일시도 함께 초기화할지 확인
+      if (closeState.autoRegExpired && !closeState.manualRegClosed) {
+        askConfirm(
+          '참가신청 마감 해제',
+          `설정된 자동 마감 일시(${closeState.regDeadline})가 이미 지났습니다.
+자동 마감 일시를 지우고 참가신청을 다시 열까요?`,
+          () => applyRegistrationControls({ registrationClosed: false, registrationDeadline: '' })
+        );
+        return;
+      }
+      if (closeState.autoRegExpired) {
+        askConfirm(
+          '참가신청 마감 해제',
+          `수동 마감과 자동 마감 일시(${closeState.regDeadline})가 모두 적용되어 있습니다.
+둘 다 해제하고 참가신청을 다시 열까요?`,
+          () => applyRegistrationControls({ registrationClosed: false, registrationDeadline: '' })
+        );
+        return;
+      }
+      applyRegistrationControls({ registrationClosed: false });
+    } else {
+      applyRegistrationControls({ registrationClosed: true });
+    }
+  };
+
+  const handleToggleEditClosed = () => {
+    if (!canApprove) return;
+    if (isEditClosed) {
+      if (closeState.autoEditExpired) {
+        askConfirm(
+          '신청 조회·수정 마감 해제',
+          `설정된 자동 마감 일시(${closeState.editDeadline})가 이미 지났습니다.
+자동 마감 일시를 지우고 신청 조회·수정을 다시 열까요?`,
+          () => applyRegistrationControls({ registrationEditClosed: false, registrationEditDeadline: '' })
+        );
+        return;
+      }
+      applyRegistrationControls({ registrationEditClosed: false });
+    } else {
+      applyRegistrationControls({ registrationEditClosed: true });
+    }
+  };
+
+  const handleSaveDeadlines = async () => {
+    const rStr = draftRegDeadline.trim();
+    const eStr = draftEditDeadline.trim();
+    if (rStr && parseDeadlineMs(rStr) === null) {
+      showMsg('입력 확인', '참가신청 자동 마감 일시 형식을 확인해 주세요.
+(예: 2026-12-25 또는 2026-12-25 18:00)');
+      return;
+    }
+    if (eStr && parseDeadlineMs(eStr) === null) {
+      showMsg('입력 확인', '조회·수정 자동 마감 일시 형식을 확인해 주세요.
+(예: 2026-12-26 또는 2026-12-26 23:59)');
+      return;
+    }
+    const ok = await applyRegistrationControls({
+      registrationDeadline: rStr,
+      registrationEditDeadline: eStr,
+    });
+    if (ok) {
+      setShowDeadlineForm(false);
+    }
+  };
 
   const pendingInd = useMemo(
     () => (individualEntries || []).filter((e) => e.status === 'pending'),
@@ -109,12 +260,22 @@ export default function TournamentRegistrationScreen({
 
   // 내부 통합 서브탭: 'apply' | 'lookup' | 'manage'
   const [subTab, setSubTab] = useState(
-    isClosed ? 'lookup' : canApprove && totalPendingCount > 0 ? 'manage' : 'apply'
+    isClosed
+      ? 'lookup'
+      : canApprove
+      ? totalPendingCount > 0
+        ? 'manage'
+        : 'apply'
+      : isRegClosed
+      ? 'lookup'
+      : 'apply'
   );
 
   useEffect(() => {
-    if (!canApprove && subTab === 'manage') setSubTab('apply');
-  }, [canApprove, subTab]);
+    if (!canApprove && subTab === 'manage') {
+      setSubTab(isRegClosed ? 'lookup' : 'apply');
+    }
+  }, [canApprove, subTab, isRegClosed]);
 
   // 공용 선수 DB 정규화 목록 (자동완성 검색용)
   const normalizedDb = useMemo(
@@ -304,6 +465,10 @@ export default function TournamentRegistrationScreen({
       showMsg('마감 안내', '최종 종료된 대회는 참가 신청이 마감되었습니다.');
       return;
     }
+    if (!canApprove && getRegistrationCloseState(tournament, Date.now()).isRegClosed) {
+      showMsg('참가신청 마감 안내', '참가신청이 마감되어 신규 신청할 수 없습니다.');
+      return;
+    }
     const cleanRealName = realName.trim();
     const cleanPin = pinCode.replace(/[^0-9]/g, '').trim();
     if (!cleanRealName) {
@@ -442,6 +607,10 @@ export default function TournamentRegistrationScreen({
 
   // ===== 내 신청 조회 =====
   const handleLookup = () => {
+    if (!canApprove && getRegistrationCloseState(tournament, Date.now()).isEditClosed) {
+      showMsg('조회·수정 마감 안내', '신청 조회 및 수정·취소가 마감되었습니다. 변경 문의는 운영자에게 연락해 주세요.');
+      return;
+    }
     const qName = normPure(lookupName);
     const qPin = lookupPin.replace(/[^0-9]/g, '').trim();
     if (!qName) {
@@ -477,6 +646,10 @@ export default function TournamentRegistrationScreen({
 
   const handleCancelEntry = (colName, entryId, label) => {
     if (isClosed) return;
+    if (!canApprove && getRegistrationCloseState(tournament, Date.now()).isEditClosed) {
+      showMsg('조회·수정 마감 안내', '신청 조회 및 수정·취소가 마감되어 취소할 수 없습니다.');
+      return;
+    }
     askConfirm('신청 취소', `[${label}] 신청을 취소(삭제)하시겠습니까?`, async () => {
       await deleteDoc(doc(db, 'tournaments', tournament.id, colName, entryId));
       setLookupResults((prev) =>
@@ -592,7 +765,7 @@ export default function TournamentRegistrationScreen({
             onPress={() => setSubTab('apply')}
           >
             <Text style={[styles.subTabTxt, subTab === 'apply' && styles.subTabTxtActive]}>
-              ✍️ 참가 신청하기
+              {!isClosed && isRegClosed ? '🔒 참가신청 마감' : '✍️ 참가 신청하기'}
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
@@ -600,7 +773,7 @@ export default function TournamentRegistrationScreen({
             onPress={() => setSubTab('lookup')}
           >
             <Text style={[styles.subTabTxt, subTab === 'lookup' && styles.subTabTxtActive]}>
-              🔍 신청 조회 · 수정
+              {!isClosed && isEditClosed ? '🔒 조회·수정 마감' : '🔍 신청 조회 · 수정'}
             </Text>
           </TouchableOpacity>
           {canApprove && (
@@ -617,6 +790,113 @@ export default function TournamentRegistrationScreen({
       </View>
 
       <ScrollView style={styles.container} contentContainerStyle={styles.contentWrap} keyboardShouldPersistTaps="handled">
+        {/* 운영자 전용: 참가신청 마감 & 신청조회·수정 마감 즉시 제어 */}
+        {canApprove && (
+          <View style={styles.closeControlCard}>
+            <View style={styles.rowBetween}>
+              <Text style={styles.closeControlTitle}>🔒 신청 · 조회·수정 마감 설정 (운영자 전용)</Text>
+              <TouchableOpacity
+                style={styles.deadlineToggleBtn}
+                onPress={() => setShowDeadlineForm((v) => !v)}
+              >
+                <Text style={styles.deadlineToggleTxt}>
+                  {showDeadlineForm ? '일시 설정 ▲' : '자동 마감 일시 ▼'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.closeBtnGrid}>
+              <TouchableOpacity
+                disabled={savingControls}
+                style={[styles.closeControlBtn, isRegClosed ? styles.closeControlBtnClosed : styles.closeControlBtnOpen]}
+                onPress={handleToggleRegClosed}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.closeItemLabel, isRegClosed && { color: '#B91C1C' }]}>
+                    참가신청
+                  </Text>
+                  <Text style={styles.closeItemMeta}>
+                    {isRegClosed
+                      ? closeState.regCloseReason === 'deadline'
+                        ? `자동 마감됨 (${closeState.regDeadline})`
+                        : '수동 마감됨 (신규 신청 차단)'
+                      : closeState.regDeadline
+                      ? `진행 중 · 자동 ${closeState.regDeadline}`
+                      : '진행 중 (신규 신청 가능)'}
+                  </Text>
+                </View>
+                <Text style={[styles.closeSwitchBadge, isRegClosed ? styles.closeSwitchRed : styles.closeSwitchGreen]}>
+                  {isRegClosed ? '마감 해제' : '마감하기'}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                disabled={savingControls}
+                style={[styles.closeControlBtn, isEditClosed ? styles.closeControlBtnClosedAmber : styles.closeControlBtnOpen]}
+                onPress={handleToggleEditClosed}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.closeItemLabel, isEditClosed && { color: '#B45309' }]}>
+                    신청 조회 · 수정
+                  </Text>
+                  <Text style={styles.closeItemMeta}>
+                    {isEditClosed
+                      ? closeState.editCloseReason === 'deadline'
+                        ? `자동 마감됨 (${closeState.editDeadline})`
+                        : '수동 마감됨 (조회·취소 차단)'
+                      : closeState.editDeadline
+                      ? `허용 중 · 자동 ${closeState.editDeadline}`
+                      : '허용 중 (조회·취소 가능)'}
+                  </Text>
+                </View>
+                <Text style={[styles.closeSwitchBadge, isEditClosed ? styles.closeSwitchAmber : styles.closeSwitchGreen]}>
+                  {isEditClosed ? '마감 해제' : '마감하기'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            {showDeadlineForm && (
+              <View style={styles.deadlineFormBox}>
+                <Text style={styles.smallLabel}>참가신청 자동 마감 일시 (예: 2026-12-25 18:00)</Text>
+                <TextInput
+                  style={[styles.input, { marginBottom: 8 }]}
+                  placeholder="비워두면 자동 마감 없음 (날짜만 입력 시 23:59)"
+                  value={draftRegDeadline}
+                  onChangeText={setDraftRegDeadline}
+                />
+                <Text style={styles.smallLabel}>신청 조회·수정 자동 마감 일시 (예: 2026-12-26 23:59)</Text>
+                <TextInput
+                  style={[styles.input, { marginBottom: 8 }]}
+                  placeholder="비워두면 자동 마감 없음 (날짜만 입력 시 23:59)"
+                  value={draftEditDeadline}
+                  onChangeText={setDraftEditDeadline}
+                />
+                <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <TouchableOpacity
+                    disabled={savingControls}
+                    style={[styles.deadlineActionBtn, { backgroundColor: '#E2E8F0', flex: 1 }]}
+                    onPress={() => {
+                      setDraftRegDeadline('');
+                      setDraftEditDeadline('');
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155' }}>일시 비우기</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    disabled={savingControls}
+                    style={[styles.deadlineActionBtn, { backgroundColor: '#2563EB', flex: 2 }]}
+                    onPress={handleSaveDeadlines}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
+                      {savingControls ? '저장 중...' : '자동 마감 일시 저장'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
+          </View>
+        )}
+
         {isClosed && (
           <View style={styles.closedNotice}>
             <Text style={styles.closedNoticeTxt}>🔒 대회가 최종 종료되어 신규 신청 및 수정이 마감되었습니다.</Text>
@@ -624,8 +904,34 @@ export default function TournamentRegistrationScreen({
         )}
 
         {/* ==================== SUB-TAB 1: 통합 참가 신청 ==================== */}
-        {subTab === 'apply' && !isClosed && (
+        {subTab === 'apply' && !isClosed && isRegClosed && !canApprove && (
+          <View style={styles.closedBlockCard}>
+            <Text style={styles.closedBlockTitle}>🔒 참가신청이 마감되었습니다</Text>
+            <Text style={styles.closedBlockDesc}>
+              {closeState.regCloseReason === 'deadline'
+                ? `마감 일시(${closeState.regDeadline})가 지나 신규 참가신청이 종료되었습니다.`
+                : '운영자에 의해 참가신청이 마감되어 신규 신청할 수 없습니다.'}
+            </Text>
+            {!isEditClosed && (
+              <TouchableOpacity
+                style={styles.closedJumpBtn}
+                onPress={() => setSubTab('lookup')}
+              >
+                <Text style={styles.closedJumpTxt}>신청 조회 · 수정으로 이동 →</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        )}
+
+        {subTab === 'apply' && !isClosed && (!isRegClosed || canApprove) && (
           <>
+            {isRegClosed && canApprove && (
+              <View style={styles.adminOverrideBanner}>
+                <Text style={styles.adminOverrideTxt}>
+                  🔒 현재 일반 참가신청 마감 상태입니다. (운영자 권한으로 현장 추가 등록 가능)
+                </Text>
+              </View>
+            )}
             <Text style={styles.heading}>{tournament.name || tournament.title} 참가 신청</Text>
 
             {/* 1. 신청자 정보 (공용 선수 DB 자동완성 연동 + PIN 단일화) */}
@@ -952,31 +1258,53 @@ export default function TournamentRegistrationScreen({
         {/* ==================== SUB-TAB 2: 내 신청 조회·수정 및 승인 공개 명단 ==================== */}
         {subTab === 'lookup' && (
           <>
-            <View style={styles.card}>
-              <Text style={styles.sectionTitle}>🔍 내 신청 내역 조회</Text>
-              <TextInput
-                style={styles.input}
-                placeholder="신청자 성명 (예: 박상일)"
-                value={lookupName}
-                onChangeText={setLookupName}
-              />
-              {!canApprove && (
-                <TextInput
-                  style={styles.input}
-                  placeholder="신청 시 입력한 4자리 PIN 번호"
-                  keyboardType="number-pad"
-                  maxLength={4}
-                  secureTextEntry
-                  value={lookupPin}
-                  onChangeText={(v) => setLookupPin(v.replace(/[^0-9]/g, '').slice(0, 4))}
-                />
-              )}
-              <TouchableOpacity style={styles.submitBtn} onPress={handleLookup}>
-                <Text style={styles.submitBtnText}>신청 내역 조회</Text>
-              </TouchableOpacity>
-            </View>
+            {!isClosed && isEditClosed && !canApprove ? (
+              <View style={styles.closedBlockCard}>
+                <Text style={styles.closedBlockTitle}>🔒 신청 조회 · 수정이 마감되었습니다</Text>
+                <Text style={styles.closedBlockDesc}>
+                  {closeState.editCloseReason === 'deadline'
+                    ? `마감 일시(${closeState.editDeadline})가 지나 개별 신청 조회 및 수정·취소가 제한됩니다.`
+                    : '운영자에 의해 신청 조회 및 수정·취소가 마감되었습니다.'}
+                  {'
+'}변경이 필요한 경우 대회 운영자에게 문의해 주세요.
+                </Text>
+              </View>
+            ) : (
+              <>
+                {!isClosed && isEditClosed && canApprove && (
+                  <View style={styles.adminOverrideBanner}>
+                    <Text style={styles.adminOverrideTxt}>
+                      🔒 현재 일반 신청 조회·수정 마감 상태입니다. (운영자 권한으로 조회·수정·취소 가능)
+                    </Text>
+                  </View>
+                )}
+                <View style={styles.card}>
+                  <Text style={styles.sectionTitle}>🔍 내 신청 내역 조회</Text>
+                  <TextInput
+                    style={styles.input}
+                    placeholder="신청자 성명 (예: 박상일)"
+                    value={lookupName}
+                    onChangeText={setLookupName}
+                  />
+                  {!canApprove && (
+                    <TextInput
+                      style={styles.input}
+                      placeholder="신청 시 입력한 4자리 PIN 번호"
+                      keyboardType="number-pad"
+                      maxLength={4}
+                      secureTextEntry
+                      value={lookupPin}
+                      onChangeText={(v) => setLookupPin(v.replace(/[^0-9]/g, '').slice(0, 4))}
+                    />
+                  )}
+                  <TouchableOpacity style={styles.submitBtn} onPress={handleLookup}>
+                    <Text style={styles.submitBtnText}>신청 내역 조회</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
 
-            {lookupResults && (
+            {lookupResults && (!isEditClosed || canApprove) && (
               <View style={styles.card}>
                 <Text style={styles.sectionTitle}>📋 조회된 신청 내역</Text>
                 {lookupResults.ind.map((e) => (
@@ -988,7 +1316,7 @@ export default function TournamentRegistrationScreen({
                       <Text style={styles.divMeta}>{e.clubName && e.clubName !== '기본클럽' && e.clubName !== '기본동호회' ? e.clubName : '기본동호회'}</Text>
                     </View>
                     {renderStatusPill(e.status)}
-                    {!isClosed && (canApprove || e.status === 'pending') && (
+                    {!isClosed && (canApprove || (!isEditClosed && e.status === 'pending')) && (
                       <TouchableOpacity
                         style={styles.cancelSmallBtn}
                         onPress={() => handleCancelEntry('entries_individual', e.id, e.name)}
@@ -1009,7 +1337,7 @@ export default function TournamentRegistrationScreen({
                       </Text>
                     </View>
                     {renderStatusPill(e.status)}
-                    {!isClosed && (canApprove || e.status === 'pending') && (
+                    {!isClosed && (canApprove || (!isEditClosed && e.status === 'pending')) && (
                       <TouchableOpacity
                         style={styles.cancelSmallBtn}
                         onPress={() => handleCancelEntry('entries_team', e.id, e.teamName)}
@@ -1250,4 +1578,28 @@ const styles = StyleSheet.create({
   approveBtn: { backgroundColor: '#16A34A', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 },
   approveBtnTxt: { color: '#FFF', fontSize: 12, fontWeight: '700' },
   rejectBtn: { backgroundColor: '#FEE2E2', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 6 },
+  closeControlCard: { backgroundColor: '#FFF', borderRadius: 12, padding: 12, marginBottom: 12, borderWidth: 1, borderColor: '#CBD5E1' },
+  closeControlTitle: { fontSize: 13.5, fontWeight: '800', color: '#0F172A', flexShrink: 1 },
+  deadlineToggleBtn: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999, backgroundColor: '#F1F5F9', borderWidth: 1, borderColor: '#CBD5E1' },
+  deadlineToggleTxt: { fontSize: 11, fontWeight: '700', color: '#334155' },
+  closeBtnGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 8 },
+  closeControlBtn: { flex: 1, minWidth: 220, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 10, paddingHorizontal: 12, borderRadius: 10, borderWidth: 1.5, gap: 8 },
+  closeControlBtnOpen: { backgroundColor: '#F0FDF4', borderColor: '#86EFAC' },
+  closeControlBtnClosed: { backgroundColor: '#FEF2F2', borderColor: '#FCA5A5' },
+  closeControlBtnClosedAmber: { backgroundColor: '#FFFBEB', borderColor: '#FCD34D' },
+  closeItemLabel: { fontSize: 13, fontWeight: '800', color: '#0F172A' },
+  closeItemMeta: { fontSize: 11, color: '#475569', marginTop: 2 },
+  closeSwitchBadge: { fontSize: 11.5, fontWeight: '800', paddingHorizontal: 9, paddingVertical: 5, borderRadius: 8, overflow: 'hidden', color: '#FFF' },
+  closeSwitchGreen: { backgroundColor: '#059669' },
+  closeSwitchRed: { backgroundColor: '#DC2626' },
+  closeSwitchAmber: { backgroundColor: '#D97706' },
+  deadlineFormBox: { marginTop: 10, padding: 10, backgroundColor: '#F8FAFC', borderRadius: 10, borderWidth: 1, borderColor: '#E2E8F0' },
+  deadlineActionBtn: { paddingVertical: 9, borderRadius: 8, alignItems: 'center', justifyContent: 'center' },
+  closedBlockCard: { backgroundColor: '#FFF', borderRadius: 12, padding: 20, marginBottom: 12, borderWidth: 1.5, borderColor: '#FCA5A5', alignItems: 'center' },
+  closedBlockTitle: { fontSize: 16, fontWeight: '800', color: '#B91C1C', marginBottom: 6, textAlign: 'center' },
+  closedBlockDesc: { fontSize: 13, color: '#475569', lineHeight: 20, textAlign: 'center' },
+  closedJumpBtn: { marginTop: 12, backgroundColor: '#2563EB', paddingVertical: 9, paddingHorizontal: 16, borderRadius: 9 },
+  closedJumpTxt: { color: '#FFF', fontSize: 13, fontWeight: '700' },
+  adminOverrideBanner: { backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FDE68A', borderRadius: 10, padding: 10, marginBottom: 10 },
+  adminOverrideTxt: { fontSize: 12, fontWeight: '700', color: '#B45309', textAlign: 'center' },
 });

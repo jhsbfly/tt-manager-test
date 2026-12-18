@@ -1029,6 +1029,70 @@ export function autoGenerateLeagueGroups(selectedPlayerRecords, options = {}) {
   });
 }
 
+// 참가신청 / 신청조회·수정 마감 일시 문자열 파싱 ('YYYY-MM-DD' 또는 'YYYY-MM-DD HH:mm')
+export function parseDeadlineMs(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  const m = s.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?$/);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const hasTime = m[4] !== undefined && m[5] !== undefined;
+  const hh = hasTime ? Number(m[4]) : 23;
+  const mm = hasTime ? Number(m[5]) : 59;
+  const ss = m[6] !== undefined ? Number(m[6]) : 59;
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || hh > 23 || mm > 59 || ss > 59) return null;
+  const dt = new Date(y, mo - 1, d, hh, mm, ss, 999);
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+  return dt.getTime();
+}
+
+// 참가신청 마감 / 신청조회·수정 마감 통합 상태 계산
+export function getRegistrationCloseState(tournament, nowMs = Date.now()) {
+  const d = tournament?.details || {};
+  const tourneyClosed = Boolean(tournament?.isClosed);
+  const manualRegClosed = Boolean(tournament?.registrationClosed ?? d.registrationClosed);
+  const manualEditClosed = Boolean(tournament?.registrationEditClosed ?? d.registrationEditClosed);
+  const regDeadline = String(tournament?.registrationDeadline ?? d.registrationDeadline ?? '').trim();
+  const editDeadline = String(tournament?.registrationEditDeadline ?? d.registrationEditDeadline ?? '').trim();
+  const regDeadlineMs = parseDeadlineMs(regDeadline);
+  const editDeadlineMs = parseDeadlineMs(editDeadline);
+  const autoRegExpired = Boolean(regDeadlineMs && nowMs >= regDeadlineMs);
+  const autoEditExpired = Boolean(editDeadlineMs && nowMs >= editDeadlineMs);
+
+  const isRegClosed = tourneyClosed || manualRegClosed || autoRegExpired;
+  const isEditClosed = tourneyClosed || manualEditClosed || autoEditExpired;
+
+  return {
+    tourneyClosed,
+    manualRegClosed,
+    manualEditClosed,
+    regDeadline,
+    editDeadline,
+    regDeadlineMs,
+    editDeadlineMs,
+    autoRegExpired,
+    autoEditExpired,
+    regCloseReason: tourneyClosed
+      ? 'tournament'
+      : manualRegClosed
+      ? 'manual'
+      : autoRegExpired
+      ? 'deadline'
+      : null,
+    editCloseReason: tourneyClosed
+      ? 'tournament'
+      : manualEditClosed
+      ? 'manual'
+      : autoEditExpired
+      ? 'deadline'
+      : null,
+    isRegClosed,
+    isEditClosed
+  };
+}
+
 // 대회 현황 기본 상세 데이터 템플릿 (18개 항목 구조화)
 export function createDefaultTourneyDetails() {
   return {
@@ -1053,7 +1117,13 @@ export function createDefaultTourneyDetails() {
     allowPlayerSelfScore: true, // 참가 선수 본인 출전 경기 점수 입력 허용 (전체 기본값)
     allowLeagueSelfScore: true, // 리그전 참가자 전체 본인 출전 경기 진행자 권한 ON/OFF
     allowTourneySelfScore: true, // 토너먼트 참가자 전체 본인 출전 경기 진행자 권한 ON/OFF
-    selfScoreLockMinutes: 5     // 참가자 최초 점수 입력 후 자동 잠금 대기 시간(분 · 0이면 자동 잠금 끄기)
+    selfScoreLockMinutes: 5,    // 참가자 최초 점수 입력 후 자동 잠금 대기 시간(분 · 0이면 자동 잠금 끄기)
+    registrationClosed: false,  // 참가신청 수동 마감 여부
+    registrationEditClosed: false, // 신청조회·수정(취소) 수동 마감 여부
+    registrationDeadline: '',   // 참가신청 자동 마감 일시 ('YYYY-MM-DD HH:mm')
+    registrationEditDeadline: '', // 신청조회·수정 자동 마감 일시 ('YYYY-MM-DD HH:mm')
+    registrationDeadlineMs: null,
+    registrationEditDeadlineMs: null
   };
 }
 
@@ -1895,7 +1965,7 @@ export const translations = {
     regFormTitle: '✍️ 대회 참가 신청서',
     regFormDesc: '참가 신청 후 운영자가 승인하면 공용 선수 DB에 자동 등록되며 대진표 편성 대상에 포함됩니다.',
     regNameFieldLabel: '이름과 부수 * (예: 홍길동6 또는 1홍길동)',
-    regNamePlaceholder: '예: 홍길동6',
+    regNamePlaceholder: '예: 홍길동',
     regClubFieldLabel: '소속 동호회 (미입력 시 기본동호회)',
     regClubPlaceholder: '예: 굿뜨래',
     regTeamFieldLabel: '팀명 (단체전 출전 시 입력)',
@@ -1920,15 +1990,15 @@ export const translations = {
     regDoneGuestMsg: '[{name}] 님의 참가 신청이 접수되었습니다.\n운영자 승인 후 선수 DB 및 대진표에 자동 등록됩니다.',
     regLookupTitle: '🔍 참가 신청 내역 조회 및 수정',
     regLookupAdminDesc: '운영자 권한으로 이름만 입력하면 바로 조회 및 수정할 수 있습니다.',
-    regLookupGuestDesc: '신청 시 입력한 이름(부수 포함)과 4자리 비밀번호를 입력해 주세요.',
+    regLookupGuestDesc: '신청 시 입력한 성명과 4자리 비밀번호를 입력해 주세요.',
     regLookupNameLabel: '이름과 부수',
     regLookupPinLabel: '비밀번호 (숫자 4자리)',
     regLookupPinPlaceholder: '4자리 숫자',
     regLookupBtn: '신청 내역 조회하기',
-    regLookupEnterName: '조회할 이름(부수 포함)을 입력해 주세요.',
+    regLookupEnterName: '조회할 성명을 입력해 주세요.',
     regLookupEmptyTitle: '조회 결과 없음',
     regLookupEmptyAdmin: '해당 이름의 신청 내역을 찾을 수 없습니다.',
-    regLookupEmptyGuest: '이름(부수 포함) 또는 4자리 비밀번호가 일치하지 않습니다.',
+    regLookupEmptyGuest: '성명 또는 4자리 비밀번호가 일치하지 않습니다.',
     regDetailTitle: '📋 신청 상세 내역',
     regCancelBtn: '신청 취소',
     regEditRestrictedTitle: '수정 제한 안내',
@@ -2096,10 +2166,10 @@ export const translations = {
     playerLoginPinLabel: '간편인증 4자리 PIN 번호',
     playerLoginPinPlaceholder: '숫자 4자리 입력',
     playerLoginSubmitBtn: '참가선수 로그인',
-    playerLoginEnterBoth: '이름(부수 포함)과 4자리 숫자 PIN 번호를 모두 입력해 주세요.',
+    playerLoginEnterBoth: '성명과 4자리 숫자 PIN 번호를 모두 입력해 주세요.',
     playerLoginPendingMsg: '[{name}] 님은 아직 운영자 승인 대기 상태입니다. 승인 후 점수 입력이 가능합니다.',
     playerLoginDisabledMsg: '현재 이 대회는 참가 선수 본인 경기 점수 입력이 비활성화되어 있습니다.',
-    playerLoginNotFoundMsg: '이름(부수 포함) 또는 4자리 PIN 번호가 일치하지 않습니다.\n참가 신청 PIN 또는 휴대폰 뒷 4자리를 확인해 주세요.',
+    playerLoginNotFoundMsg: '성명 또는 4자리 PIN 번호가 일치하지 않습니다.\n참가 신청 PIN 또는 휴대폰 뒷 4자리를 확인해 주세요.',
     playerLoginSuccessTitle: '간편 인증 완료',
     playerLoginSuccessAll: '[{name}] 님이 지정 진행자(전체 경기 입력)로 인증되었습니다.',
     playerLoginSuccessOwn: '[{name}] 님으로 인증되었습니다.\n본인이 출전한 경기의 점수·승자만 입력할 수 있습니다.',
@@ -2215,7 +2285,19 @@ export const translations = {
     savedToastMsg: '✓ 저장 완료',
     offlineRetryMsg: '⚠️ 통신 지연 — 잠시 후 다시 시도해 주세요',
     regModeEnhancedTab: '🤝 단체전·부서별 신청 (v10-1)',
-    regModeLegacyTab: '📋 기존 간편 신청·조회·승인'
+    regModeLegacyTab: '📋 기존 간편 신청·조회·승인',
+    // --- 참가신청 마감 · 신청조회/수정 마감 ---
+    regClosedBadge: '🔒 신청 마감',
+    regEditClosedBadge: '🔒 조회·수정 마감',
+    regDeadlineLabel: '참가신청 자동 마감 일시',
+    regEditDeadlineLabel: '조회·수정 자동 마감 일시',
+    regClosedNoticeTitle: '참가신청 마감 안내',
+    regClosedNoticeMsg: '참가신청이 마감되어 신규 신청할 수 없습니다.',
+    regEditClosedNoticeTitle: '조회·수정 마감 안내',
+    regEditClosedNoticeMsg: '신청 조회 및 수정·취소가 마감되었습니다. 변경 문의는 운영자에게 연락해 주세요.',
+    regControlSavedMsg: '마감 설정이 저장되었습니다.',
+    regControlSaveErr: '마감 설정 저장 중 오류가 발생했습니다: {msg}',
+    regDeadlineInvalidMsg: '날짜 형식을 확인해 주세요. (예: 2026-12-25 또는 2026-12-25 18:00)'
   },
   en: {
     appName: 'Table Tennis Live Manager',
@@ -2653,7 +2735,7 @@ export const translations = {
     regFormTitle: '✍️ Tournament Registration Form',
     regFormDesc: 'Once approved by an operator, you are automatically added to the Global Player DB and eligible for brackets.',
     regNameFieldLabel: 'Name & Division * (e.g., Hong6 or 1John)',
-    regNamePlaceholder: 'e.g., Hong6',
+    regNamePlaceholder: 'e.g., Hong',
     regClubFieldLabel: 'Club (Leave blank for Default Club)',
     regClubPlaceholder: 'e.g., Goodtrae',
     regTeamFieldLabel: 'Team Name (For Team Events)',
@@ -2678,12 +2760,12 @@ export const translations = {
     regDoneGuestMsg: 'Registration submitted for [{name}].\nYou will be added to the Player DB once approved by an operator.',
     regLookupTitle: '🔍 Check & Edit Registration',
     regLookupAdminDesc: 'As an operator, enter only the name to check or edit.',
-    regLookupGuestDesc: 'Enter the name (with division) and 4-digit PIN used when registering.',
+    regLookupGuestDesc: 'Enter the name and 4-digit PIN used when registering.',
     regLookupNameLabel: 'Name & Division',
     regLookupPinLabel: '4-Digit PIN',
     regLookupPinPlaceholder: '4 digits',
     regLookupBtn: 'Look Up Registration',
-    regLookupEnterName: 'Please enter the name (with division) to look up.',
+    regLookupEnterName: 'Please enter the name to look up.',
     regLookupEmptyTitle: 'Not Found',
     regLookupEmptyAdmin: 'No registration found under that name.',
     regLookupEmptyGuest: 'Name or 4-digit PIN does not match.',
@@ -2849,12 +2931,12 @@ export const translations = {
     playerQuickLoginBtn: '🎯 Player Login',
     playerLoginTab: '🎯 Player Login (PIN)',
     staffLoginTab: '🛡️ Staff Login',
-    playerLoginDesc: 'Log in with your registered name (with division) and 4-digit PIN (or last 4 digits of your phone) to score your own matches.',
-    playerLoginNameLabel: 'Player Name & Division (e.g., Hong6)',
+    playerLoginDesc: 'Log in with your registered name and 4-digit PIN (or last 4 digits of your phone) to score your own matches.',
+    playerLoginNameLabel: 'Player Name (e.g., Hong)',
     playerLoginPinLabel: '4-Digit PIN (or Phone Last 4)',
     playerLoginPinPlaceholder: '4 digits',
     playerLoginSubmitBtn: 'Player Login',
-    playerLoginEnterBoth: 'Please enter both name (with division) and a 4-digit PIN.',
+    playerLoginEnterBoth: 'Please enter both name and a 4-digit PIN.',
     playerLoginPendingMsg: '[{name}] is still pending operator approval.',
     playerLoginDisabledMsg: 'Player self-scoring is currently disabled for this tournament.',
     playerLoginNotFoundMsg: 'Name or 4-digit PIN does not match.\nCheck your registration PIN or phone last 4 digits.',
@@ -2973,7 +3055,19 @@ export const translations = {
     savedToastMsg: '✓ Saved',
     offlineRetryMsg: '⚠️ Network slow — please retry',
     regModeEnhancedTab: '🤝 Team / Division Reg (v10-1)',
-    regModeLegacyTab: '📋 Classic Quick Reg & Lookup'
+    regModeLegacyTab: '📋 Classic Quick Reg & Lookup',
+    // --- Registration & Lookup/Edit Closing ---
+    regClosedBadge: '🔒 Reg Closed',
+    regEditClosedBadge: '🔒 Edit Closed',
+    regDeadlineLabel: 'Auto-Close Registration At',
+    regEditDeadlineLabel: 'Auto-Close Lookup/Edit At',
+    regClosedNoticeTitle: 'Registration Closed',
+    regClosedNoticeMsg: 'New registrations are currently closed.',
+    regEditClosedNoticeTitle: 'Lookup / Edit Closed',
+    regEditClosedNoticeMsg: 'Registration lookup, editing, and cancellation are closed. Please contact an operator for changes.',
+    regControlSavedMsg: 'Closing settings saved.',
+    regControlSaveErr: 'Failed to save closing settings: {msg}',
+    regDeadlineInvalidMsg: 'Please check the date format (e.g., 2026-12-25 or 2026-12-25 18:00).'
   }
 };
 
