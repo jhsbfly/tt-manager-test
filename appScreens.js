@@ -222,6 +222,10 @@ export function PlayerManagerScreen(props) {
   const [selectedClub, setSelectedClub] = useState('ALL');
   const [searchQuery, setSearchQuery] = useState('');
 
+  // 선택 삭제 모드 상태
+  const [isSelectMode, setIsSelectMode] = useState(false);
+  const [selectedPlayerKeys, setSelectedPlayerKeys] = useState([]);
+
   // 새 선수 등록 / 수정 공용 모달 상태 (v10-2: 성명 + 부수 + 성별 + 4자리 PIN 단일화)
   const [playerModalVisible, setPlayerModalVisible] = useState(false);
   const [editingTarget, setEditingTarget] = useState(null); // null이면 신규 등록, 객체면 수정
@@ -238,12 +242,29 @@ export function PlayerManagerScreen(props) {
   const [inputScorerScope, setInputScorerScope] = useState('own'); // 'own' (기본값) | 'all'
   const [inputScorerPin, setInputScorerPin] = useState('');
 
-  // 클럽 추가 / 일괄 추가 / 내보내기 모달 상태
+  // 클럽 추가 / 일괄 추가(새 선수 등록 연동) / 내보내기 모달 상태
   const [clubModalVisible, setClubModalVisible] = useState(false);
   const [newClubName, setNewClubName] = useState('');
   const [pasteModalVisible, setPasteModalVisible] = useState(false);
   const [pasteText, setPasteText] = useState('');
+  const [bulkInputMode, setBulkInputMode] = useState('auto'); // 'auto' | 'structured' | 'legacy'
+  const [bulkDefaultGender, setBulkDefaultGender] = useState('male');
+  const [bulkDefaultGrade, setBulkDefaultGrade] = useState(null); // null(미지정) 또는 0~15
+  const [bulkDefaultGradePlus, setBulkDefaultGradePlus] = useState(false);
+  const [bulkDefaultClub, setBulkDefaultClub] = useState('');
+  const [bulkDefaultTeam, setBulkDefaultTeam] = useState('');
+  const [bulkAutoAddClubs, setBulkAutoAddClubs] = useState(true);
+  const [bulkDuplicateMode, setBulkDuplicateMode] = useState('skip'); // 'skip' | 'update'
   const [exportModalVisible, setExportModalVisible] = useState(false);
+
+  // DB 목록 갱신 시 이미 삭제된 선수 키 자동 정리
+  useEffect(() => {
+    const validSet = new Set(normalizedPlayers.map((p) => normalizeName(p.name)));
+    setSelectedPlayerKeys((prev) => {
+      const next = prev.filter((k) => validSet.has(k));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [normalizedPlayers]);
 
   // 탭 및 검색어 필터링된 선수 목록
   const filteredPlayers = useMemo(() => {
@@ -265,11 +286,126 @@ export function PlayerManagerScreen(props) {
     });
   }, [normalizedPlayers, selectedClub, searchQuery, canManage, t]);
 
+  // 선택 삭제 파생 상태
+  const selectedKeySet = useMemo(() => new Set(selectedPlayerKeys), [selectedPlayerKeys]);
+  const filteredKeys = useMemo(
+    () => filteredPlayers.map((p) => normalizeName(p.name)),
+    [filteredPlayers]
+  );
+  const isAllFilteredSelected = useMemo(
+    () => filteredKeys.length > 0 && filteredKeys.every((k) => selectedKeySet.has(k)),
+    [filteredKeys, selectedKeySet]
+  );
+
   // 현재 선택된 부수 기준 숫자 (세부 부수 퀵버튼 기준)
   const detectedBaseDivision = useMemo(() => {
     if (inputGrade !== null && inputGrade !== undefined) return String(inputGrade);
     return '7';
   }, [inputGrade]);
+
+  // 새 선수 등록 · 일괄 추가 공용 레코드 빌더
+  const buildSyncedPlayerRecord = useCallback(
+    ({
+      realName,
+      grade,
+      gradePlus = false,
+      gender = 'male',
+      club = '',
+      teamName = '',
+      detailRating = '',
+      note = '',
+      pin = '',
+      isScorer = false,
+      scorerScope = 'own',
+      fallbackExisting = null
+    }) => {
+      const cleanReal = String(realName || '').trim();
+      const resolvedGrade =
+        grade !== null && grade !== undefined && grade !== '' && !Number.isNaN(Number(grade))
+          ? Math.max(0, Math.min(15, Number(grade)))
+          : null;
+      const finalPlus = resolvedGrade !== null && Boolean(gradePlus);
+      const trimmedName = formatPlayerShortName(cleanReal, resolvedGrade, finalPlus ? '+' : '');
+      const rawClub = String(club || '').trim();
+      const finalClub =
+        !rawClub || rawClub === DEFAULT_CLUB_KEY || rawClub === '기본클럽' || rawClub === t('defaultClub')
+          ? DEFAULT_CLUB_KEY
+          : rawClub;
+      const rawDetailClean = sanitizeDetailRating(detailRating);
+      const finalDetailRating = canManage
+        ? rawDetailClean || (finalPlus && resolvedGrade !== null ? `${resolvedGrade}.0` : '')
+        : fallbackExisting?.detailRating || '';
+      const cleanPin = String(pin || '').replace(/[^0-9]/g, '').slice(0, 4);
+
+      return normalizePlayerRecord({
+        name: trimmedName,
+        realName: cleanReal,
+        grade: resolvedGrade,
+        gradePlus: finalPlus,
+        plusMinus: finalPlus ? '+' : '',
+        gender: gender === 'female' ? 'female' : 'male',
+        club: finalClub,
+        teamName: String(teamName || '').trim(),
+        detailRating: finalDetailRating,
+        note: String(note || '').trim(),
+        phone: fallbackExisting?.phone || '',
+        pin: cleanPin,
+        isScorer: canManage ? Boolean(isScorer) : Boolean(fallbackExisting?.isScorer),
+        scorerScope: scorerScope === 'all' ? 'all' : 'own',
+        scorerPin: cleanPin
+      });
+    },
+    [canManage, t]
+  );
+
+  // 선택 삭제 핸들러 모음
+  const handleToggleSelectMode = () => {
+    if (!canManage) return;
+    setIsSelectMode((prev) => {
+      if (prev) setSelectedPlayerKeys([]);
+      return !prev;
+    });
+  };
+
+  const handleToggleSelectPlayer = (player) => {
+    const key = normalizeName(player.name);
+    if (!key) return;
+    setSelectedPlayerKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const handleToggleSelectAllFiltered = () => {
+    if (filteredKeys.length === 0) return;
+    if (isAllFilteredSelected) {
+      const removeSet = new Set(filteredKeys);
+      setSelectedPlayerKeys((prev) => prev.filter((k) => !removeSet.has(k)));
+    } else {
+      setSelectedPlayerKeys((prev) => Array.from(new Set([...prev, ...filteredKeys])));
+    }
+  };
+
+  const handleDeleteSelectedPlayers = () => {
+    if (!canManage || selectedPlayerKeys.length === 0) return;
+    const count = selectedPlayerKeys.length;
+    const removeSet = new Set(selectedPlayerKeys);
+    confirmAction(
+      '선택 선수 삭제',
+      `선택한 ${count}명의 선수를 선수 관리 DB에서 삭제하시겠습니까?\n삭제된 선수 데이터는 복구할 수 없습니다.`,
+      async () => {
+        if (setGlobalPlayers) {
+          await setGlobalPlayers((serverPlayers) =>
+            (serverPlayers || []).filter((p) => !removeSet.has(normalizeName(p.name)))
+          );
+        }
+        setSelectedPlayerKeys([]);
+        setIsSelectMode(false);
+        showNotice(t('notice'), `선택한 ${count}명의 선수가 삭제되었습니다.`);
+      },
+      t('delete'),
+      t('cancel')
+    );
+  };
 
   // 새 선수 등록 창 열기
   const openCreatePlayerModal = () => {
@@ -290,6 +426,22 @@ export function PlayerManagerScreen(props) {
     setInputScorerScope('own');
     setInputScorerPin('');
     setPlayerModalVisible(true);
+  };
+
+  // 일괄 추가 창 열기 (현재 클럽 탭과 연동 초기화)
+  const openBulkPasteModal = () => {
+    if (!canManage) return;
+    setBulkInputMode('auto');
+    setBulkDefaultGender('male');
+    setBulkDefaultGrade(null);
+    setBulkDefaultGradePlus(false);
+    setBulkDefaultClub(
+      selectedClub !== 'ALL' && selectedClub !== DEFAULT_CLUB_KEY ? selectedClub : ''
+    );
+    setBulkDefaultTeam('');
+    setBulkAutoAddClubs(true);
+    setBulkDuplicateMode('skip');
+    setPasteModalVisible(true);
   };
 
   // 기존 선수 수정 창 열기 (기존 '박상일6', '조영임8+' 레코드도 성명 + 부수 + '+'로 자동 분리)
@@ -336,30 +488,33 @@ export function PlayerManagerScreen(props) {
       return;
     }
 
-    const finalPlus = inputGrade !== null && inputGradePlus;
-    const trimmedName = formatPlayerShortName(cleanReal, inputGrade, finalPlus ? '+' : '');
-    const finalClub = inputClub.trim() || DEFAULT_CLUB_KEY;
-    const finalTeam = inputTeamName.trim();
-    const rawDetailClean = sanitizeDetailRating(inputDetailRating);
-    const finalDetailRating = canManage
-      ? rawDetailClean || (finalPlus && inputGrade !== null ? `${inputGrade}.0` : '')
-      : editingTarget?.detailRating || '';
-    const finalNote = inputNote.trim();
-    const finalIsScorer = canManage ? Boolean(inputIsScorer) : Boolean(editingTarget?.isScorer);
-    const finalScorerScope = inputScorerScope === 'all' ? 'all' : 'own';
     const finalScorerPin = inputScorerPin.replace(/[^0-9]/g, '').slice(0, 4);
-
-    if (finalIsScorer && finalScorerPin.length < 4) {
+    if (canManage && Boolean(inputIsScorer) && finalScorerPin.length < 4) {
       showNotice(t('inputCheckTitle'), t('scorerPinRequiredMsg'));
       return;
     }
+
+    const updatedRecord = buildSyncedPlayerRecord({
+      realName: cleanReal,
+      grade: inputGrade,
+      gradePlus: inputGradePlus,
+      gender: inputGender,
+      club: inputClub,
+      teamName: inputTeamName,
+      detailRating: inputDetailRating,
+      note: inputNote,
+      pin: finalScorerPin,
+      isScorer: inputIsScorer,
+      scorerScope: inputScorerScope,
+      fallbackExisting: editingTarget
+    });
 
     // 중복 이름 검사 (수정 중인 본인 제외)
     const isDuplicate = normalizedPlayers.some((p) => {
       if (editingTarget && normalizeName(p.name) === normalizeName(editingTarget.name)) {
         return false;
       }
-      return normalizeName(p.name) === normalizeName(trimmedName);
+      return normalizeName(p.name) === normalizeName(updatedRecord.name);
     });
 
     if (isDuplicate) {
@@ -368,27 +523,9 @@ export function PlayerManagerScreen(props) {
     }
 
     // 새 클럽명이 입력된 경우 클럽 목록에도 자동 추가
-    if (finalClub !== DEFAULT_CLUB_KEY && !allClubs.includes(finalClub) && setGlobalClubs) {
-      await setGlobalClubs([...allClubs.filter((c) => c !== DEFAULT_CLUB_KEY), finalClub]);
+    if (updatedRecord.club !== DEFAULT_CLUB_KEY && !allClubs.includes(updatedRecord.club) && setGlobalClubs) {
+      await setGlobalClubs([...allClubs.filter((c) => c !== DEFAULT_CLUB_KEY), updatedRecord.club]);
     }
-
-    const updatedRecord = {
-      name: trimmedName,
-      realName: cleanReal,
-      grade: inputGrade,
-      gradePlus: finalPlus,
-      plusMinus: finalPlus ? '+' : '',
-      gender: inputGender,
-      club: finalClub,
-      teamName: finalTeam,
-      detailRating: finalDetailRating,
-      note: finalNote,
-      phone: '',
-      pin: finalScorerPin,
-      isScorer: finalIsScorer,
-      scorerScope: finalScorerScope,
-      scorerPin: finalScorerPin
-    };
 
     let nextList;
     if (editingTarget) {
@@ -407,9 +544,9 @@ export function PlayerManagerScreen(props) {
     if (
       editingTarget &&
       onRenameGlobalPlayer &&
-      (editingTarget.name !== trimmedName || editingTarget.club !== finalClub)
+      (editingTarget.name !== updatedRecord.name || editingTarget.club !== updatedRecord.club)
     ) {
-      await onRenameGlobalPlayer(editingTarget.name, trimmedName, finalClub);
+      await onRenameGlobalPlayer(editingTarget.name, updatedRecord.name, updatedRecord.club);
     }
 
     setPlayerModalVisible(false);
@@ -423,8 +560,8 @@ export function PlayerManagerScreen(props) {
       t('deletePlayerConfirm', { club: getDisplayClubName(player.club, t), name: player.name }),
       () => {
         if (setGlobalPlayers) {
-          setGlobalPlayers(
-            normalizedPlayers.filter((p) => normalizeName(p.name) !== normalizeName(player.name))
+          setGlobalPlayers((serverPlayers) =>
+            (serverPlayers || []).filter((p) => normalizeName(p.name) !== normalizeName(player.name))
           );
         }
       },
@@ -457,10 +594,14 @@ export function PlayerManagerScreen(props) {
         .replace('{count}', String(clubPlayers.length)),
       () => {
         if (setGlobalPlayers) {
-          setGlobalPlayers(normalizedPlayers.filter((p) => p.club !== selectedClub));
+          setGlobalPlayers((serverPlayers) =>
+            (serverPlayers || []).filter((p) => p.club !== selectedClub)
+          );
         }
         if (setGlobalClubs) {
-          setGlobalClubs(allClubs.filter((c) => c !== DEFAULT_CLUB_KEY && c !== selectedClub));
+          setGlobalClubs((serverClubs) =>
+            (serverClubs || []).filter((c) => c !== DEFAULT_CLUB_KEY && c !== selectedClub)
+          );
         }
         setSelectedClub('ALL');
       },
@@ -469,54 +610,361 @@ export function PlayerManagerScreen(props) {
     );
   };
 
-  // 명단 텍스트 일괄 추가
-  const handleBulkPaste = () => {
-    const targetClub = selectedClub === 'ALL' ? DEFAULT_CLUB_KEY : selectedClub;
-    const tokens = pasteText
-      .split(/[\n,\s]+/)
-      .map((s) => s.trim())
+  // ========================================================
+  // 일괄 추가 실시간 파서 (새 선수 등록 항목 100% 연동)
+  // - 표/CSV·엑셀(줄당 1명, 쉼표/탭 구분, 헤더 자동 매핑) + 기존 간편 복붙 동시 지원
+  // ========================================================
+  const bulkParsePreview = useMemo(() => {
+    const empty = {
+      resolvedMode: 'legacy',
+      parsedTotal: 0,
+      newRecords: [],
+      updateRecords: [],
+      allParsed: [],
+      newClubs: []
+    };
+    const raw = pasteText.trim();
+    if (!raw) return empty;
+
+    const parseDivCell = (rawVal) => {
+      const s = String(rawVal ?? '').trim();
+      if (!s || /^(미지정|없음|-|none)$/i.test(s)) {
+        return { grade: null, gradePlus: false, detailRating: '', matched: Boolean(s) };
+      }
+      const hasPlus = s.includes('+');
+      if (/^선(수부?)?\s*\+?$/i.test(s)) {
+        return { grade: 0, gradePlus: hasPlus, detailRating: hasPlus ? '0.0' : '', matched: true };
+      }
+      const decMatch = s.match(/^(\d{1,2})\.(\d)\s*부?$/);
+      if (decMatch) {
+        const g = Math.max(0, Math.min(15, parseInt(decMatch[1], 10)));
+        return { grade: g, gradePlus: false, detailRating: `${g}.${decMatch[2]}`, matched: true };
+      }
+      const intMatch = s.match(/^(\d{1,2})\s*(\+)?\s*부?\s*(\+)?$/);
+      if (intMatch) {
+        const g = Math.max(0, Math.min(15, parseInt(intMatch[1], 10)));
+        const isPlus = Boolean(intMatch[2] || intMatch[3]);
+        return { grade: g, gradePlus: isPlus, detailRating: isPlus ? `${g}.0` : '', matched: true };
+      }
+      return { grade: null, gradePlus: false, detailRating: '', matched: false };
+    };
+
+    const parseGenderCell = (rawVal) => {
+      const s = String(rawVal ?? '').trim().toLowerCase();
+      if (!s) return null;
+      if (/^(여|여자|여성|f|female|w|woman)$/.test(s)) return 'female';
+      if (/^(남|남자|남성|m|male|man)$/.test(s)) return 'male';
+      return null;
+    };
+
+    const detectHeaderMap = (cols) => {
+      const map = {};
+      let hits = 0;
+      cols.forEach((col, idx) => {
+        const k = String(col || '').replace(/\s+/g, '').toLowerCase();
+        if (!k) return;
+        if (/^(이름|성명|선수명|선수|name)$/.test(k)) {
+          map.name = idx;
+          hits += 1;
+        } else if (/^(부수|등급|급수|부|grade|division|class)$/.test(k)) {
+          map.division = idx;
+          hits += 1;
+        } else if (/^(클럽|소속|소속클럽|동호회|club)$/.test(k)) {
+          map.club = idx;
+          hits += 1;
+        } else if (/^(팀|팀명|단체팀|team|teamname)$/.test(k)) {
+          map.teamName = idx;
+          hits += 1;
+        } else if (/^(성별|남녀|gender|sex)$/.test(k)) {
+          map.gender = idx;
+          hits += 1;
+        } else if (/^(pin|핀|비밀번호|비번|뒷자리|휴대폰뒷자리)$/.test(k)) {
+          map.pin = idx;
+          hits += 1;
+        } else if (/^(세부|세부부수|레이팅|rating|detail|detailrating)$/.test(k)) {
+          map.detailRating = idx;
+          hits += 1;
+        } else if (/^(비고|메모|특이사항|note|memo)$/.test(k)) {
+          map.note = idx;
+          hits += 1;
+        }
+      });
+      return map.name !== undefined && hits >= 2 ? map : null;
+    };
+
+    const lines = raw
+      .split(/\r?\n/)
+      .map((l) => l.trim())
       .filter(Boolean);
 
-    if (tokens.length === 0) {
+    const splitLine = (line) =>
+      (line.includes('\t') ? line.split('\t') : line.split(',')).map((c) => c.trim());
+
+    const firstCols = lines.length > 0 ? splitLine(lines[0]) : [];
+    const headerMap = detectHeaderMap(firstCols);
+
+    let resolvedMode = bulkInputMode;
+    if (resolvedMode === 'auto') {
+      if (headerMap) {
+        resolvedMode = 'structured';
+      } else if (lines.some((l) => l.includes('\t'))) {
+        resolvedMode = 'structured';
+      } else if (lines.some((l) => l.includes(','))) {
+        const sampleLine = lines.find((l) => l.includes(','));
+        const sampleCols = splitLine(sampleLine || '');
+        const col1IsDiv = sampleCols.length >= 2 && parseDivCell(sampleCols[1]).matched;
+        const col1IsGender = sampleCols.length >= 2 && parseGenderCell(sampleCols[1]) !== null;
+        const col1BlankStructured = sampleCols.length >= 3 && sampleCols[1] === '';
+        resolvedMode = col1IsDiv || col1IsGender || col1BlankStructured ? 'structured' : 'legacy';
+      } else {
+        resolvedMode = 'legacy';
+      }
+    }
+
+    const defaultClubKey =
+      bulkDefaultClub.trim() &&
+      bulkDefaultClub.trim() !== DEFAULT_CLUB_KEY &&
+      bulkDefaultClub.trim() !== '기본클럽' &&
+      bulkDefaultClub.trim() !== t('defaultClub')
+        ? bulkDefaultClub.trim()
+        : DEFAULT_CLUB_KEY;
+
+    const existingClubSet = new Set(allClubs);
+    const existingPlayerMap = new Map();
+    normalizedPlayers.forEach((p) => existingPlayerMap.set(normalizeName(p.name), p));
+
+    const seenInBatch = new Set();
+    const newRecords = [];
+    const updateRecords = [];
+    const allParsed = [];
+    const discoveredClubs = new Set();
+
+    const pushCandidate = (record) => {
+      const norm = normalizeName(record.name);
+      if (!norm || seenInBatch.has(norm)) return;
+      seenInBatch.add(norm);
+
+      if (record.club && record.club !== DEFAULT_CLUB_KEY && !existingClubSet.has(record.club)) {
+        discoveredClubs.add(record.club);
+      }
+
+      const existing = existingPlayerMap.get(norm);
+      if (existing) {
+        updateRecords.push(record);
+        allParsed.push({ ...record, _status: 'duplicate' });
+      } else {
+        newRecords.push(record);
+        allParsed.push({ ...record, _status: 'new' });
+      }
+    };
+
+    if (resolvedMode === 'structured') {
+      const colIdx = headerMap || {
+        name: 0,
+        division: 1,
+        club: 2,
+        teamName: 3,
+        gender: 4,
+        pin: 5,
+        detailRating: 6,
+        note: 7
+      };
+      const startRow = headerMap ? 1 : 0;
+
+      for (let i = startRow; i < lines.length; i++) {
+        const cols = splitLine(lines[i]);
+        const getCol = (idx) => (idx !== undefined && idx < cols.length ? cols[idx] : '');
+
+        const rawNameCell = getCol(colIdx.name);
+        if (!rawNameCell) continue;
+
+        const cleanedNameToken = rawNameCell.replace(/(\d{1,2}\s*[+-]?)\s*부$/, '$1');
+        const nameParsed = splitPlayerNameAndGrade(cleanedNameToken, null);
+        const divParsed = parseDivCell(getCol(colIdx.division));
+
+        let finalGrade = bulkDefaultGrade;
+        let finalGradePlus = bulkDefaultGrade !== null && bulkDefaultGradePlus;
+        let derivedDetail = '';
+
+        if (divParsed.matched) {
+          finalGrade = divParsed.grade;
+          finalGradePlus = divParsed.gradePlus;
+          derivedDetail = divParsed.detailRating;
+        } else if (nameParsed.grade !== null) {
+          finalGrade = nameParsed.grade;
+          finalGradePlus = nameParsed.plusMinus === '+';
+        }
+
+        const rawClubCell = getCol(colIdx.club).trim();
+        let resolvedClub = rawClubCell || defaultClubKey;
+        if (
+          !bulkAutoAddClubs &&
+          resolvedClub !== DEFAULT_CLUB_KEY &&
+          !existingClubSet.has(resolvedClub)
+        ) {
+          resolvedClub = defaultClubKey;
+        }
+
+        const resolvedGender = parseGenderCell(getCol(colIdx.gender)) || bulkDefaultGender;
+        const resolvedTeam = getCol(colIdx.teamName).trim() || bulkDefaultTeam.trim();
+        const resolvedPin = getCol(colIdx.pin).replace(/[^0-9]/g, '').slice(0, 4);
+        const explicitDetail = sanitizeDetailRating(getCol(colIdx.detailRating));
+        const resolvedNote = getCol(colIdx.note).trim();
+
+        const record = buildSyncedPlayerRecord({
+          realName: nameParsed.realName || rawNameCell,
+          grade: finalGrade,
+          gradePlus: finalGradePlus,
+          gender: resolvedGender,
+          club: resolvedClub,
+          teamName: resolvedTeam,
+          detailRating: explicitDetail || derivedDetail,
+          note: resolvedNote,
+          pin: resolvedPin
+        });
+
+        if (record.realName) pushCandidate(record);
+      }
+    } else {
+      // 기존 간편 모드: 쉼표·띄어쓰기·줄바꿈으로 구분된 '홍길동6, 2이순신 3강감찬' 등
+      const tokens = raw
+        .split(/[\n,\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+
+      tokens.forEach((rawToken) => {
+        const cleanedToken = rawToken.replace(/(\d{1,2}\s*[+-]?)\s*부$/, '$1');
+        const parsed = splitPlayerNameAndGrade(cleanedToken, null);
+        if (!parsed.realName) return;
+
+        const hasTokenGrade = parsed.grade !== null;
+        const finalGrade = hasTokenGrade ? parsed.grade : bulkDefaultGrade;
+        const finalGradePlus = hasTokenGrade
+          ? parsed.plusMinus === '+'
+          : bulkDefaultGrade !== null && bulkDefaultGradePlus;
+
+        const record = buildSyncedPlayerRecord({
+          realName: parsed.realName,
+          grade: finalGrade,
+          gradePlus: finalGradePlus,
+          gender: bulkDefaultGender,
+          club: defaultClubKey,
+          teamName: bulkDefaultTeam.trim()
+        });
+
+        if (record.realName) pushCandidate(record);
+      });
+    }
+
+    return {
+      resolvedMode,
+      parsedTotal: allParsed.length,
+      newRecords,
+      updateRecords,
+      allParsed,
+      newClubs: Array.from(discoveredClubs)
+    };
+  }, [
+    pasteText,
+    bulkInputMode,
+    bulkDefaultGender,
+    bulkDefaultGrade,
+    bulkDefaultGradePlus,
+    bulkDefaultClub,
+    bulkDefaultTeam,
+    bulkAutoAddClubs,
+    allClubs,
+    normalizedPlayers,
+    buildSyncedPlayerRecord,
+    t
+  ]);
+
+  // 일괄 추가 실행 (신규 클럽 자동 생성 + 트랜잭션 기반 선수 일괄 저장)
+  const handleBulkPaste = () => {
+    const { parsedTotal, newRecords, updateRecords, newClubs } = bulkParsePreview;
+    if (parsedTotal === 0) {
       showNotice(t('notice'), t('noPlayerImport'));
       return;
     }
 
-    const existingSet = new Set(normalizedPlayers.map((p) => normalizeName(p.name)));
-    const newRecords = [];
-    tokens.forEach((rawToken) => {
-      const parsed = splitPlayerNameAndGrade(rawToken, null);
-      const shortName = formatPlayerShortName(parsed.realName, parsed.grade, parsed.plusMinus);
-      const norm = normalizeName(shortName);
-      if (norm && !existingSet.has(norm)) {
-        existingSet.add(norm);
-        newRecords.push(
-          normalizePlayerRecord({
-            name: shortName,
-            realName: parsed.realName,
-            grade: parsed.grade,
-            club: targetClub
-          })
-        );
-      }
-    });
-
-    if (newRecords.length === 0) {
+    const willUpdateCount = bulkDuplicateMode === 'update' ? updateRecords.length : 0;
+    const totalApplyCount = newRecords.length + willUpdateCount;
+    if (totalApplyCount === 0) {
       showNotice(t('notice'), t('alreadyRegistered'));
       return;
     }
 
+    const clubsToCreate = bulkAutoAddClubs ? newClubs : [];
+    const summaryLines = [];
+    if (newRecords.length > 0) summaryLines.push(`• 신규 등록: ${newRecords.length}명`);
+    if (willUpdateCount > 0) {
+      summaryLines.push(`• 기존 선수 업데이트: ${willUpdateCount}명`);
+    } else if (updateRecords.length > 0) {
+      summaryLines.push(`• 중복 제외: ${updateRecords.length}명`);
+    }
+    if (clubsToCreate.length > 0) {
+      summaryLines.push(
+        `• 신규 클럽 자동 등록: ${clubsToCreate.length}개 (${clubsToCreate.slice(0, 5).join(', ')}${
+          clubsToCreate.length > 5 ? ' 외' : ''
+        })`
+      );
+    }
+
     confirmAction(
       t('importConfirmTitle'),
-      t('importConfirmMsg')
-        .replace('{count}', String(newRecords.length))
-        .replace('{club}', getDisplayClubName(targetClub, t)),
-      () => {
+      `${summaryLines.join('\n')}\n\n선수 관리 DB에 일괄 반영하시겠습니까?`,
+      async () => {
+        if (clubsToCreate.length > 0 && setGlobalClubs) {
+          await setGlobalClubs((serverClubs) => [...(serverClubs || []), ...clubsToCreate]);
+        }
         if (setGlobalPlayers) {
-          setGlobalPlayers(sortPlayers([...normalizedPlayers, ...newRecords]));
+          await setGlobalPlayers((serverPlayers) => {
+            const base = [
+              ...(serverPlayers || []).map(normalizePlayerRecord).filter((p) => p.name)
+            ];
+            const idxMap = new Map();
+            base.forEach((p, idx) => idxMap.set(normalizeName(p.name), idx));
+
+            if (bulkDuplicateMode === 'update') {
+              updateRecords.forEach((rec) => {
+                const key = normalizeName(rec.name);
+                const idx = idxMap.get(key);
+                if (idx !== undefined) {
+                  const prev = base[idx];
+                  base[idx] = normalizePlayerRecord({
+                    ...prev,
+                    ...rec,
+                    detailRating: rec.detailRating || prev.detailRating || '',
+                    note: rec.note || prev.note || '',
+                    teamName: rec.teamName || prev.teamName || '',
+                    pin: rec.pin || prev.pin || prev.scorerPin || '',
+                    scorerPin: rec.scorerPin || prev.scorerPin || prev.pin || '',
+                    isScorer: prev.isScorer,
+                    scorerScope: prev.scorerScope
+                  });
+                }
+              });
+            }
+
+            newRecords.forEach((rec) => {
+              const key = normalizeName(rec.name);
+              if (!idxMap.has(key)) {
+                idxMap.set(key, base.length);
+                base.push(rec);
+              }
+            });
+
+            return sortPlayers(base);
+          });
         }
         setPasteText('');
         setPasteModalVisible(false);
+        showNotice(
+          t('notice'),
+          `일괄 추가 완료 — 신규 ${newRecords.length}명${
+            willUpdateCount > 0 ? ` · 업데이트 ${willUpdateCount}명` : ''
+          }${clubsToCreate.length > 0 ? ` · 신규 클럽 ${clubsToCreate.length}개` : ''}`
+        );
       },
       t('addBtn'),
       t('cancel')
@@ -617,7 +1065,7 @@ export function PlayerManagerScreen(props) {
           })}
         </ScrollView>
 
-        {/* 운영자 전용 상단 액션 바: [+ 새 선수 등록] 새 창 열기 + [일괄 추가] */}
+        {/* 운영자 전용 상단 액션 바: [+ 새 선수 등록] + [일괄 추가] + [선택 삭제] */}
         {canManage && (
           <View style={{ marginBottom: 12 }}>
             <Text style={styles.addingToClubHint}>
@@ -645,11 +1093,114 @@ export function PlayerManagerScreen(props) {
                     elevation: 0
                   }
                 ]}
-                onPress={() => setPasteModalVisible(true)}
+                onPress={openBulkPasteModal}
               >
-                <Text style={[styles.genBtnText, { fontSize: 14, color: '#0F172A' }]}>{t('import')}</Text>
+                <Text style={[styles.genBtnText, { fontSize: 14, color: '#0F172A' }]}>
+                  {t('import')}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.genBtn,
+                  {
+                    flex: 1,
+                    paddingVertical: 13,
+                    backgroundColor: isSelectMode ? '#DC2626' : '#FEF2F2',
+                    borderWidth: 1,
+                    borderColor: isSelectMode ? '#DC2626' : '#FECACA',
+                    shadowOpacity: 0,
+                    elevation: 0
+                  }
+                ]}
+                onPress={handleToggleSelectMode}
+              >
+                <Text
+                  style={[
+                    styles.genBtnText,
+                    { fontSize: 14, color: isSelectMode ? '#FFFFFF' : '#DC2626' }
+                  ]}
+                >
+                  {isSelectMode ? '선택 종료' : '선택 삭제'}
+                </Text>
               </TouchableOpacity>
             </View>
+          </View>
+        )}
+
+        {/* 선택 삭제 모드 전용 일괄 제어 바 */}
+        {canManage && isSelectMode && (
+          <View
+            style={{
+              backgroundColor: '#FEF2F2',
+              borderWidth: 1,
+              borderColor: '#FECACA',
+              borderRadius: 12,
+              padding: 12,
+              marginBottom: 12,
+              flexDirection: 'row',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8
+            }}
+          >
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+              <TouchableOpacity
+                style={{
+                  backgroundColor: isAllFilteredSelected ? '#2563EB' : '#FFFFFF',
+                  borderWidth: 1,
+                  borderColor: isAllFilteredSelected ? '#2563EB' : '#CBD5E1',
+                  paddingVertical: 6,
+                  paddingHorizontal: 10,
+                  borderRadius: 8
+                }}
+                onPress={handleToggleSelectAllFiltered}
+              >
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '700',
+                    color: isAllFilteredSelected ? '#FFFFFF' : '#334155'
+                  }}
+                >
+                  {isAllFilteredSelected
+                    ? `현재 목록 전체 해제 (${filteredPlayers.length})`
+                    : `현재 목록 전체 선택 (${filteredPlayers.length})`}
+                </Text>
+              </TouchableOpacity>
+              {selectedPlayerKeys.length > 0 && (
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#FFFFFF',
+                    borderWidth: 1,
+                    borderColor: '#CBD5E1',
+                    paddingVertical: 6,
+                    paddingHorizontal: 10,
+                    borderRadius: 8
+                  }}
+                  onPress={() => setSelectedPlayerKeys([])}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: '#475569' }}>
+                    선택 초기화
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            <TouchableOpacity
+              disabled={selectedPlayerKeys.length === 0}
+              style={{
+                backgroundColor: selectedPlayerKeys.length > 0 ? '#DC2626' : '#FCA5A5',
+                paddingVertical: 7,
+                paddingHorizontal: 14,
+                borderRadius: 8
+              }}
+              onPress={handleDeleteSelectedPlayers}
+            >
+              <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
+                선택한 {selectedPlayerKeys.length}명 삭제
+              </Text>
+            </TouchableOpacity>
           </View>
         )}
 
@@ -725,138 +1276,176 @@ export function PlayerManagerScreen(props) {
             </Text>
           </View>
         ) : (
-          filteredPlayers.map((player, idx) => (
-            <View key={`${player.name}_${idx}`} style={styles.playerDbCard}>
-              <View style={{ flex: 1, paddingRight: 8 }}>
-                <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                  <Text style={{ fontSize: 13, color: '#888', width: 26 }}>{idx + 1}.</Text>
+          filteredPlayers.map((player, idx) => {
+            const pKey = normalizeName(player.name);
+            const isChecked = isSelectMode && selectedKeySet.has(pKey);
+            const CardWrap = isSelectMode ? TouchableOpacity : View;
 
-                  {/* 소속 클럽 배지 */}
+            return (
+              <CardWrap
+                key={`${player.name}_${idx}`}
+                activeOpacity={0.75}
+                onPress={isSelectMode ? () => handleToggleSelectPlayer(player) : undefined}
+                style={[
+                  styles.playerDbCard,
+                  isChecked && {
+                    borderColor: '#DC2626',
+                    backgroundColor: '#FEF2F2'
+                  }
+                ]}
+              >
+                {/* 선택 삭제 모드 체크박스 */}
+                {isSelectMode && (
                   <View
                     style={{
-                      backgroundColor: '#f1f3f4',
-                      paddingVertical: 3,
-                      paddingHorizontal: 8,
-                      borderRadius: 6
+                      width: 22,
+                      height: 22,
+                      borderRadius: 6,
+                      borderWidth: 2,
+                      borderColor: isChecked ? '#DC2626' : '#94A3B8',
+                      backgroundColor: isChecked ? '#DC2626' : '#FFFFFF',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      marginRight: 10
                     }}
                   >
-                    <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#555' }}>
-                      {getDisplayClubName(player.club, t)}
-                    </Text>
+                    {isChecked && (
+                      <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>✓</Text>
+                    )}
                   </View>
+                )}
 
-                  {/* 이름(부수) 표시 (선수 DB: 박상일(6부) / 대진표: 박상일(6)) */}
-                  <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#222' }}>
-                    {formatPlayerDbLabel(player)}
-                  </Text>
-                  <View
-                    style={{
-                      backgroundColor: player.gender === 'female' ? '#FCE7F3' : '#EFF6FF',
-                      paddingVertical: 2,
-                      paddingHorizontal: 6,
-                      borderRadius: 6
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 10,
-                        fontWeight: '700',
-                        color: player.gender === 'female' ? '#BE185D' : '#1D4ED8'
-                      }}
-                    >
-                      {player.gender === 'female' ? '여' : '남'}
-                    </Text>
-                  </View>
+                <View style={{ flex: 1, paddingRight: 8 }}>
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                    <Text style={{ fontSize: 13, color: '#888', width: 26 }}>{idx + 1}.</Text>
 
-                  {/* 팀명 배지 (입력된 경우) */}
-                  {Boolean(player.teamName) && (
-                    <View style={styles.teamBadge}>
-                      <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#7B1FA2' }}>
-                        {player.teamName}
-                      </Text>
-                    </View>
-                  )}
-
-                  {/* 세부 부수 배지 (운영자 이상에게만 노출) */}
-                  {canManage && Boolean(player.detailRating) && (
-                    <View style={styles.ratingSecretBadge}>
-                      <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#E65100' }}>
-                        {t('detailBadge', { val: player.detailRating })}
-                      </Text>
-                    </View>
-                  )}
-
-                  {/* 지정 진행자 배지 (운영자 이상에게만 노출) */}
-                  {canManage && player.isScorer && (
+                    {/* 소속 클럽 배지 */}
                     <View
                       style={{
-                        backgroundColor: '#E8F5E9',
-                        borderWidth: 1,
-                        borderColor: '#81C784',
-                        paddingVertical: 2,
-                        paddingHorizontal: 7,
+                        backgroundColor: '#f1f3f4',
+                        paddingVertical: 3,
+                        paddingHorizontal: 8,
                         borderRadius: 6
                       }}
                     >
-                      <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#2E7D32' }}>
-                        {player.scorerScope === 'own' ? t('scorerBadgeOwn') : t('scorerBadgeAll')}
+                      <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#555' }}>
+                        {getDisplayClubName(player.club, t)}
                       </Text>
                     </View>
+
+                    {/* 이름(부수) 표시 (선수 DB: 박상일(6부) / 대진표: 박상일(6)) */}
+                    <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#222' }}>
+                      {formatPlayerDbLabel(player)}
+                    </Text>
+                    <View
+                      style={{
+                        backgroundColor: player.gender === 'female' ? '#FCE7F3' : '#EFF6FF',
+                        paddingVertical: 2,
+                        paddingHorizontal: 6,
+                        borderRadius: 6
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 10,
+                          fontWeight: '700',
+                          color: player.gender === 'female' ? '#BE185D' : '#1D4ED8'
+                        }}
+                      >
+                        {player.gender === 'female' ? '여' : '남'}
+                      </Text>
+                    </View>
+
+                    {/* 팀명 배지 (입력된 경우) */}
+                    {Boolean(player.teamName) && (
+                      <View style={styles.teamBadge}>
+                        <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#7B1FA2' }}>
+                          {player.teamName}
+                        </Text>
+                      </View>
+                    )}
+
+                    {/* 세부 부수 배지 (운영자 이상에게만 노출) */}
+                    {canManage && Boolean(player.detailRating) && (
+                      <View style={styles.ratingSecretBadge}>
+                        <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#E65100' }}>
+                          {t('detailBadge', { val: player.detailRating })}
+                        </Text>
+                      </View>
+                    )}
+
+                    {/* 지정 진행자 배지 (운영자 이상에게만 노출) */}
+                    {canManage && player.isScorer && (
+                      <View
+                        style={{
+                          backgroundColor: '#E8F5E9',
+                          borderWidth: 1,
+                          borderColor: '#81C784',
+                          paddingVertical: 2,
+                          paddingHorizontal: 7,
+                          borderRadius: 6
+                        }}
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#2E7D32' }}>
+                          {player.scorerScope === 'own' ? t('scorerBadgeOwn') : t('scorerBadgeAll')}
+                        </Text>
+                      </View>
+                    )}
+                  </View>
+
+                  {/* 비고 메모 (입력된 경우) */}
+                  {Boolean(player.note) && (
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        color: '#666',
+                        marginTop: 4,
+                        marginLeft: 32
+                      }}
+                    >
+                      📝 {player.note}
+                    </Text>
                   )}
                 </View>
 
-                {/* 비고 메모 (입력된 경우) */}
-                {Boolean(player.note) && (
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      color: '#666',
-                      marginTop: 4,
-                      marginLeft: 32
-                    }}
-                  >
-                    📝 {player.note}
-                  </Text>
+                {/* 수정 / 삭제 버튼 (선택 모드가 아닐 때만 노출) */}
+                {canManage && !isSelectMode && (
+                  <View style={{ flexDirection: 'row', gap: 6 }}>
+                    <TouchableOpacity
+                      style={{
+                        paddingVertical: 6,
+                        paddingHorizontal: 11,
+                        borderRadius: 6,
+                        backgroundColor: '#eef4fd',
+                        borderWidth: 1,
+                        borderColor: '#c6dafc'
+                      }}
+                      onPress={() => openEditPlayerModal(player)}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#1A73E8' }}>
+                        {t('edit')}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={{
+                        paddingVertical: 6,
+                        paddingHorizontal: 11,
+                        borderRadius: 6,
+                        backgroundColor: '#FDECEA',
+                        borderWidth: 1,
+                        borderColor: '#f5c2c7'
+                      }}
+                      onPress={() => handleDeletePlayer(player)}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#D93025' }}>
+                        {t('delete')}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
                 )}
-              </View>
-
-              {/* 수정 / 삭제 버튼 (운영자 이상) */}
-              {canManage && (
-                <View style={{ flexDirection: 'row', gap: 6 }}>
-                  <TouchableOpacity
-                    style={{
-                      paddingVertical: 6,
-                      paddingHorizontal: 11,
-                      borderRadius: 6,
-                      backgroundColor: '#eef4fd',
-                      borderWidth: 1,
-                      borderColor: '#c6dafc'
-                    }}
-                    onPress={() => openEditPlayerModal(player)}
-                  >
-                    <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#1A73E8' }}>
-                      {t('edit')}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={{
-                      paddingVertical: 6,
-                      paddingHorizontal: 11,
-                      borderRadius: 6,
-                      backgroundColor: '#FDECEA',
-                      borderWidth: 1,
-                      borderColor: '#f5c2c7'
-                    }}
-                    onPress={() => handleDeletePlayer(player)}
-                  >
-                    <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#D93025' }}>
-                      {t('delete')}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              )}
-            </View>
-          ))
+              </CardWrap>
+            );
+          })
         )}
       </ScrollView>
 
@@ -1245,7 +1834,7 @@ export function PlayerManagerScreen(props) {
                 onChangeText={setInputNote}
               />
 
-              {/* 6. 연락처 및 진행자 권한·PIN 설정 (운영자 전용) */}
+              {/* 6. 진행자 권한·PIN 설정 (운영자 전용) */}
               {canManage && (
                 <View
                   style={{
@@ -1261,8 +1850,6 @@ export function PlayerManagerScreen(props) {
                   <Text style={[styles.fieldLabel, { color: '#2E7D32' }]}>
                     {t('playerScorerSecTitle')}
                   </Text>
-
-
 
                   <TouchableOpacity
                     style={{
@@ -1418,7 +2005,9 @@ export function PlayerManagerScreen(props) {
         </View>
       </Modal>
 
-      {/* 일괄 추가 모달 */}
+      {/* ======================================================== */}
+      {/* 일괄 추가 모달 (새 선수 등록 항목과 완전 연동 + 실시간 미리보기) */}
+      {/* ======================================================== */}
       <Modal
         visible={pasteModalVisible}
         transparent
@@ -1426,23 +2015,441 @@ export function PlayerManagerScreen(props) {
         onRequestClose={() => setPasteModalVisible(false)}
       >
         <View style={styles.modalBg}>
-          <View style={styles.modalBox}>
-            <Text style={{ fontSize: 17, fontWeight: 'bold', marginBottom: 8 }}>
-              {t('pasteModalTitle')} ({activeTargetClubLabel})
+          <View style={[styles.modalBox, { maxWidth: 580, maxHeight: '90%', padding: 20 }]}>
+            <Text style={{ fontSize: 17, fontWeight: 'bold', color: '#0F172A', marginBottom: 4 }}>
+              {t('pasteModalTitle')} (새 선수 등록 연동)
             </Text>
-            <Text style={{ fontSize: 12, color: '#666', lineHeight: 18, marginBottom: 12 }}>
-              {t('pasteModalDesc')}
+            <Text style={{ fontSize: 12, color: '#64748B', lineHeight: 18, marginBottom: 12 }}>
+              엑셀·CSV(이름,부수,클럽,팀,성별,PIN,세부부수,비고) 또는 카톡 명단(홍길동6, 2이순신)을 붙여넣으면 자동 인식합니다. 누락된 항목은 아래 기본값이 적용됩니다.
             </Text>
-            <TextInput
-              style={[styles.textAreaInput, { minHeight: 120 }]}
-              multiline
-              placeholder={t('pastePlaceholder')}
-              value={pasteText}
-              onChangeText={setPasteText}
-            />
+
+            <ScrollView
+              showsVerticalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              style={{ marginBottom: 12 }}
+            >
+              {/* 1. 입력 형식 선택 */}
+              <Text style={styles.fieldLabel}>입력 형식</Text>
+              <View style={[styles.radioGroup, { marginBottom: 12 }]}>
+                {[
+                  { key: 'auto', label: '자동 판별' },
+                  { key: 'structured', label: '표/CSV (줄당 1명)' },
+                  { key: 'legacy', label: '간편 명단 (카톡)' }
+                ].map((opt) => (
+                  <TouchableOpacity
+                    key={opt.key}
+                    style={[
+                      styles.radioBtn,
+                      { paddingVertical: 8 },
+                      bulkInputMode === opt.key && styles.radioBtnActive
+                    ]}
+                    onPress={() => setBulkInputMode(opt.key)}
+                  >
+                    <Text
+                      style={[
+                        styles.radioText,
+                        { fontSize: 12 },
+                        bulkInputMode === opt.key && styles.radioTextActive
+                      ]}
+                    >
+                      {opt.label}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+
+              {/* 2. 기본값 설정 (텍스트에 해당 열이 없을 때 적용) */}
+              <View
+                style={{
+                  backgroundColor: '#F8FAFC',
+                  borderWidth: 1,
+                  borderColor: '#E2E8F0',
+                  borderRadius: 12,
+                  padding: 12,
+                  marginBottom: 12
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#1E293B', marginBottom: 8 }}>
+                  ⚙️ 기본값 설정 (명단에 없는 항목에 자동 적용)
+                </Text>
+
+                {/* 기본 성별 */}
+                <Text style={styles.fieldLabel}>기본 성별</Text>
+                <View style={[styles.radioGroup, { marginBottom: 10 }]}>
+                  <TouchableOpacity
+                    style={[
+                      styles.radioBtn,
+                      { paddingVertical: 7 },
+                      bulkDefaultGender === 'male' && styles.radioBtnActive
+                    ]}
+                    onPress={() => setBulkDefaultGender('male')}
+                  >
+                    <Text
+                      style={[
+                        styles.radioText,
+                        { fontSize: 12 },
+                        bulkDefaultGender === 'male' && styles.radioTextActive
+                      ]}
+                    >
+                      남자
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[
+                      styles.radioBtn,
+                      { paddingVertical: 7 },
+                      bulkDefaultGender === 'female' && styles.radioBtnActive
+                    ]}
+                    onPress={() => setBulkDefaultGender('female')}
+                  >
+                    <Text
+                      style={[
+                        styles.radioText,
+                        { fontSize: 12 },
+                        bulkDefaultGender === 'female' && styles.radioTextActive
+                      ]}
+                    >
+                      여자
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                {/* 기본 부수 */}
+                <Text style={styles.fieldLabel}>기본 부수 (명단에 부수가 없을 때)</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={{ marginBottom: 10 }}
+                  contentContainerStyle={{ gap: 5, alignItems: 'center', paddingVertical: 2 }}
+                >
+                  <TouchableOpacity
+                    style={[
+                      styles.smallTag,
+                      { marginRight: 0, paddingVertical: 5, paddingHorizontal: 10 },
+                      bulkDefaultGrade === null && { backgroundColor: '#64748B', borderColor: '#64748B' }
+                    ]}
+                    onPress={() => {
+                      setBulkDefaultGrade(null);
+                      setBulkDefaultGradePlus(false);
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '700',
+                        color: bulkDefaultGrade === null ? '#FFFFFF' : '#475569'
+                      }}
+                    >
+                      미지정
+                    </Text>
+                  </TouchableOpacity>
+                  {PLAYER_GRADES.map((g) => {
+                    const active = bulkDefaultGrade === g.value;
+                    return (
+                      <TouchableOpacity
+                        key={`bdg-${g.value}`}
+                        style={[
+                          styles.smallTag,
+                          { marginRight: 0, paddingVertical: 5, paddingHorizontal: 10 },
+                          active && { backgroundColor: '#2563EB', borderColor: '#2563EB' }
+                        ]}
+                        onPress={() => setBulkDefaultGrade(g.value)}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: '700',
+                            color: active ? '#FFFFFF' : '#475569'
+                          }}
+                        >
+                          {g.label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                  <TouchableOpacity
+                    style={[
+                      styles.smallTag,
+                      {
+                        marginRight: 0,
+                        paddingVertical: 5,
+                        paddingHorizontal: 12,
+                        borderColor: '#DC2626',
+                        backgroundColor: bulkDefaultGradePlus ? '#DC2626' : '#FEF2F2'
+                      }
+                    ]}
+                    onPress={() => {
+                      if (bulkDefaultGrade === null) setBulkDefaultGrade(6);
+                      setBulkDefaultGradePlus((v) => !v);
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 12,
+                        fontWeight: '800',
+                        color: bulkDefaultGradePlus ? '#FFFFFF' : '#DC2626'
+                      }}
+                    >
+                      {bulkDefaultGradePlus ? '✓ +' : '+'}
+                    </Text>
+                  </TouchableOpacity>
+                </ScrollView>
+
+                {/* 기본 소속 클럽 */}
+                <Text style={styles.fieldLabel}>기본 소속 클럽</Text>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={{ marginBottom: 6 }}
+                  contentContainerStyle={{ gap: 5, alignItems: 'center' }}
+                >
+                  {allClubs.map((cKey) => {
+                    const label = getDisplayClubName(cKey, t);
+                    const isCurrent =
+                      (cKey === DEFAULT_CLUB_KEY && !bulkDefaultClub.trim()) ||
+                      bulkDefaultClub.trim() === cKey;
+                    return (
+                      <TouchableOpacity
+                        key={`bdc-${cKey}`}
+                        style={[
+                          styles.smallTag,
+                          { marginRight: 0, paddingVertical: 5, paddingHorizontal: 10 },
+                          isCurrent && { backgroundColor: '#2563EB', borderColor: '#2563EB' }
+                        ]}
+                        onPress={() => setBulkDefaultClub(cKey === DEFAULT_CLUB_KEY ? '' : cKey)}
+                      >
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: '700',
+                            color: isCurrent ? '#FFFFFF' : '#475569'
+                          }}
+                        >
+                          {label}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+                <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
+                  <TextInput
+                    style={[styles.input, { flex: 1, marginRight: 0, minHeight: 38, fontSize: 13, backgroundColor: '#FFFFFF' }]}
+                    placeholder="기본 클럽 직접 입력"
+                    placeholderTextColor="#94A3B8"
+                    value={bulkDefaultClub}
+                    onChangeText={setBulkDefaultClub}
+                  />
+                  <TextInput
+                    style={[styles.input, { flex: 1, marginRight: 0, minHeight: 38, fontSize: 13, backgroundColor: '#FFFFFF' }]}
+                    placeholder="기본 팀명 (선택)"
+                    placeholderTextColor="#94A3B8"
+                    value={bulkDefaultTeam}
+                    onChangeText={setBulkDefaultTeam}
+                  />
+                </View>
+
+                {/* 신규 클럽 자동 등록 & 중복 처리 옵션 */}
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                  <TouchableOpacity
+                    style={{
+                      flex: 1,
+                      minWidth: 160,
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      backgroundColor: bulkAutoAddClubs ? '#ECFDF5' : '#FFFFFF',
+                      borderWidth: 1,
+                      borderColor: bulkAutoAddClubs ? '#6EE7B7' : '#CBD5E1',
+                      borderRadius: 8,
+                      paddingVertical: 7,
+                      paddingHorizontal: 10
+                    }}
+                    onPress={() => setBulkAutoAddClubs((v) => !v)}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '700',
+                        color: bulkAutoAddClubs ? '#047857' : '#64748B'
+                      }}
+                    >
+                      신규 클럽 자동 등록
+                    </Text>
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '800',
+                        color: bulkAutoAddClubs ? '#047857' : '#94A3B8'
+                      }}
+                    >
+                      {bulkAutoAddClubs ? 'ON' : 'OFF'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={{
+                      flex: 1,
+                      minWidth: 160,
+                      flexDirection: 'row',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      backgroundColor: bulkDuplicateMode === 'update' ? '#EFF6FF' : '#FFFFFF',
+                      borderWidth: 1,
+                      borderColor: bulkDuplicateMode === 'update' ? '#93C5FD' : '#CBD5E1',
+                      borderRadius: 8,
+                      paddingVertical: 7,
+                      paddingHorizontal: 10
+                    }}
+                    onPress={() =>
+                      setBulkDuplicateMode((prev) => (prev === 'skip' ? 'update' : 'skip'))
+                    }
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#334155' }}>
+                      중복 선수 처리
+                    </Text>
+                    <Text
+                      style={{
+                        fontSize: 11,
+                        fontWeight: '800',
+                        color: bulkDuplicateMode === 'update' ? '#1D4ED8' : '#64748B'
+                      }}
+                    >
+                      {bulkDuplicateMode === 'update' ? '정보 업데이트' : '건너뛰기'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              {/* 3. 명단 입력 영역 */}
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+                <Text style={[styles.fieldLabel, { marginBottom: 0 }]}>선수 명단 붙여넣기</Text>
+                {pasteText.length > 0 && (
+                  <TouchableOpacity onPress={() => setPasteText('')}>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#64748B' }}>내용 지우기</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+              <TextInput
+                style={[styles.textAreaInput, { minHeight: 130, marginBottom: 10, fontSize: 13 }]}
+                multiline
+                placeholder={
+                  'CSV 예시:\n이름,부수,클럽,팀,성별\n김민준,3부,백제탁구클럽,번개스매시,남\n이서연,5+부,백제탁구클럽,번개스매시,여\n\n또는 간편 입력:\n홍길동6, 2이순신 3강감찬'
+                }
+                placeholderTextColor="#94A3B8"
+                value={pasteText}
+                onChangeText={setPasteText}
+              />
+
+              {/* 4. 실시간 파싱 미리보기 */}
+              {bulkParsePreview.parsedTotal > 0 && (
+                <View
+                  style={{
+                    backgroundColor: '#EFF6FF',
+                    borderWidth: 1,
+                    borderColor: '#BFDBFE',
+                    borderRadius: 10,
+                    padding: 10
+                  }}
+                >
+                  <View
+                    style={{
+                      flexDirection: 'row',
+                      flexWrap: 'wrap',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 6,
+                      marginBottom: 8
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#1D4ED8' }}>
+                      📋 미리보기 ({bulkParsePreview.resolvedMode === 'structured' ? '표/CSV' : '간편 명단'}) · 총 {bulkParsePreview.parsedTotal}명
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                      <View style={{ backgroundColor: '#DCFCE7', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 }}>
+                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#15803D' }}>
+                          신규 {bulkParsePreview.newRecords.length}명
+                        </Text>
+                      </View>
+                      {bulkParsePreview.updateRecords.length > 0 && (
+                        <View style={{ backgroundColor: '#FEF3C7', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 }}>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#B45309' }}>
+                            중복 {bulkParsePreview.updateRecords.length}명 ({bulkDuplicateMode === 'update' ? '업데이트' : '제외'})
+                          </Text>
+                        </View>
+                      )}
+                      {bulkAutoAddClubs && bulkParsePreview.newClubs.length > 0 && (
+                        <View style={{ backgroundColor: '#F3E8FF', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999 }}>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#7C3AED' }}>
+                            신규 클럽 +{bulkParsePreview.newClubs.length}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                  </View>
+
+                  <View style={{ maxHeight: 150 }}>
+                    <ScrollView nestedScrollEnabled showsVerticalScrollIndicator>
+                      {bulkParsePreview.allParsed.slice(0, 50).map((item, idx) => (
+                        <View
+                          key={`prev-${item.name}-${idx}`}
+                          style={{
+                            flexDirection: 'row',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            backgroundColor: '#FFFFFF',
+                            borderRadius: 7,
+                            paddingVertical: 5,
+                            paddingHorizontal: 8,
+                            marginBottom: 4,
+                            borderWidth: 1,
+                            borderColor: item._status === 'duplicate' ? '#FDE68A' : '#E2E8F0'
+                          }}
+                        >
+                          <Text
+                            numberOfLines={1}
+                            style={{ flex: 1, fontSize: 12, color: '#0F172A', fontWeight: '600' }}
+                          >
+                            {idx + 1}. [{getDisplayClubName(item.club, t)}] {formatPlayerDbLabel(item)} ·{' '}
+                            {item.gender === 'female' ? '여' : '남'}
+                            {item.teamName ? ` · ${item.teamName}` : ''}
+                            {item.pin ? ` · PIN` : ''}
+                          </Text>
+                          <Text
+                            style={{
+                              fontSize: 10,
+                              fontWeight: '700',
+                              marginLeft: 6,
+                              color:
+                                item._status === 'new'
+                                  ? '#15803D'
+                                  : bulkDuplicateMode === 'update'
+                                  ? '#1D4ED8'
+                                  : '#B45309'
+                            }}
+                          >
+                            {item._status === 'new'
+                              ? '신규'
+                              : bulkDuplicateMode === 'update'
+                              ? '업데이트'
+                              : '중복제외'}
+                          </Text>
+                        </View>
+                      ))}
+                      {bulkParsePreview.allParsed.length > 50 && (
+                        <Text style={{ fontSize: 11, color: '#64748B', textAlign: 'center', paddingVertical: 4 }}>
+                          외 {bulkParsePreview.allParsed.length - 50}명 더 있음 (전체 일괄 반영됨)
+                        </Text>
+                      )}
+                    </ScrollView>
+                  </View>
+                </View>
+              )}
+            </ScrollView>
+
+            {/* 하단 취소 / 추가하기 버튼 */}
             <View style={{ flexDirection: 'row', gap: 10 }}>
               <TouchableOpacity
-                style={[styles.genBtn, { flex: 1, backgroundColor: '#e0e0e0', paddingVertical: 12 }]}
+                style={[styles.genBtn, { flex: 1, backgroundColor: '#e0e0e0', paddingVertical: 12, shadowOpacity: 0, elevation: 0 }]}
                 onPress={() => setPasteModalVisible(false)}
               >
                 <Text style={[styles.genBtnText, { color: '#333', fontSize: 14 }]}>
@@ -1453,7 +2460,16 @@ export function PlayerManagerScreen(props) {
                 style={[styles.genBtn, { flex: 2, backgroundColor: '#34A853', paddingVertical: 12 }]}
                 onPress={handleBulkPaste}
               >
-                <Text style={[styles.genBtnText, { fontSize: 14 }]}>{t('addBtn')}</Text>
+                <Text style={[styles.genBtnText, { fontSize: 14 }]}>
+                  {bulkParsePreview.newRecords.length +
+                    (bulkDuplicateMode === 'update' ? bulkParsePreview.updateRecords.length : 0) >
+                  0
+                    ? `${
+                        bulkParsePreview.newRecords.length +
+                        (bulkDuplicateMode === 'update' ? bulkParsePreview.updateRecords.length : 0)
+                      }명 일괄 추가하기`
+                    : t('addBtn')}
+                </Text>
               </TouchableOpacity>
             </View>
           </View>
