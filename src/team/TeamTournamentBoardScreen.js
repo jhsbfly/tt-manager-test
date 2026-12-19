@@ -5,7 +5,10 @@ import {
   Text,
   TouchableOpacity,
   ScrollView,
+  Modal,
+  TextInput,
   Alert,
+  Platform,
   ActivityIndicator,
   StyleSheet,
 } from 'react-native';
@@ -126,6 +129,10 @@ export default function TeamTournamentBoardScreen({
   const [lastSyncedAt, setLastSyncedAt] = useState(Date.now());
   const [nowMs, setNowMs] = useState(Date.now());
   const [toastMsg, setToastMsg] = useState('');
+  const [renameTargetGroup, setRenameTargetGroup] = useState(null); // { groupId, groupName }
+  const [renameGroupInput, setRenameGroupInput] = useState('');
+  const [savingGroupName, setSavingGroupName] = useState(false);
+  const [localGroupNames, setLocalGroupNames] = useState({});
 
   // 관전자용 실시간 구독 토글 (기본 false -> getDoc 수동 새로고침으로 읽기 80% 이상 절감)
   const [viewerLiveSync, setViewerLiveSync] = useState(false);
@@ -511,6 +518,76 @@ export default function TeamTournamentBoardScreen({
     executeCreate();
   };
 
+  const getGroupDisplayName = (group) =>
+    localGroupNames[group?.groupId] || group?.groupName || '';
+
+  const openRenameTeamGroupModal = (group) => {
+    if (!userScope.canManageExceptions || !group?.groupId) return;
+    setRenameTargetGroup({
+      groupId: group.groupId,
+      groupName: getGroupDisplayName(group),
+    });
+    setRenameGroupInput(getGroupDisplayName(group));
+  };
+
+  const handleSaveTeamGroupName = async () => {
+    if (!userScope.canManageExceptions || !renameTargetGroup || savingGroupName) return;
+    const trimmed = renameGroupInput.trim();
+    if (!trimmed) {
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.alert('새 조 이름을 입력해 주세요.');
+      } else {
+        Alert.alert('입력 확인', '새 조 이름을 입력해 주세요.');
+      }
+      return;
+    }
+    if (trimmed === renameTargetGroup.groupName) {
+      setRenameTargetGroup(null);
+      return;
+    }
+    const isDup = groups.some(
+      (g) => g.groupId !== renameTargetGroup.groupId && getGroupDisplayName(g).trim() === trimmed
+    );
+    if (isDup) {
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.alert('이미 같은 이름의 조가 있습니다. 다른 이름을 입력해 주세요.');
+      } else {
+        Alert.alert('중복 확인', '이미 같은 이름의 조가 있습니다. 다른 이름을 입력해 주세요.');
+      }
+      return;
+    }
+
+    setSavingGroupName(true);
+    try {
+      const assignRef = doc(db, 'tournaments', tournamentId, 'group_assignments', structureId);
+      const snap = await getDoc(assignRef);
+      const baseGroups =
+        snap.exists() && Array.isArray(snap.data()?.groups) ? snap.data().groups : groups;
+      const nextGroups = baseGroups.map((g) =>
+        g.groupId === renameTargetGroup.groupId ? { ...g, groupName: trimmed } : g
+      );
+      await setDoc(
+        assignRef,
+        {
+          groups: nextGroups,
+          updatedAt: serverTimestamp(),
+        },
+        { merge: true }
+      );
+      setLocalGroupNames((prev) => ({ ...prev, [renameTargetGroup.groupId]: trimmed }));
+      setRenameTargetGroup(null);
+      showToast(`✓ 조 이름이 "${trimmed}"(으)로 변경되었습니다.`);
+    } catch (err) {
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        window.alert(`조 이름 변경 실패: ${err.message}`);
+      } else {
+        Alert.alert('오류', err.message);
+      }
+    } finally {
+      setSavingGroupName(false);
+    }
+  };
+
   const handleToggleLock = async () => {
     if (!userScope.canManageExceptions) return;
     await setDoc(
@@ -652,8 +729,16 @@ export default function TeamTournamentBoardScreen({
             return (
               <View key={group.groupId} style={styles.groupCard}>
                 <View style={styles.groupHeader}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <Text style={styles.groupTitle}>{group.groupName}</Text>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}>
+                    <Text style={styles.groupTitle}>{getGroupDisplayName(group)}</Text>
+                    {userScope.canManageExceptions && (
+                      <TouchableOpacity
+                        style={styles.groupRenameBtn}
+                        onPress={() => openRenameTeamGroupModal(group)}
+                      >
+                        <Text style={styles.groupRenameTxt}>✏️ 이름수정</Text>
+                      </TouchableOpacity>
+                    )}
                     {isMyPinGroup && (
                       <Text style={styles.myGroupBadge}>내 조 · 입력가능</Text>
                     )}
@@ -734,7 +819,7 @@ export default function TeamTournamentBoardScreen({
                       <TouchableOpacity
                         style={styles.bulkLockBtn}
                         onPress={() =>
-                          handleBulkGroupLock(group.groupId, group.groupName, 'lock_completed')
+                          handleBulkGroupLock(group.groupId, getGroupDisplayName(group), 'lock_completed')
                         }
                       >
                         <Text style={styles.bulkLockTxt}>🔒 완료경기 일괄잠금</Text>
@@ -742,7 +827,7 @@ export default function TeamTournamentBoardScreen({
                       <TouchableOpacity
                         style={styles.bulkUnlockBtn}
                         onPress={() =>
-                          handleBulkGroupLock(group.groupId, group.groupName, 'unlock_all')
+                          handleBulkGroupLock(group.groupId, getGroupDisplayName(group), 'unlock_all')
                         }
                       >
                         <Text style={styles.bulkUnlockTxt}>🔓 조 전체 잠금해제</Text>
@@ -803,7 +888,7 @@ export default function TeamTournamentBoardScreen({
                       <TouchableOpacity
                         style={styles.matchScoreRow}
                         onPress={() =>
-                          handleOpenMatchModal('league', m, null, null, `${group.groupName} 예선`)
+                          handleOpenMatchModal('league', m, null, null, `${getGroupDisplayName(group)} 예선`)
                         }
                       >
                         <Text
@@ -1018,6 +1103,51 @@ export default function TeamTournamentBoardScreen({
           onClose={() => setShowExceptionModal(false)}
         />
       )}
+      {userScope.canManageExceptions && renameTargetGroup && (
+        <Modal
+          visible={true}
+          transparent
+          animationType="fade"
+          onRequestClose={() => !savingGroupName && setRenameTargetGroup(null)}
+        >
+          <View style={styles.renameModalBg}>
+            <View style={styles.renameModalCard}>
+              <Text style={styles.renameModalTitle}>✏️ 조 이름 수정</Text>
+              <Text style={styles.renameModalDesc}>
+                진행 중인 단체전 경기와 점수는 그대로 유지되며, 현황판·전체 대진표 현황·인쇄 기록지에 새 이름이 즉시 반영됩니다.
+              </Text>
+              <TextInput
+                style={styles.renameModalInput}
+                placeholder="새 조 이름 입력 (예: A조, 1조)"
+                value={renameGroupInput}
+                onChangeText={setRenameGroupInput}
+                maxLength={20}
+                autoFocus
+                returnKeyType="done"
+                onSubmitEditing={handleSaveTeamGroupName}
+              />
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <TouchableOpacity
+                  disabled={savingGroupName}
+                  style={styles.renameCancelBtn}
+                  onPress={() => setRenameTargetGroup(null)}
+                >
+                  <Text style={styles.renameCancelTxt}>취소</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  disabled={savingGroupName}
+                  style={styles.renameSaveBtn}
+                  onPress={handleSaveTeamGroupName}
+                >
+                  <Text style={styles.renameSaveTxt}>
+                    {savingGroupName ? '저장 중...' : '수정 완료'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+      )}
 
       <PinSelfLoginModal
         visible={showPinModal}
@@ -1130,4 +1260,15 @@ const styles = StyleSheet.create({
   emptyBracketText: { fontSize: 14, color: '#64748B', marginBottom: 12 },
   goLeagueBtn: { backgroundColor: '#2563EB', paddingHorizontal: 16, paddingVertical: 10, borderRadius: 8 },
   goLeagueBtnText: { color: '#FFF', fontWeight: '700' },
+  groupRenameBtn: { backgroundColor: '#FFFBEB', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, borderWidth: 1, borderColor: '#FCD34D' },
+  groupRenameTxt: { fontSize: 10.5, fontWeight: '700', color: '#B45309' },
+  renameModalBg: { flex: 1, backgroundColor: 'rgba(15,23,42,0.55)', justifyContent: 'center', alignItems: 'center', padding: 16 },
+  renameModalCard: { width: '100%', maxWidth: 420, backgroundColor: '#FFF', borderRadius: 14, padding: 20 },
+  renameModalTitle: { fontSize: 16, fontWeight: '800', color: '#0F172A', marginBottom: 6 },
+  renameModalDesc: { fontSize: 12, color: '#64748B', lineHeight: 18, marginBottom: 14 },
+  renameModalInput: { borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 12, paddingVertical: 10, fontSize: 14, color: '#0F172A', backgroundColor: '#F8FAFC', marginBottom: 16 },
+  renameCancelBtn: { flex: 1, paddingVertical: 11, borderRadius: 8, backgroundColor: '#E2E8F0', alignItems: 'center' },
+  renameCancelTxt: { fontSize: 13.5, fontWeight: '700', color: '#334155' },
+  renameSaveBtn: { flex: 1, paddingVertical: 11, borderRadius: 8, backgroundColor: '#2563EB', alignItems: 'center' },
+  renameSaveTxt: { fontSize: 13.5, fontWeight: '700', color: '#FFF' },
 });

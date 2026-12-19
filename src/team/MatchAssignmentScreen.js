@@ -120,6 +120,8 @@ export default function MatchAssignmentScreen({
   const [showAllPool, setShowAllPool] = useState(false);
   const [groupsByStructure, setGroupsByStructure] = useState({});
   const [picked, setPicked] = useState(null);
+  const [renameGroupTarget, setRenameGroupTarget] = useState(null); // { groupId, groupName }
+  const [renameGroupInput, setRenameGroupInput] = useState('');
 
   // v10-3 자동 조 편성 마법사 & v11.1 단체전 자동 팀편성 마법사 모달 상태
   const [wizardVisible, setWizardVisible] = useState(false);
@@ -668,6 +670,35 @@ export default function MatchAssignmentScreen({
     setPicked(null);
   };
 
+  const openRenameGroupModal = (group) => {
+    if (!group?.groupId) return;
+    setRenameGroupTarget({ groupId: group.groupId, groupName: group.groupName || '' });
+    setRenameGroupInput(group.groupName || '');
+  };
+
+  const handleConfirmRenameGroup = () => {
+    if (!renameGroupTarget || !activeStructureId) return;
+    const trimmed = renameGroupInput.trim();
+    if (!trimmed) {
+      notify('입력 확인', '새 조 이름을 입력해 주세요.');
+      return;
+    }
+    const isDup = currentGroups.some(
+      (g) => g.groupId !== renameGroupTarget.groupId && String(g.groupName || '').trim() === trimmed
+    );
+    if (isDup) {
+      notify('중복 확인', '이미 같은 이름의 조가 있습니다. 다른 이름을 입력해 주세요.');
+      return;
+    }
+    setGroupsByStructure((prev) => ({
+      ...prev,
+      [activeStructureId]: currentGroups.map((g) =>
+        g.groupId === renameGroupTarget.groupId ? { ...g, groupName: trimmed } : g
+      ),
+    }));
+    setRenameGroupTarget(null);
+  };
+
   const handleClearGroups = () => {
     setGroupsByStructure((prev) => ({
       ...prev,
@@ -1071,10 +1102,18 @@ export default function MatchAssignmentScreen({
         {currentGroups.map((group) => (
           <View key={group.groupId} style={styles.groupCard}>
             <View style={styles.groupHeader}>
-              <Text style={styles.groupTitle}>
-                {group.groupName} ({group.entries.length}
-                {currentStructure.eventType === 'team' ? '팀' : '명'})
-              </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}>
+                <Text style={styles.groupTitle}>
+                  {group.groupName} ({group.entries.length}
+                  {currentStructure.eventType === 'team' ? '팀' : '명'})
+                </Text>
+                <TouchableOpacity
+                  style={styles.groupRenameBtn}
+                  onPress={() => openRenameGroupModal(group)}
+                >
+                  <Text style={styles.groupRenameTxt}>✏️ 이름수정</Text>
+                </TouchableOpacity>
+              </View>
               {picked && picked.sourceGroupId !== group.groupId && (
                 <TouchableOpacity
                   style={styles.dropHereBtn}
@@ -1494,6 +1533,48 @@ export default function MatchAssignmentScreen({
           </View>
         </View>
       </Modal>
+      {/* 조 이름 수정 모달 */}
+      {renameGroupTarget && (
+        <Modal
+          visible={true}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setRenameGroupTarget(null)}
+        >
+          <View style={styles.modalBackdrop}>
+            <View style={[styles.modalCard, { maxWidth: 420 }]}>
+              <Text style={styles.modalTitle}>✏️ 조 이름 수정</Text>
+              <Text style={{ fontSize: 12, color: '#64748B', marginTop: 4, marginBottom: 12 }}>
+                이름 변경 후 하단 [매칭 확정 및 대진표 생성]을 누르면 대회보기에 반영됩니다.
+              </Text>
+              <TextInput
+                style={styles.modalInput}
+                placeholder="새 조 이름 입력 (예: A조, 1조)"
+                value={renameGroupInput}
+                onChangeText={setRenameGroupInput}
+                maxLength={20}
+                autoFocus
+                returnKeyType="done"
+                onSubmitEditing={handleConfirmRenameGroup}
+              />
+              <View style={{ flexDirection: 'row', gap: 8, marginTop: 8 }}>
+                <TouchableOpacity
+                  style={{ flex: 1, paddingVertical: 11, borderRadius: 8, backgroundColor: '#E2E8F0', alignItems: 'center' }}
+                  onPress={() => setRenameGroupTarget(null)}
+                >
+                  <Text style={{ fontWeight: '700', color: '#334155' }}>취소</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={{ flex: 1, paddingVertical: 11, borderRadius: 8, backgroundColor: '#2563EB', alignItems: 'center' }}
+                  onPress={handleConfirmRenameGroup}
+                >
+                  <Text style={{ fontWeight: '700', color: '#FFF' }}>수정 완료</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+      )}
     </View>
   );
 }
@@ -1612,4 +1693,6 @@ const styles = StyleSheet.create({
   filterToggleMiniTxt: { fontSize: 11, fontWeight: '700', color: '#1D4ED8' },
   activeFilterBadge: { paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999, backgroundColor: '#2563EB' },
   activeFilterBadgeTxt: { fontSize: 11, fontWeight: '700', color: '#FFFFFF' },
+  groupRenameBtn: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 6, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FCD34D' },
+  groupRenameTxt: { fontSize: 10.5, fontWeight: '700', color: '#B45309' },
 });

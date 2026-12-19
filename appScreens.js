@@ -2703,9 +2703,12 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
   const [syncStatus, setSyncStatus] = useState('saved'); // 'saving' | 'saved' | 'error'
   const [liveBracketDoc, setLiveBracketDoc] = useState(null);
 
-  // 새 부서 추가 모달
+  // 새 부서 추가 & 조(부서) 이름 수정 모달 (경기 진행 중에도 수정 가능)
   const [showAddDivModal, setShowAddDivModal] = useState(false);
   const [newDivName, setNewDivName] = useState('');
+  const [showRenameDivModal, setShowRenameDivModal] = useState(false);
+  const [renameDivInput, setRenameDivInput] = useState('');
+  const [isRenamingDiv, setIsRenamingDiv] = useState(false);
 
   // 승자 선택 · 세트 점수 입력 · 전체 조 순위표 및 1:1 기록지 모달
   const [selectedMatchInfo, setSelectedMatchInfo] = useState(null);
@@ -2947,6 +2950,150 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     setNewDivName('');
     setShowAddDivModal(false);
   };
+
+  // 조(부서) 이름 수정 모달 열기 (진행 중인 대진표도 안전하게 수정 가능)
+  const openRenameDivModal = () => {
+    if (!canEditTourney || !activeSession) return;
+    setRenameDivInput(activeSession.name || '');
+    setShowRenameDivModal(true);
+  };
+
+  // 조(부서) 이름 수정 저장 + Firestore brackets 서브컬렉션 안전 마이그레이션 (유령 대진표 방지)
+  const handleRenameDivision = async () => {
+    if (!canEditTourney || !activeSession || isRenamingDiv) return;
+    const trimmed = renameDivInput.trim();
+    if (!trimmed) {
+      showNotice(t('notice'), t('enterName'));
+      return;
+    }
+    const oldName = String(activeSession.name || '').trim();
+    if (trimmed === oldName) {
+      setShowRenameDivModal(false);
+      return;
+    }
+    const isDup = sessions.some(
+      (s) => s.id !== activeSession.id && String(s.name || '').trim() === trimmed
+    );
+    if (isDup) {
+      showNotice(t('notice'), t('renameGroupDupMsg'));
+      return;
+    }
+
+    setIsRenamingDiv(true);
+    try {
+      const updatedSession = {
+        ...activeSession,
+        name: trimmed
+      };
+      const nextSessions = sessions.map((s) =>
+        s.id === activeSession.id ? updatedSession : s
+      );
+      updateTourneySessions(nextSessions);
+
+      if (activeTourneyId && oldName) {
+        const oldDocId = getScopedBracketDocId(oldName);
+        const newDocId = getScopedBracketDocId(trimmed);
+        if (oldDocId !== newDocId) {
+          const oldRef = doc(db, 'tournaments', activeTourneyId, 'brackets', oldDocId);
+          const newRef = doc(db, 'tournaments', activeTourneyId, 'brackets', newDocId);
+          const oldSnap = await getDoc(oldRef).catch(() => null);
+          const roundsArr = deserializeRoundsFromFirestore(
+            updatedSession.rounds,
+            updatedSession.roundsMap
+          );
+          const hasRounds = roundsArr.length > 0;
+          if ((oldSnap && oldSnap.exists()) || hasRounds) {
+            const payload =
+              oldSnap && oldSnap.exists()
+                ? {
+                    ...oldSnap.data(),
+                    division: trimmed,
+                    sessionId: updatedSession.id,
+                    updatedAt: serverTimestamp()
+                  }
+                : {
+                    division: trimmed,
+                    sessionId: updatedSession.id,
+                    size: updatedSession.size || 4,
+                    entryList: updatedSession.entryList || [],
+                    roundsMap: hasRounds ? serializeRoundsForFirestore(roundsArr) : {},
+                    isCreated: hasRounds,
+                    isActive: hasRounds,
+                    isLocked: hasRounds,
+                    updatedAt: serverTimestamp()
+                  };
+            await setDoc(newRef, payload);
+            setLiveBracketDoc({ ...payload, division: trimmed });
+            if (oldSnap && oldSnap.exists()) {
+              await deleteDoc(oldRef).catch(() => {});
+            }
+          }
+        }
+      }
+
+      setShowRenameDivModal(false);
+      if (typeof showSaveToast === 'function') {
+        showSaveToast(t('renameGroupSuccessMsg', { name: trimmed }));
+      } else {
+        showNotice(t('editDoneTitle'), t('renameGroupSuccessMsg', { name: trimmed }));
+      }
+    } catch (e) {
+      console.error('Rename tournament division error:', e);
+      showNotice(t('error'), e?.message || t('unknownError'));
+    } finally {
+      setIsRenamingDiv(false);
+    }
+  };
+
+  // 조(부서) 이름 수정 모달 렌더 (진행 중 대진표 & 설정 화면 공용)
+  const renderRenameDivModal = () =>
+    canEditTourney &&
+    showRenameDivModal && (
+      <Modal
+        visible={true}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !isRenamingDiv && setShowRenameDivModal(false)}
+      >
+        <View style={styles.modalBg}>
+          <View style={[styles.modalBox, { padding: 24 }]}>
+            <Text style={styles.sectionTitle}>{t('renameGroupModalTitle')}</Text>
+            <Text style={{ fontSize: 12, color: '#64748B', lineHeight: 18, marginBottom: 14 }}>
+              {t('renameGroupModalDesc')}
+            </Text>
+            <TextInput
+              style={[styles.input, { flex: 0, width: '100%', marginBottom: 18 }]}
+              placeholder={t('renameGroupPlaceholder')}
+              placeholderTextColor="#999"
+              value={renameDivInput}
+              onChangeText={setRenameDivInput}
+              maxLength={20}
+              autoFocus
+              returnKeyType="done"
+              onSubmitEditing={handleRenameDivision}
+            />
+            <View style={{ flexDirection: 'row', gap: 12 }}>
+              <TouchableOpacity
+                disabled={isRenamingDiv}
+                style={[styles.actionBtn, { backgroundColor: '#E2E8F0', padding: 12, borderRadius: 8, flex: 1 }]}
+                onPress={() => setShowRenameDivModal(false)}
+              >
+                <Text style={{ fontWeight: 'bold', color: '#334155' }}>{t('cancel')}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                disabled={isRenamingDiv}
+                style={[styles.actionBtn, { backgroundColor: '#2563EB', padding: 12, borderRadius: 8, flex: 1 }]}
+                onPress={handleRenameDivision}
+              >
+                <Text style={{ color: '#fff', fontWeight: 'bold' }}>
+                  {isRenamingDiv ? t('savingInProgress') : t('saveChanges')}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    );
 
   // 부서 삭제 (서브컬렉션 brackets/{division} 포함 정리)
   const handleDeleteDivision = (targetSession) => {
@@ -3878,6 +4025,16 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
                 </Text>
               </TouchableOpacity>
             ))}
+            {canEditTourney && activeSession && (
+              <TouchableOpacity
+                style={[styles.sessionTabAdd, { backgroundColor: '#FFFBEB', borderColor: '#FCD34D', borderStyle: 'solid' }]}
+                onPress={openRenameDivModal}
+              >
+                <Text style={[styles.sessionTabAddText, { color: '#B45309' }]}>
+                  {t('renameGroupBtn')}
+                </Text>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity style={styles.summaryBtn} onPress={() => setIsTourneySummaryModal(true)}>
               <Text style={styles.summaryBtnText}>{t('tourneySummaryBtn')}</Text>
             </TouchableOpacity>
@@ -4490,6 +4647,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
         })()}
 
         {renderTourneySummaryModal()}
+        {renderRenameDivModal()}
 
         {/* 숨겨진 1:1 기록지 캡처 뷰 */}
         <View pointerEvents="none" style={{ position: 'absolute', top: -10000, left: 0, opacity: 0 }}>
@@ -4589,6 +4747,16 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
           <TouchableOpacity style={styles.sessionTabAdd} onPress={() => setShowAddDivModal(true)}>
             <Text style={styles.sessionTabAddText}>{t('addGroup')}</Text>
           </TouchableOpacity>
+          {canEditTourney && activeSession && (
+            <TouchableOpacity
+              style={[styles.sessionTabAdd, { marginLeft: 8, backgroundColor: '#FFFBEB', borderColor: '#FCD34D', borderStyle: 'solid' }]}
+              onPress={openRenameDivModal}
+            >
+              <Text style={[styles.sessionTabAddText, { color: '#B45309' }]}>
+                {t('renameGroupBtn')}
+              </Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity style={styles.summaryBtn} onPress={() => setIsTourneySummaryModal(true)}>
             <Text style={styles.summaryBtnText}>{t('tourneySummaryBtn')}</Text>
           </TouchableOpacity>
@@ -4841,6 +5009,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
       </ScrollView>
 
       {renderTourneySummaryModal()}
+      {renderRenameDivModal()}
 
       {/* 새 부서 추가 모달 */}
       {showAddDivModal && (
@@ -6365,14 +6534,17 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
     canScoreMatch,
     isTournamentClosed,
     allowLeagueSelfScore,
-    selfScoreLockMinutes
+    selfScoreLockMinutes,
+    activeTourneyId
   } = useContext(AuthContext);
   const isClosed = Boolean(isTournamentClosed);
   const canEditLeague = isAdmin && !isClosed;
   const {
     activeTournament,
+    indDivisionId = null,
     indDivisionName = '',
     globalPlayers,
+    showSaveToast,
     leagueSessions: sessions,
     updateLeagueSessions: setSessions,
     updateLeagueMatchScore,
@@ -6412,6 +6584,8 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
   const [isColorMode, setIsColorMode] = useState(false);
   const [sessionNameInput, setSessionNameInput] = useState('');
   const [isAddSessionModal, setIsAddSessionModal] = useState(false);
+  const [isRenameSessionModal, setIsRenameSessionModal] = useState(false);
+  const [renameSessionInput, setRenameSessionInput] = useState('');
   const [isAutoWizardVisible, setIsAutoWizardVisible] = useState(false);
 
   const [isSummaryModal, setIsSummaryModal] = useState(false);
@@ -6525,6 +6699,114 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
     setIsAddSessionModal(false);
     setSessionNameInput('');
   };
+
+  const openRenameSessionModal = () => {
+    if (!canEditLeague || !activeSession) return;
+    setRenameSessionInput(activeSession.name || '');
+    setIsRenameSessionModal(true);
+  };
+
+  // 조 이름 수정 (경기 진행 중에도 점수·대진표 유지한 채 안전하게 이름만 변경 + group_assignments 동기화)
+  const handleRenameActiveSession = async () => {
+    if (!canEditLeague || !activeSession) return;
+    const trimmed = renameSessionInput.trim();
+    if (!trimmed) {
+      showNotice(t('notice'), t('enterName'));
+      return;
+    }
+    const oldName = String(activeSession.name || '').trim();
+    if (trimmed === oldName) {
+      setIsRenameSessionModal(false);
+      return;
+    }
+    const isDup = sessions.some(
+      (s) => s.id !== activeSession.id && String(s.name || '').trim() === trimmed
+    );
+    if (isDup) {
+      showNotice(t('notice'), t('renameGroupDupMsg'));
+      return;
+    }
+
+    const updated = sessions.map((s) =>
+      s.id === activeSession.id ? { ...s, name: trimmed } : s
+    );
+    setSessions(updated);
+    setIsRenameSessionModal(false);
+
+    // 오픈·다중부서 개인전인 경우 group_assignments 문서의 조 이름도 함께 동기화
+    if (activeTourneyId && indDivisionId) {
+      try {
+        const assignRef = doc(db, 'tournaments', activeTourneyId, 'group_assignments', indDivisionId);
+        const snap = await getDoc(assignRef);
+        if (snap.exists()) {
+          const data = snap.data();
+          if (Array.isArray(data?.groups) && data.groups.some((g) => g.groupId === activeSession.id)) {
+            const nextGroups = data.groups.map((g) =>
+              g.groupId === activeSession.id ? { ...g, groupName: trimmed } : g
+            );
+            await setDoc(
+              assignRef,
+              { groups: nextGroups, updatedAt: serverTimestamp() },
+              { merge: true }
+            );
+          }
+        }
+      } catch (e) {
+        // group_assignments 동기화 실패 시에도 leagueSessions 변경은 유지
+      }
+    }
+
+    if (typeof showSaveToast === 'function') {
+      showSaveToast(t('renameGroupSuccessMsg', { name: trimmed }));
+    } else {
+      showNotice(t('editDoneTitle'), t('renameGroupSuccessMsg', { name: trimmed }));
+    }
+  };
+
+  const renderRenameSessionModal = () =>
+    canEditLeague &&
+    isRenameSessionModal && (
+      <Modal
+        visible={true}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setIsRenameSessionModal(false)}
+      >
+        <View style={styles.modalBg}>
+          <View style={[styles.modalBox, { padding: 24 }]}>
+            <Text style={styles.sectionTitle}>{t('renameGroupModalTitle')}</Text>
+            <Text style={{ fontSize: 12, color: '#64748B', lineHeight: 18, marginBottom: 14 }}>
+              {t('renameGroupModalDesc')}
+            </Text>
+            <TextInput
+              style={[styles.input, { flex: 0, width: '100%', marginBottom: 18 }]}
+              placeholder={t('renameGroupPlaceholder')}
+              placeholderTextColor="#999"
+              value={renameSessionInput}
+              onChangeText={setRenameSessionInput}
+              maxLength={20}
+              autoFocus
+              returnKeyType="done"
+              onSubmitEditing={handleRenameActiveSession}
+            />
+            <View style={{ flexDirection: 'row', gap: 12 }}>
+              <TouchableOpacity
+                style={[styles.actionBtn, { backgroundColor: '#E2E8F0', padding: 12, borderRadius: 8, flex: 1 }]}
+                onPress={() => setIsRenameSessionModal(false)}
+              >
+                <Text style={{ fontWeight: 'bold', color: '#334155' }}>{t('cancel')}</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.actionBtn, { backgroundColor: '#2563EB', padding: 12, borderRadius: 8, flex: 1 }]}
+                onPress={handleRenameActiveSession}
+              >
+                <Text style={{ color: '#fff', fontWeight: 'bold' }}>{t('saveChanges')}</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
+    );
 
   const deleteActiveSession = () => {
     if (!isAdmin || !activeSession) return;
@@ -7236,6 +7518,16 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                 </TouchableOpacity>
               );
             })}
+            {canEditLeague && activeSession && (
+              <TouchableOpacity
+                style={[styles.sessionTabAdd, { backgroundColor: '#FFFBEB', borderColor: '#FCD34D', borderStyle: 'solid' }]}
+                onPress={openRenameSessionModal}
+              >
+                <Text style={[styles.sessionTabAddText, { color: '#B45309' }]}>
+                  {t('renameGroupBtn')}
+                </Text>
+              </TouchableOpacity>
+            )}
             <TouchableOpacity style={styles.summaryBtn} onPress={() => setIsSummaryModal(true)}>
               <Text style={styles.summaryBtnText}>{t('summaryBtn')}</Text>
             </TouchableOpacity>
@@ -7759,6 +8051,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
         )}
 
         {renderSummaryModal()}
+        {renderRenameSessionModal()}
 
         {/* 숨겨진 심판 기록지 출력용 영역 */}
         <View pointerEvents="none" style={{ position: 'absolute', top: -10000, left: 0, opacity: 0 }}>
@@ -7862,6 +8155,16 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
           <TouchableOpacity style={styles.sessionTabAdd} onPress={() => setIsAddSessionModal(true)}>
             <Text style={styles.sessionTabAddText}>{t('addGroup')}</Text>
           </TouchableOpacity>
+          {canEditLeague && activeSession && (
+            <TouchableOpacity
+              style={[styles.sessionTabAdd, { marginLeft: 8, backgroundColor: '#FFFBEB', borderColor: '#FCD34D', borderStyle: 'solid' }]}
+              onPress={openRenameSessionModal}
+            >
+              <Text style={[styles.sessionTabAddText, { color: '#B45309' }]}>
+                {t('renameGroupBtn')}
+              </Text>
+            </TouchableOpacity>
+          )}
           <TouchableOpacity
             style={{
               paddingVertical: 8,
@@ -8134,6 +8437,8 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
           setViewMode('setup');
         }}
       />
+
+      {renderRenameSessionModal()}
 
       {/* 조 추가 모달 */}
       {isAddSessionModal && (
