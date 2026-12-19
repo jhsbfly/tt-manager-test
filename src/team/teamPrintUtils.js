@@ -83,6 +83,7 @@ const COMMON_PRINT_CSS = `
   .match-card-header.wo-bg { background: #FFFBEB; }
   .match-card table { margin-bottom: 0; }
   .match-card td, .match-card th { border-color: #CBD5E1; }
+  .league-sub-row td { height: 28px; padding: 5px 6px; }
   .score-box {
     display: inline-block;
     min-width: 54px;
@@ -97,7 +98,7 @@ const COMMON_PRINT_CSS = `
   .skipped-row td { background: #F9FAFB; color: #9CA3AF; font-style: italic; }
   .cut-line {
     border-top: 1.5px dashed #6B7280;
-    margin: 14px 0;
+    margin: 11px 0;
     position: relative;
     text-align: center;
   }
@@ -114,15 +115,15 @@ const COMMON_PRINT_CSS = `
     flex: 1;
     border: 1.5px solid #1F2937;
     border-radius: 6px;
-    padding: 8px;
+    padding: 7px 8px;
   }
   .order-slip-title {
-    font-size: 12.5px;
+    font-size: 12px;
     font-weight: 800;
     color: #1E3A8A;
     border-bottom: 1px solid #CBD5E1;
     padding-bottom: 4px;
-    margin-bottom: 6px;
+    margin-bottom: 5px;
     display: flex;
     justify-content: space-between;
   }
@@ -132,7 +133,7 @@ const COMMON_PRINT_CSS = `
     background: #F8FAFC;
     padding: 4px 6px;
     border-radius: 4px;
-    margin-bottom: 6px;
+    margin-bottom: 5px;
   }
   .sign-row {
     display: flex;
@@ -142,6 +143,111 @@ const COMMON_PRINT_CSS = `
   }
   .sign-box { border-bottom: 1px solid #374151; min-width: 110px; display: inline-block; margin-left: 4px; }
   .footer-note { font-size: 9.5px; color: #6B7280; margin-top: 6px; display: flex; justify-content: space-between; }
+
+  /* 공식 단체전 경기 기록지 전용: 넉넉한 수기 기입 높이 + 사선(좌상 A / 우하 B) 세트 칸 */
+  .official-guide-bar {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    background: #F8FAFC;
+    border: 1px solid #CBD5E1;
+    border-radius: 5px;
+    padding: 4px 9px;
+    margin-bottom: 6px;
+    font-size: 10px;
+    color: #334155;
+  }
+  .official-table { table-layout: fixed; margin-bottom: 8px; }
+  .official-table th {
+    padding: 6px 4px;
+    font-size: 10.5px;
+    border-color: #64748B;
+    background: #EEF2FF;
+    color: #1E293B;
+  }
+  .official-table td {
+    border-color: #64748B;
+    padding: 4px;
+  }
+  .official-row-bo3 td { height: 26mm; }
+  .official-row-bo5 td { height: 19mm; }
+  .player-cell {
+    font-size: 12px;
+    font-weight: 700;
+    color: #0F172A;
+    word-break: keep-all;
+    line-height: 1.4;
+  }
+  .set-slash-cell {
+    padding: 0 !important;
+    vertical-align: top !important;
+  }
+  .set-slash-wrap {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+  .official-row-bo3 .set-slash-wrap { height: 26mm; }
+  .official-row-bo5 .set-slash-wrap { height: 19mm; }
+  .set-slash-svg {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+  }
+  .set-corner-a {
+    position: absolute;
+    top: 3px;
+    left: 4px;
+    font-size: 8px;
+    font-weight: 700;
+    color: #94A3B8;
+    line-height: 1;
+  }
+  .set-corner-b {
+    position: absolute;
+    bottom: 3px;
+    right: 4px;
+    font-size: 8px;
+    font-weight: 700;
+    color: #94A3B8;
+    line-height: 1;
+  }
+  .set-score-cell {
+    font-size: 15px;
+    font-weight: 800;
+    color: #1E3A8A;
+    letter-spacing: 1px;
+    background: #FAFCFF;
+  }
+  .set-score-colon {
+    color: #64748B;
+    font-weight: 800;
+    font-size: 16px;
+  }
+  .winner-pick-guide {
+    font-size: 11px;
+    font-weight: 700;
+    color: #94A3B8;
+    letter-spacing: 1px;
+  }
+  .winner-picked {
+    display: inline-block;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: #DBEAFE;
+    color: #1D4ED8;
+    font-size: 12px;
+    font-weight: 800;
+  }
+  .winner-picked-b {
+    background: #FEE2E2;
+    color: #B91C1C;
+  }
 `;
 
 const formatRosterText = (members = []) => {
@@ -154,6 +260,24 @@ const renderMatchStatusBadge = (match) => {
   if (match?.isWalkover) return `<span class="badge badge-walkover">기권 부전승</span>`;
   if (match?.matchId?.includes('_WALKIN')) return `<span class="badge badge-walkin">현장추가 경기</span>`;
   return '';
+};
+
+// 사선 분할 세트 점수 칸 HTML (인쇄 시 '배경 그래픽' 해제해도 선이 유지되도록 인라인 SVG + 내부 래퍼 사용)
+const renderSlashSetCellHtml = (isSkipped = false) => {
+  if (isSkipped) {
+    return `<td style="color: #9CA3AF; font-size: 9.5px;">-</td>`;
+  }
+  return `
+    <td class="set-slash-cell">
+      <div class="set-slash-wrap">
+        <svg class="set-slash-svg" viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">
+          <line x1="0" y1="100" x2="100" y2="0" stroke="#94A3B8" stroke-width="1.2" vector-effect="non-scaling-stroke" />
+        </svg>
+        <span class="set-corner-a">A</span>
+        <span class="set-corner-b">B</span>
+      </div>
+    </td>
+  `;
 };
 
 const renderLeagueMatchCardHtml = (match, seqNum, cardMeta = '') => {
@@ -181,15 +305,22 @@ const renderLeagueMatchCardHtml = (match, seqNum, cardMeta = '') => {
         ? '미진행'
         : sub.setScoreA > 0 || sub.setScoreB > 0
         ? `${sub.setScoreA} : ${sub.setScoreB}`
-        : '&nbsp;&nbsp;:&nbsp;&nbsp;';
+        : '<span style="color:#64748B;">&nbsp;&nbsp;&nbsp;:&nbsp;&nbsp;&nbsp;</span>';
+      const winCell = sub.isSkipped
+        ? '-'
+        : sub.winner === 'A'
+        ? '<span class="winner-picked">A승</span>'
+        : sub.winner === 'B'
+        ? '<span class="winner-picked winner-picked-b">B승</span>'
+        : '<span class="winner-pick-guide">A / B</span>';
 
       return `
-        <tr class="${sub.isSkipped ? 'skipped-row' : ''}">
-          <td style="width: 11%;">${sub.order}경기 (${typeLabel})</td>
-          <td style="width: 31%;">${pA ? esc(pA) : ''}</td>
-          <td style="width: 16%;" class="bold">${setTxt}</td>
-          <td style="width: 31%;">${pB ? esc(pB) : ''}</td>
-          <td style="width: 11%;">${sub.winner === 'A' ? 'A승' : sub.winner === 'B' ? 'B승' : ''}</td>
+        <tr class="league-sub-row ${sub.isSkipped ? 'skipped-row' : ''}">
+          <td style="width: 12%; font-weight: 700;">${sub.order}경기 (${typeLabel})</td>
+          <td style="width: 30%; font-weight: 600;">${pA ? esc(pA) : ''}</td>
+          <td style="width: 16%; font-size: 13px;" class="bold">${setTxt}</td>
+          <td style="width: 30%; font-weight: 600;">${pB ? esc(pB) : ''}</td>
+          <td style="width: 12%;">${winCell}</td>
         </tr>
       `;
     })
@@ -220,9 +351,9 @@ const renderLeagueMatchCardHtml = (match, seqNum, cardMeta = '') => {
         <thead>
           <tr>
             <th>구분</th>
-            <th>${esc(match.teamAName)} 출전선수</th>
-            <th>세트 스코어</th>
-            <th>${esc(match.teamBName)} 출전선수</th>
+            <th>${esc(match.teamAName)} (A팀)</th>
+            <th>세트 스코어 (A : B)</th>
+            <th>${esc(match.teamBName)} (B팀)</th>
             <th>승자</th>
           </tr>
         </thead>
@@ -354,6 +485,8 @@ export const buildMatchOrderAndScorecardHtml = ({
   const formatId = match?.formatId || structure?.teamConfig?.formatId || 'BO3_SSS';
   const formatMeta = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
   const subMatches = match?.subMatches || [];
+  const rowSizeClass = subMatches.length >= 4 ? 'official-row-bo5' : 'official-row-bo3';
+  const orderRowHeight = subMatches.length >= 4 ? '22px' : '26px';
 
   const renderOrderSlip = (sideLabel, teamName, members, prefilledKey) => {
     const orderRows = subMatches
@@ -363,7 +496,7 @@ export const buildMatchOrderAndScorecardHtml = ({
         return `
           <tr>
             <td style="width: 34%; font-weight: 700;">${sub.order}경기 ${typeTxt}</td>
-            <td style="height: 24px;">${picked ? esc(picked) : ''}</td>
+            <td style="height: ${orderRowHeight};">${picked ? esc(picked) : ''}</td>
           </tr>
         `;
       })
@@ -378,7 +511,7 @@ export const buildMatchOrderAndScorecardHtml = ({
         <div class="roster-line">
           <strong>등록선수:</strong> ${formatRosterText(members)}
         </div>
-        <table>
+        <table style="margin-bottom: 6px;">
           <thead>
             <tr>
               <th>경기 순서</th>
@@ -395,29 +528,41 @@ export const buildMatchOrderAndScorecardHtml = ({
     `;
   };
 
+  const formatPlayerHtml = (list) =>
+    Array.isArray(list) && list.length > 0 ? list.map((n) => esc(n)).join('<br/>') : '';
+
   const officialRows = subMatches
     .map((sub) => {
       const typeTxt = sub.type === 'doubles' ? '복식' : '단식';
-      const pA = (sub.playersA || []).join('·');
-      const pB = (sub.playersB || []).join('·');
-      const setScore = sub.isSkipped
-        ? '미진행'
+      const setScoreHtml = sub.isSkipped
+        ? '<span style="font-size: 10px; color: #9CA3AF;">미진행</span>'
         : sub.setScoreA > 0 || sub.setScoreB > 0
         ? `${sub.setScoreA} : ${sub.setScoreB}`
-        : ':';
+        : '<span class="set-score-colon">&nbsp;&nbsp;:&nbsp;&nbsp;</span>';
+
+      const winnerHtml = sub.isSkipped
+        ? '<span style="font-size: 10px; color: #9CA3AF;">-</span>'
+        : sub.winner === 'A'
+        ? '<span class="winner-picked">A</span>'
+        : sub.winner === 'B'
+        ? '<span class="winner-picked winner-picked-b">B</span>'
+        : '<span class="winner-pick-guide">A / B</span>';
 
       return `
-        <tr class="${sub.isSkipped ? 'skipped-row' : ''}">
-          <td style="width: 9%; font-weight: 700;">${sub.order}경기<br/><span style="font-size: 9px; font-weight: 400;">(${typeTxt})</span></td>
-          <td style="width: 17%;">${esc(pA)}</td>
-          <td style="width: 8%;"></td>
-          <td style="width: 8%;"></td>
-          <td style="width: 8%;"></td>
-          <td style="width: 8%;"></td>
-          <td style="width: 8%;"></td>
-          <td style="width: 10%;" class="bold">${setScore}</td>
-          <td style="width: 17%;">${esc(pB)}</td>
-          <td style="width: 7%;">${sub.winner === 'A' ? 'A' : sub.winner === 'B' ? 'B' : ''}</td>
+        <tr class="${rowSizeClass} ${sub.isSkipped ? 'skipped-row' : ''}">
+          <td style="font-weight: 800; background: #F8FAFC;">
+            <div style="font-size: 12px;">${sub.order}경기</div>
+            <div style="font-size: 9.5px; font-weight: 600; color: #64748B; margin-top: 2px;">(${typeTxt})</div>
+          </td>
+          <td class="player-cell">${formatPlayerHtml(sub.playersA)}</td>
+          ${renderSlashSetCellHtml(sub.isSkipped)}
+          ${renderSlashSetCellHtml(sub.isSkipped)}
+          ${renderSlashSetCellHtml(sub.isSkipped)}
+          ${renderSlashSetCellHtml(sub.isSkipped)}
+          ${renderSlashSetCellHtml(sub.isSkipped)}
+          <td class="set-score-cell">${setScoreHtml}</td>
+          <td class="player-cell">${formatPlayerHtml(sub.playersB)}</td>
+          <td>${winnerHtml}</td>
         </tr>
       `;
     })
@@ -447,7 +592,7 @@ export const buildMatchOrderAndScorecardHtml = ({
 
     <div class="cut-line"><span>✂ 절 취 선 (상단 오더지 제출 · 하단 공식 경기 기록지)</span></div>
 
-    <div class="doc-header">
+    <div class="doc-header" style="margin-bottom: 6px;">
       <div>
         <div style="font-size: 10.5px; font-weight: 700; color: #475569; margin-bottom: 2px;">🏆 ${esc(tournamentTitle)}</div>
         <h2 class="doc-title">공식 단체전 경기 기록지 ${renderMatchStatusBadge(match)}</h2>
@@ -458,18 +603,35 @@ export const buildMatchOrderAndScorecardHtml = ({
       </div>
     </div>
 
-    <table>
+    <div class="official-guide-bar">
+      <span>📝 <strong>세트 점수 기입법:</strong> 사선 기준 <strong>좌상(A팀: ${esc(match?.teamAName)})</strong> / <strong>우하(B팀: ${esc(match?.teamBName)})</strong> · 예) 11 / 9</span>
+      <span>승팀 칸: <strong>A · B</strong> 중 동그라미(○)</span>
+    </div>
+
+    <table class="official-table">
+      <colgroup>
+        <col style="width: 7%;" />
+        <col style="width: 14.5%;" />
+        <col style="width: 10%;" />
+        <col style="width: 10%;" />
+        <col style="width: 10%;" />
+        <col style="width: 10%;" />
+        <col style="width: 10%;" />
+        <col style="width: 8%;" />
+        <col style="width: 14.5%;" />
+        <col style="width: 6%;" />
+      </colgroup>
       <thead>
         <tr>
           <th>경기</th>
-          <th>${esc(match?.teamAName)}<br/>(A팀 선수)</th>
-          <th>1세트</th>
-          <th>2세트</th>
-          <th>3세트</th>
-          <th>4세트</th>
-          <th>5세트</th>
+          <th>${esc(match?.teamAName)}<br/><span style="font-size:9px; color:#1D4ED8;">(A팀 선수)</span></th>
+          <th>1세트<br/><span style="font-size:8.5px; color:#64748B;">A / B</span></th>
+          <th>2세트<br/><span style="font-size:8.5px; color:#64748B;">A / B</span></th>
+          <th>3세트<br/><span style="font-size:8.5px; color:#64748B;">A / B</span></th>
+          <th>4세트<br/><span style="font-size:8.5px; color:#64748B;">A / B</span></th>
+          <th>5세트<br/><span style="font-size:8.5px; color:#64748B;">A / B</span></th>
           <th>세트<br/>스코어</th>
-          <th>${esc(match?.teamBName)}<br/>(B팀 선수)</th>
+          <th>${esc(match?.teamBName)}<br/><span style="font-size:9px; color:#B91C1C;">(B팀 선수)</span></th>
           <th>승팀</th>
         </tr>
       </thead>
@@ -486,14 +648,14 @@ export const buildMatchOrderAndScorecardHtml = ({
       </tbody>
     </table>
 
-    <div style="border: 1px solid #9CA3AF; border-radius: 6px; padding: 10px; background: #F8FAFC; margin-top: 8px;">
+    <div style="border: 1.2px solid #64748B; border-radius: 6px; padding: 10px 12px; background: #F8FAFC; margin-top: 8px;">
       <div style="display: flex; justify-content: space-between; font-size: 12px; font-weight: 700;">
-        <span>최종 승리 팀: <span class="sign-box" style="min-width: 150px;">${
+        <span>최종 승리 팀: <span class="sign-box" style="min-width: 160px;">${
           match?.winnerTeamId
             ? esc(match.winnerTeamId === match.teamAId ? match.teamAName : match.teamBName)
             : ''
         }</span></span>
-        <span>최종 팀 스코어: ( &nbsp;&nbsp;&nbsp;&nbsp; : &nbsp;&nbsp;&nbsp;&nbsp; )</span>
+        <span>최종 팀 스코어: ( &nbsp;&nbsp;&nbsp;&nbsp;&nbsp;:&nbsp;&nbsp;&nbsp;&nbsp;&nbsp; )</span>
       </div>
       <div class="sign-row" style="margin-top: 14px;">
         <span>A팀 주장 확인: <span class="sign-box"></span></span>
