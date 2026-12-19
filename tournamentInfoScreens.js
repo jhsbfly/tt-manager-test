@@ -161,12 +161,14 @@ export function TournamentTopNavBar({
               borderWidth: 1,
               borderColor: '#6EE7B7',
               paddingVertical: 5,
-              paddingHorizontal: 9,
-              borderRadius: 999
+              paddingHorizontal: 8,
+              borderRadius: 999,
+              flexShrink: 1,
+              maxWidth: '52%'
             }}
             onPress={() => authCtx.openLoginModal('player')}
           >
-            <Text style={{ fontSize: 11, fontWeight: '700', color: '#047857' }}>
+            <Text numberOfLines={1} style={{ fontSize: 10.5, fontWeight: '700', color: '#047857' }}>
               {t('playerQuickLoginBtn')}
             </Text>
           </TouchableOpacity>

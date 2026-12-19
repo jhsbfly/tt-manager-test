@@ -55,6 +55,7 @@ import {
   makeTeamLeagueMatchKey,
   makeTeamKnockoutMatchKey,
   formatTableBadgeText,
+  resolveGroupTableLabel,
 } from './tableBoardUtils';
 
 const formatClock = (ms) => {
@@ -137,6 +138,8 @@ export default function TeamTournamentBoardScreen({
   onPrintMatchOrder = null,
   tableLookupMap = {},
   tableBoardHasTwoFloors = false,
+  externalShouldUseLiveSync = undefined,
+  externalLastSyncAt = 0,
   menuCollapsed = false,
   onToggleMenuCollapsed = null,
 }) {
@@ -168,8 +171,11 @@ export default function TeamTournamentBoardScreen({
 
   const [modalTarget, setModalTarget] = useState(null);
   const teamBracketCaptureRef = useRef(null);
+  const teamLeagueCaptureRef = useRef(null);
   const [showPinModal, setShowPinModal] = useState(false);
   const [showExceptionModal, setShowExceptionModal] = useState(false);
+  const [showLeagueExportModal, setShowLeagueExportModal] = useState(false);
+  const [showLeaguePrintModal, setShowLeaguePrintModal] = useState(false);
 
   const structureId = structure?.structureId;
   const formatId = structure?.teamConfig?.formatId || 'BO3_SSS';
@@ -218,8 +224,11 @@ export default function TeamTournamentBoardScreen({
     return activeSelectedGroup ? [activeSelectedGroup] : groups;
   }, [groups, selectedGroupId, activeSelectedGroup]);
 
-  // 운영자·진행자·PIN 인증 참가자는 실시간 구독, 일반 관전자는 기본 getDoc(수동 새로고침)
-  const shouldUseLiveSync = userScope.role !== ROLES.VIEWER || viewerLiveSync;
+  // 상단 공용 네비게이션 바의 실시간 ON/OFF 및 새로고침과 동기화
+  const shouldUseLiveSync =
+    externalShouldUseLiveSync !== undefined
+      ? Boolean(externalShouldUseLiveSync)
+      : userScope.role !== ROLES.VIEWER || viewerLiveSync;
 
   const showToast = (msg) => {
     setToastMsg(msg);
@@ -353,7 +362,7 @@ export default function TeamTournamentBoardScreen({
       setLoading(false);
     });
     return () => unsub();
-  }, [db, tournamentId, structureId, activeTab, shouldUseLiveSync, groups, userScope.canManageExceptions]);
+  }, [db, tournamentId, structureId, activeTab, shouldUseLiveSync, externalLastSyncAt, groups, userScope.canManageExceptions]);
 
   const standingsByGroup = useMemo(() => {
     const result = {};
@@ -810,6 +819,100 @@ export default function TeamTournamentBoardScreen({
     }
   };
 
+  const handleShareTeamLeagueResults = async () => {
+    const targetGroups = visibleLeagueGroups || [];
+    if (targetGroups.length === 0) return;
+    const lines = [];
+    if (teamTourneyTitle) lines.push(`🏆 [${teamTourneyTitle}]`);
+    lines.push(`🤝 [${structure?.name || '단체전'} · 예선 리그 순위]`);
+    lines.push('');
+
+    targetGroups.forEach((g) => {
+      const gName = getGroupDisplayName(g);
+      const st = standingsByGroup[g.groupId] || [];
+      lines.push(`📌 ${gName}`);
+      if (st.length === 0) {
+        lines.push('  - 등록된 팀 없음');
+      } else {
+        st.forEach((row) => {
+          lines.push(
+            `  ${row.withdrawn ? '(기권)' : `${row.rank}위`}: ${row.teamName} (${row.wins}승 ${row.losses}패 · 승점 ${row.points})`
+          );
+        });
+      }
+      lines.push('');
+    });
+
+    try {
+      const res = await shareTextSafe(
+        lines.join('\n').trim(),
+        `${teamTourneyTitle} ${structure?.name || '단체전'} 예선 결과`
+      );
+      if (res?.method === 'clipboard') {
+        showNotice('알림', '단체전 예선 결과가 클립보드에 복사되었습니다.');
+      }
+    } catch (e) {
+      showNotice('오류', '결과 공유 중 오류가 발생했습니다.');
+    }
+  };
+
+  const handleSaveTeamLeagueImage = async () => {
+    try {
+      if (!teamLeagueCaptureRef?.current) {
+        showNotice('오류', '저장할 현황판이 아직 준비되지 않았습니다.');
+        return;
+      }
+      const localUri = await captureViewToImage(teamLeagueCaptureRef, {
+        format: 'png',
+        quality: 0.9,
+      });
+      if (Platform.OS === 'web') {
+        const clean = (s) =>
+          String(s || '')
+            .replace(/[\\/:*?"<>|\s]+/g, '_')
+            .replace(/^_+|_+$/g, '');
+        const grpLbl =
+          selectedGroupId === 'ALL'
+            ? '전체조'
+            : activeSelectedGroup
+            ? getGroupDisplayName(activeSelectedGroup)
+            : '예선';
+        const fname = [clean(teamTourneyTitle), clean(structure?.name), clean(grpLbl), '현황판']
+          .filter(Boolean)
+          .join('_');
+        downloadImageOnWeb(localUri, `${fname}_${Date.now()}.png`);
+      } else {
+        const { status } = await MediaLibrary.requestPermissionsAsync(true);
+        if (status !== 'granted') {
+          Alert.alert('권한 필요', '갤러리 접근 권한이 필요합니다.');
+          return;
+        }
+        await MediaLibrary.saveToLibraryAsync(localUri);
+        Alert.alert('저장 완료', '현황판 이미지가 갤러리에 저장되었습니다.');
+      }
+    } catch (e) {
+      showNotice('오류', `이미지 저장에 실패했습니다.\n(${e?.message || '알 수 없는 오류'})`);
+    }
+  };
+
+  const handlePrintTeamLeagueBoard = async () => {
+    try {
+      if (!teamLeagueCaptureRef?.current) return;
+      const grpLbl =
+        selectedGroupId === 'ALL'
+          ? '전체 조'
+          : activeSelectedGroup
+          ? getGroupDisplayName(activeSelectedGroup)
+          : '예선 리그';
+      const printTitle = [teamTourneyTitle, structure?.name, grpLbl, '현황판']
+        .filter(Boolean)
+        .join(' · ');
+      await printViewOnWeb(teamLeagueCaptureRef, printTitle);
+    } catch (e) {
+      showNotice('오류', `인쇄 화면 준비에 실패했습니다: ${e?.message || ''}`);
+    }
+  };
+
   const handlePrintTeamBracket = async () => {
     try {
       if (!teamBracketCaptureRef?.current) return;
@@ -895,7 +998,7 @@ export default function TeamTournamentBoardScreen({
             </View>
 
             <View style={styles.quickActionBar}>
-              {userScope.canManageExceptions ? (
+              {userScope.canManageExceptions && (
                 <>
                   <TouchableOpacity
                     style={styles.autoLockChip}
@@ -920,55 +1023,6 @@ export default function TeamTournamentBoardScreen({
                     </TouchableOpacity>
                   )}
                 </>
-              ) : userScope.role === ROLES.PIN_PLAYER ? (
-                <TouchableOpacity
-                  style={styles.pinActiveBtn}
-                  onPress={() => setPinSession(null)}
-                >
-                  <Text style={styles.quickBtnTxt}>
-                    ✓ {userScope.displayName} ({userScope.myGroupIds.join(',')} · 해제)
-                  </Text>
-                </TouchableOpacity>
-              ) : (
-                tournament?.allowSelfScoring !== false && (
-                  <TouchableOpacity
-                    style={styles.pinLoginBtn}
-                    onPress={() => setShowPinModal(true)}
-                  >
-                    <Text style={styles.pinLoginTxt}>PIN 셀프 점수 입력</Text>
-                  </TouchableOpacity>
-                )
-              )}
-
-              {userScope.role === ROLES.VIEWER && (
-                <>
-                  <TouchableOpacity
-                    style={styles.refreshBtn}
-                    onPress={fetchCurrentTabOnce}
-                    disabled={refreshing}
-                  >
-                    <Text style={styles.quickBtnTxt}>
-                      {refreshing ? '갱신 중...' : `🔄 새로고침 (${formatClock(lastSyncedAt)})`}
-                    </Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={[styles.liveToggleBtn, viewerLiveSync && styles.liveToggleOn]}
-                    onPress={() => setViewerLiveSync((v) => !v)}
-                  >
-                    <Text style={styles.quickBtnTxt}>
-                      {viewerLiveSync ? '● 실시간 ON' : '○ 실시간 OFF'}
-                    </Text>
-                  </TouchableOpacity>
-                </>
-              )}
-
-              {onPrintLeagueSheet && activeTab === 'league' && (
-                <TouchableOpacity
-                  style={styles.printAllBtn}
-                  onPress={() => onPrintLeagueSheet(leagueMatches, null)}
-                >
-                  <Text style={styles.quickBtnTxt}>전체 조 인쇄</Text>
-                </TouchableOpacity>
               )}
 
               {onToggleMenuCollapsed && (
@@ -1072,7 +1126,14 @@ export default function TeamTournamentBoardScreen({
 
       {/* ==================== 예선 리그 현황판 ==================== */}
       {activeTab === 'league' && (
-        <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 100 }}>
+        <ScrollView
+          contentContainerStyle={{
+            padding: 14,
+            paddingBottom:
+              structure.stageMode !== 'full_league' && userScope.canManageExceptions ? 120 : 40,
+          }}
+        >
+          <View ref={teamLeagueCaptureRef} collapsable={false} style={{ backgroundColor: '#F5F7FA' }}>
           {visibleLeagueGroups.map((group) => {
             const groupMatches = leagueMatches.filter((m) => m.groupId === group.groupId);
             const standings = standingsByGroup[group.groupId] || [];
@@ -1306,6 +1367,29 @@ export default function TeamTournamentBoardScreen({
               </View>
             );
           })}
+          </View>
+
+          {/* 하단 결과 공유 · 이미지/PDF 저장 · 결과/전체조 인쇄 바 (개인전과 동일 위치) */}
+          <View style={styles.leagueFooterBar}>
+            <TouchableOpacity
+              style={styles.koActionBtnSub}
+              onPress={handleShareTeamLeagueResults}
+            >
+              <Text style={styles.koActionBtnSubTxt}>📤 결과 공유</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.koActionBtnPrimary}
+              onPress={() => setShowLeagueExportModal(true)}
+            >
+              <Text style={styles.koActionBtnPrimaryTxt}>⬇️ 이미지 · PDF 저장</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={styles.koActionBtnSub}
+              onPress={() => setShowLeaguePrintModal(true)}
+            >
+              <Text style={styles.koActionBtnSubTxt}>🖨️ 결과 인쇄</Text>
+            </TouchableOpacity>
+          </View>
         </ScrollView>
       )}
 
@@ -1408,11 +1492,23 @@ export default function TeamTournamentBoardScreen({
                   modalTarget?.mode === 'knockout'
                     ? makeTeamKnockoutMatchKey(structureId, modalTarget.roundIdx, modalTarget.matchIdx)
                     : makeTeamLeagueMatchKey(structureId, draftMatch.matchId);
-                const tblTxt = formatTableBadgeText(
+                const directTblTxt = formatTableBadgeText(
                   mk ? tableLookupMap[mk] : null,
                   tableBoardHasTwoFloors,
                   { includeQueue: false, forPrint: true }
                 );
+                let fallbackGroupTbl = '';
+                if (!directTblTxt && modalTarget?.mode === 'league' && draftMatch?.groupId && structureId) {
+                  const sameGroupKeys = leagueMatches
+                    .filter((gm) => gm.groupId === draftMatch.groupId)
+                    .map((gm) => makeTeamLeagueMatchKey(structureId, gm.matchId));
+                  fallbackGroupTbl = resolveGroupTableLabel(
+                    sameGroupKeys,
+                    tableLookupMap,
+                    tableBoardHasTwoFloors
+                  );
+                }
+                const tblTxt = directTblTxt || fallbackGroupTbl;
                 onPrintMatchOrder(
                   draftMatch,
                   modalTarget?.roundLabel || '단체전',
@@ -1485,6 +1581,120 @@ export default function TeamTournamentBoardScreen({
         </Modal>
       )}
 
+      {/* 단체전 예선 이미지 · 기록지 저장/출력 옵션 모달 */}
+      {showLeagueExportModal && (
+        <Modal
+          visible={true}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowLeagueExportModal(false)}
+        >
+          <View style={styles.renameModalBg}>
+            <View style={styles.renameModalCard}>
+              <Text style={styles.renameModalTitle}>저장 및 출력 옵션 선택</Text>
+              <TouchableOpacity
+                style={styles.exportOptRow}
+                onPress={() => {
+                  setShowLeagueExportModal(false);
+                  setTimeout(() => handleSaveTeamLeagueImage(), 100);
+                }}
+              >
+                <Text style={styles.exportOptTxt}>📊 현황판(순위·경기) 이미지 저장</Text>
+              </TouchableOpacity>
+              {onPrintLeagueSheet && activeSelectedGroup && (
+                <TouchableOpacity
+                  style={styles.exportOptRow}
+                  onPress={() => {
+                    setShowLeagueExportModal(false);
+                    onPrintLeagueSheet(leagueMatches, activeSelectedGroup.groupId);
+                  }}
+                >
+                  <Text style={[styles.exportOptTxt, { color: '#DC2626' }]}>
+                    📄 현재 조({getGroupDisplayName(activeSelectedGroup)}) 예선 기록지 PDF · 인쇄
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {onPrintLeagueSheet && (
+                <TouchableOpacity
+                  style={styles.exportOptRow}
+                  onPress={() => {
+                    setShowLeagueExportModal(false);
+                    onPrintLeagueSheet(leagueMatches, null);
+                  }}
+                >
+                  <Text style={[styles.exportOptTxt, { color: '#B91C1C' }]}>
+                    📚 전체 조 예선 기록지 일괄 PDF · 인쇄
+                  </Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={[styles.renameCancelBtn, { flex: 0, marginTop: 12 }]}
+                onPress={() => setShowLeagueExportModal(false)}
+              >
+                <Text style={styles.renameCancelTxt}>취소</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* 단체전 예선 결과 인쇄 / 전체 조 인쇄 선택 모달 */}
+      {showLeaguePrintModal && (
+        <Modal
+          visible={true}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowLeaguePrintModal(false)}
+        >
+          <View style={styles.renameModalBg}>
+            <View style={styles.renameModalCard}>
+              <Text style={styles.renameModalTitle}>🖨️ 단체전 인쇄 옵션</Text>
+              <TouchableOpacity
+                style={styles.exportOptRow}
+                onPress={() => {
+                  setShowLeaguePrintModal(false);
+                  setTimeout(() => handlePrintTeamLeagueBoard(), 100);
+                }}
+              >
+                <Text style={styles.exportOptTxt}>🖨️ 현재 화면 현황판 인쇄</Text>
+              </TouchableOpacity>
+              {onPrintLeagueSheet && activeSelectedGroup && (
+                <TouchableOpacity
+                  style={styles.exportOptRow}
+                  onPress={() => {
+                    setShowLeaguePrintModal(false);
+                    onPrintLeagueSheet(leagueMatches, activeSelectedGroup.groupId);
+                  }}
+                >
+                  <Text style={styles.exportOptTxt}>
+                    📄 현재 조({getGroupDisplayName(activeSelectedGroup)}) 기록지 인쇄
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {onPrintLeagueSheet && (
+                <TouchableOpacity
+                  style={styles.exportOptRow}
+                  onPress={() => {
+                    setShowLeaguePrintModal(false);
+                    onPrintLeagueSheet(leagueMatches, null);
+                  }}
+                >
+                  <Text style={[styles.exportOptTxt, { color: '#1D4ED8' }]}>
+                    📚 전체 조 기록지 일괄 인쇄
+                  </Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={[styles.renameCancelBtn, { flex: 0, marginTop: 12 }]}
+                onPress={() => setShowLeaguePrintModal(false)}
+              >
+                <Text style={styles.renameCancelTxt}>취소</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
+      )}
+
       <PinSelfLoginModal
         visible={showPinModal}
         groups={groups}
@@ -1502,7 +1712,7 @@ const styles = StyleSheet.create({
   centerBox: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
   header: { backgroundColor: '#1E3A8A', paddingTop: 10, paddingHorizontal: 14, paddingBottom: 9 },
   headerTopRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 },
-  headerTitleBlock: { flexShrink: 1, minWidth: 180 },
+  headerTitleBlock: { flexShrink: 1, minWidth: 150 },
   compactHeader: { backgroundColor: '#1E3A8A', paddingVertical: 7, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
   compactLeft: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 },
   compactTitle: { color: '#FFFFFF', fontSize: 14, fontWeight: '800', flexShrink: 1 },
@@ -1524,7 +1734,7 @@ const styles = StyleSheet.create({
   title: { color: '#FFF', fontSize: 18, fontWeight: '700', flexShrink: 1 },
   subtitle: { color: '#BFDBFE', fontSize: 12, marginTop: 2 },
 
-  quickActionBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
+  quickActionBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginLeft: 'auto' },
   autoLockChip: { backgroundColor: '#FEF3C7', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 },
   autoLockChipTxt: { color: '#92400E', fontWeight: '800', fontSize: 12 },
   exceptionBtn: { backgroundColor: '#DC2626', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 },
@@ -1647,4 +1857,7 @@ const styles = StyleSheet.create({
   koActionBtnSubTxt: { fontSize: 12.5, fontWeight: '700', color: '#0F172A' },
   koActionBtnPrimary: { flex: 1.4, paddingVertical: 11, borderRadius: 10, backgroundColor: '#1E3A8A', alignItems: 'center', justifyContent: 'center' },
   koActionBtnPrimaryTxt: { fontSize: 12.5, fontWeight: '700', color: '#FFFFFF' },
+  leagueFooterBar: { flexDirection: 'row', gap: 8, marginTop: 6, marginBottom: 8 },
+  exportOptRow: { paddingVertical: 13, borderBottomWidth: 1, borderColor: '#F1F5F9' },
+  exportOptTxt: { fontSize: 14.5, fontWeight: '700', color: '#0F172A' },
 });

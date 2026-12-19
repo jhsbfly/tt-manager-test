@@ -184,8 +184,8 @@ export const makeTeamKnockoutMatchKey = (structureId, roundIdx, matchIdx) =>
 // =========================================================
 export const createDefaultTableBoardConfig = () => ({
   hasSecondFloor: false,
-  floor1Name: '1층 주경기장',
-  floor2Name: '2층 보조구장',
+  floor1Name: '주경기장',
+  floor2Name: '보조구장',
   floor1Cols: 4,
   floor1Rows: 4,
   floor2Cols: 4,
@@ -285,7 +285,7 @@ export const renumberFloorCells = (
 
 export const buildFloorObject = ({
   floor = 1,
-  name = '1층 주경기장',
+  name = '주경기장',
   rows = 4,
   cols = 4,
   numberingMode = NUMBERING_MODES.ROW_LR,
@@ -382,7 +382,7 @@ export const buildInitialTableBoardData = (rawConfig = {}) => {
   const cfg = { ...createDefaultTableBoardConfig(), ...(rawConfig || {}) };
   const f1 = buildFloorObject({
     floor: 1,
-    name: cfg.floor1Name || '1층 주경기장',
+    name: cfg.floor1Name || '주경기장',
     rows: cfg.floor1Rows,
     cols: cfg.floor1Cols,
     numberingMode: cfg.numberingMode,
@@ -394,7 +394,7 @@ export const buildInitialTableBoardData = (rawConfig = {}) => {
   if (cfg.hasSecondFloor) {
     const f2 = buildFloorObject({
       floor: 2,
-      name: cfg.floor2Name || '2층 보조구장',
+      name: cfg.floor2Name || '보조구장',
       rows: cfg.floor2Rows,
       cols: cfg.floor2Cols,
       numberingMode: cfg.numberingMode,
@@ -900,14 +900,13 @@ export const toMatchSnapshot = (m) => {
   };
 };
 
-// 1~2개 테이블 조합 표시명 생성 (예: ['1','2'] -> '1·2번')
+// 1~2개 테이블 조합 표시명 생성 (예: ['1','2'] -> '1·2번', 구장명 자유 반영)
 export const formatCombinedTableLabel = (cells = [], hasTwoFloors = false) => {
   const valid = (cells || []).filter(Boolean);
   if (valid.length === 0) return '';
   if (valid.length === 1) {
     const c = valid[0];
-    const base = c.label || (c.tableNo ? `${c.tableNo}번` : '');
-    return hasTwoFloors && c.floor ? `${c.floor}F ${base}` : base;
+    return c.label || (c.tableNo ? `${c.tableNo}번` : '');
   }
   const sorted = [...valid].sort((a, b) => {
     if ((a.floor || 1) !== (b.floor || 1)) return (a.floor || 1) - (b.floor || 1);
@@ -919,12 +918,16 @@ export const formatCombinedTableLabel = (cells = [], hasTwoFloors = false) => {
   });
   const sameFloor = sorted.every((c) => (c.floor || 1) === (sorted[0].floor || 1));
   if (sameFloor) {
-    const nos = sorted.map((c) => String(c.tableNo || c.label || '').replace(/번$/, '').trim()).filter(Boolean);
-    const joined = nos.length > 0 ? `${nos.join('·')}번` : sorted.map((c) => c.label).join('·');
-    return hasTwoFloors ? `${sorted[0].floor || 1}F ${joined}` : joined;
+    const nos = sorted
+      .map((c) => String(c.tableNo || c.label || '').replace(/번$/, '').trim())
+      .filter(Boolean);
+    return nos.length > 0 ? `${nos.join('·')}번` : sorted.map((c) => c.label).join('·');
   }
   return sorted
-    .map((c) => `${c.floor || 1}F ${c.label || `${c.tableNo}번`}`)
+    .map((c) => {
+      const prefix = hasTwoFloors && c.floorName ? `${c.floorName} ` : '';
+      return `${prefix}${c.label || `${c.tableNo}번`}`;
+    })
     .join('·');
 };
 
@@ -942,7 +945,7 @@ export const buildTableLookupMap = (boardData) => {
         cellId: cell.cellId,
         cellIds: [cell.cellId],
         floor: floorObj.floor,
-        floorName: floorObj.name || `${floorObj.floor}층`,
+        floorName: floorObj.name || (floorObj.floor === 1 ? '주경기장' : '보조구장'),
         tableNo: cell.tableNo || '',
         tableNos: cell.tableNo ? [cell.tableNo] : [],
         label: cell.pairedTableLabel || singleLabel,
@@ -1004,7 +1007,7 @@ export const buildTableLookupMap = (boardData) => {
   return map;
 };
 
-// UI 뱃지 / 경기 기록지용 배정 테이블 표시 문자열 생성
+// UI 뱃지 / 경기 기록지용 배정 테이블 표시 문자열 생성 (층 하드코딩 없이 구장명 유연 반영)
 export const formatTableBadgeText = (
   tableInfo,
   hasTwoFloors = false,
@@ -1014,12 +1017,15 @@ export const formatTableBadgeText = (
   const baseLabel =
     tableInfo.label || (tableInfo.tableNo ? `${tableInfo.tableNo}번` : '');
   if (!baseLabel) return '';
-  const alreadyHasFloor = /^(\d+F|\d+층)\s/.test(baseLabel);
-  const floorPrefix =
-    hasTwoFloors && !alreadyHasFloor
+  const hallName = String(tableInfo.floorName || '').trim();
+  const alreadyHasHall = Boolean(hallName && baseLabel.startsWith(hallName));
+  const hallPrefix =
+    hasTwoFloors && hallName && !alreadyHasHall
       ? forPrint
-        ? `${tableInfo.floor || 1}층 `
-        : `${tableInfo.floor || 1}F `
+        ? `${hallName} `
+        : hallName.length <= 6
+        ? `${hallName} `
+        : ''
       : '';
   const queueSuffix =
     includeQueue && tableInfo.status === 'queued' && tableInfo.queuePosition > 0
@@ -1027,7 +1033,7 @@ export const formatTableBadgeText = (
         ? ` (순번 ${tableInfo.queuePosition})`
         : `(대기${tableInfo.queuePosition})`
       : '';
-  return `${floorPrefix}${baseLabel}${queueSuffix}`;
+  return `${hallPrefix}${baseLabel}${queueSuffix}`;
 };
 
 // 한 조의 경기들이 단일 테이블에 배정되어 있을 때 조 헤더용 대표 테이블 라벨 반환
@@ -1168,7 +1174,11 @@ export const assignGroupMatchesToTables = ({
   const isPaired = targetEntries.length === 2;
   const pairLabel = isPaired
     ? formatCombinedTableLabel(
-        targetEntries.map((t) => ({ ...t.cell, floor: t.floorObj.floor })),
+        targetEntries.map((t) => ({
+          ...t.cell,
+          floor: t.floorObj.floor,
+          floorName: t.floorObj.name || '',
+        })),
         hasTwoFloors
       )
     : '';
@@ -1424,6 +1434,39 @@ export const autoAssignGroupsToTables = ({
   }
 
   return { nextBoard: curBoard, assignedGroups };
+};
+
+// 전체 테이블 비우기 (진행·호출 경기, 대기열, 2면 연동, 최근 호출 티커 모두 초기화 · 구조도와 사용중지 유지)
+export const clearAllTablesBoard = (boardData, actorName = '운영자', nowMs = Date.now()) => {
+  if (!boardData || !Array.isArray(boardData.floors)) return boardData;
+  const nextFloors = boardData.floors.map((fl) => ({
+    ...fl,
+    cells: (fl.cells || []).map((c) => {
+      if (c.type !== CELL_TYPES.TABLE) return c;
+      if (c.status === TABLE_STATUS.DISABLED) return c;
+      return {
+        ...c,
+        status: TABLE_STATUS.IDLE,
+        currentMatch: null,
+        calledAt: null,
+        startedAt: null,
+        queue: [],
+        lastFinishedMatch: null,
+        pairedCellId: null,
+        pairedTableLabel: '',
+        assignedGroupKey: '',
+        assignedGroupLabel: '',
+      };
+    }),
+  }));
+  return {
+    ...boardData,
+    floors: nextFloors,
+    globalQueue: [],
+    recentCalls: [],
+    updatedAt: nowMs,
+    updatedBy: actorName,
+  };
 };
 
 // 빈 테이블 일괄 자동 배정 (진행 단계 우선순위 + 구역 전담 + 선수 중복 방지)

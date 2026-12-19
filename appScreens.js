@@ -5251,7 +5251,8 @@ const LeagueMatchCard = React.memo(({
       style={[
         styles.leagueMatchCard,
         matchInfo.completed && !isMyMatch && { borderColor: '#D1FAE5' },
-        isMyMatch && { borderColor: '#2563EB', borderWidth: 1.5, backgroundColor: '#F8FAFF' }
+        isMyMatch && { borderColor: '#2563EB', borderWidth: 1.5, backgroundColor: '#F8FAFF' },
+        matchInfo.isVoid && { opacity: 0.55, backgroundColor: '#F1F5F9' }
       ]}
     >
       <View
@@ -5302,6 +5303,16 @@ const LeagueMatchCard = React.memo(({
               >
                 🏓 {tableLabel}
               </Text>
+            </View>
+          )}
+          {matchInfo.isVoid && (
+            <View style={{ backgroundColor: '#E2E8F0', paddingVertical: 2, paddingHorizontal: 7, borderRadius: 999 }}>
+              <Text style={{ fontSize: 10, fontWeight: '700', color: '#475569' }}>기권 무효</Text>
+            </View>
+          )}
+          {matchInfo.isWalkover && !matchInfo.isVoid && (
+            <View style={{ backgroundColor: '#FEF3C7', paddingVertical: 2, paddingHorizontal: 7, borderRadius: 999 }}>
+              <Text style={{ fontSize: 10, fontWeight: '700', color: '#B45309' }}>부전승</Text>
             </View>
           )}
           {Boolean(matchInfo.lastScoredBy) && (
@@ -7267,10 +7278,11 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
           const sessGroupTbl = resolveGroupTableLabel(sessKeys, tableLookupMap, tableBoardHasTwoFloors);
           sessMatches.forEach((m, i) => {
             const mk = sessKeys[i];
-            const tblTxt = formatTableBadgeText(tableLookupMap[mk], tableBoardHasTwoFloors, {
-              includeQueue: false,
-              forPrint: true,
-            });
+            const tblTxt =
+              formatTableBadgeText(tableLookupMap[mk], tableBoardHasTwoFloors, {
+                includeQueue: false,
+                forPrint: true,
+              }) || sessGroupTbl;
             const baseRefTbl = t('matchRefAndTable', { ref: m.referee || m.ref || '______' });
             cards.push({
               tournamentTitle: leagueTourneyTitle,
@@ -7297,11 +7309,12 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
         const curGroupTbl = resolveGroupTableLabel(curKeys, tableLookupMap, tableBoardHasTwoFloors);
         allSortedMatches.forEach((m, i) => {
           const mk = curKeys[i];
-          const tblTxt = formatTableBadgeText(
-            mk ? tableLookupMap[mk] : null,
-            tableBoardHasTwoFloors,
-            { includeQueue: false, forPrint: true }
-          );
+          const tblTxt =
+            formatTableBadgeText(
+              mk ? tableLookupMap[mk] : null,
+              tableBoardHasTwoFloors,
+              { includeQueue: false, forPrint: true }
+            ) || curGroupTbl;
           const baseRefTbl = t('matchRefAndTable', { ref: m.referee || m.ref || '______' });
           cards.push({
             tournamentTitle: leagueTourneyTitle,
@@ -7680,6 +7693,9 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                 isPlayerScorer &&
                 playerScorer?.name &&
                 (s.players || []).some((p) => normalizeName(p) === normalizeName(playerScorer.name));
+              const activeGroupMatches = (s.matches || []).filter((m) => !m.isVoid);
+              const isGroupDone =
+                activeGroupMatches.length > 0 && activeGroupMatches.every((m) => Boolean(m.completed));
               return (
                 <TouchableOpacity
                   key={s.id}
@@ -7691,6 +7707,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                 >
                   <Text style={[styles.sessionTabText, activeSession?.id === s.id && styles.sessionTabTextActive]}>
                     {hasMe ? `🎯 ${s.name}` : s.name}
+                    {isGroupDone ? ' ✓' : ''}
                   </Text>
                 </TouchableOpacity>
               );
@@ -8259,7 +8276,30 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
               </Text>
             </View>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>
-              {allSortedMatches.map((m, i) => (
+              {(() => {
+                const printKeys = allSortedMatches.map((m) =>
+                  activeSession?.id
+                    ? indDivisionId
+                      ? makeIndDivLeagueMatchKey(indDivisionId, activeSession.id, m.id)
+                      : makeLegacyIndLeagueMatchKey(activeSession.id, m.id)
+                    : ''
+                );
+                const printGroupTbl = resolveGroupTableLabel(
+                  printKeys,
+                  tableLookupMap,
+                  tableBoardHasTwoFloors
+                );
+                return allSortedMatches.map((m, i) => {
+                  const mk = printKeys[i];
+                  const tblTxt =
+                    formatTableBadgeText(
+                      mk ? tableLookupMap[mk] : null,
+                      tableBoardHasTwoFloors,
+                      { includeQueue: false, forPrint: true }
+                    ) || printGroupTbl;
+                  const baseRefTbl = t('matchRefAndTable', { ref: m.referee || m.ref || '______' });
+                  const refAndTableText = tblTxt ? baseRefTbl.replace('____', tblTxt) : baseRefTbl;
+                  return (
                 <View
                   key={`print-${m.id}`}
                   ref={(el) => (individualScorecardRefs.current[m.id] = el)}
@@ -8276,27 +8316,12 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                       {leagueEventLabel}
                     </Text>
                     <Text style={{ fontSize: 15, fontWeight: 'bold', textAlign: 'center', color: '#1A73E8' }}>
-                      [ {activeSession?.name} ]
+                      [ {printGroupTbl ? `${activeSession?.name || ''} · ${printGroupTbl}` : activeSession?.name} ]
                     </Text>
                   </View>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderBottomWidth: 1, borderColor: '#ccc', paddingBottom: 8, marginBottom: 12 }}>
                     <Text style={{ fontSize: 16, fontWeight: 'bold' }}>{t('matchNumTitle', { num: (m.orgIdx ?? i) + 1 })}</Text>
-                    <Text style={{ fontSize: 14, fontWeight: '700' }}>
-                      {(() => {
-                        const mk = activeSession?.id
-                          ? indDivisionId
-                            ? makeIndDivLeagueMatchKey(indDivisionId, activeSession.id, m.id)
-                            : makeLegacyIndLeagueMatchKey(activeSession.id, m.id)
-                          : '';
-                        const tblTxt = formatTableBadgeText(
-                          mk ? tableLookupMap[mk] : null,
-                          tableBoardHasTwoFloors,
-                          { includeQueue: false, forPrint: true }
-                        );
-                        const baseRefTbl = t('matchRefAndTable', { ref: m.referee || m.ref || '______' });
-                        return tblTxt ? baseRefTbl.replace('____', tblTxt) : baseRefTbl;
-                      })()}
-                    </Text>
+                    <Text style={{ fontSize: 14, fontWeight: '700' }}>{refAndTableText}</Text>
                   </View>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', marginBottom: 16 }}>
                     <Text style={{ fontSize: 20, fontWeight: 'bold', flex: 1, textAlign: 'center' }}>{m.p1}</Text>
@@ -8315,7 +8340,9 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                     <Text style={{ fontWeight: 'bold', fontSize: 14 }}>{t('finalWinner')}</Text>
                   </View>
                 </View>
-              ))}
+                  );
+                });
+              })()}
             </View>
           </View>
         </View>
@@ -8342,20 +8369,26 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={{ alignItems: 'center', paddingHorizontal: 15 }}
         >
-          {sessions.map((s) => (
-            <TouchableOpacity
-              key={s.id}
-              style={[styles.sessionTab, activeSession?.id === s.id && (divisionThemeColor ? { backgroundColor: divisionThemeColor, borderColor: divisionThemeColor } : styles.sessionTabActive)]}
-              onPress={() => {
-                setActiveSessionId(s.id);
-                setViewMode('auto');
-              }}
-            >
-              <Text style={[styles.sessionTabText, activeSession?.id === s.id && styles.sessionTabTextActive]}>
-                {s.name}
-              </Text>
-            </TouchableOpacity>
-          ))}
+          {sessions.map((s) => {
+            const activeGroupMatches = (s.matches || []).filter((m) => !m.isVoid);
+            const isGroupDone =
+              activeGroupMatches.length > 0 && activeGroupMatches.every((m) => Boolean(m.completed));
+            return (
+              <TouchableOpacity
+                key={s.id}
+                style={[styles.sessionTab, activeSession?.id === s.id && (divisionThemeColor ? { backgroundColor: divisionThemeColor, borderColor: divisionThemeColor } : styles.sessionTabActive)]}
+                onPress={() => {
+                  setActiveSessionId(s.id);
+                  setViewMode('auto');
+                }}
+              >
+                <Text style={[styles.sessionTabText, activeSession?.id === s.id && styles.sessionTabTextActive]}>
+                  {s.name}
+                  {isGroupDone ? ' ✓' : ''}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
           <TouchableOpacity style={styles.sessionTabAdd} onPress={() => setIsAddSessionModal(true)}>
             <Text style={styles.sessionTabAddText}>{t('addGroup')}</Text>
           </TouchableOpacity>

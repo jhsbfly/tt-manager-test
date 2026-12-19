@@ -154,6 +154,8 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
   // 2-B. 테이블 현황 관리(코트 배정판) 사용 여부 및 초기 구장 설정
   const [enableTableBoard, setEnableTableBoard] = useState(false);
   const [tbHasSecondFloor, setTbHasSecondFloor] = useState(false);
+  const [tbFloor1Name, setTbFloor1Name] = useState('주경기장');
+  const [tbFloor2Name, setTbFloor2Name] = useState('보조구장');
   const [tbFloor1Cols, setTbFloor1Cols] = useState(4);
   const [tbFloor1Rows, setTbFloor1Rows] = useState(4);
   const [tbFloor2Cols, setTbFloor2Cols] = useState(4);
@@ -446,6 +448,8 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
         tableBoardConfig: {
           ...createDefaultTableBoardConfig(),
           hasSecondFloor: Boolean(tbHasSecondFloor),
+          floor1Name: tbFloor1Name.trim() || '주경기장',
+          floor2Name: tbFloor2Name.trim() || '보조구장',
           floor1Cols: tbFloor1Cols,
           floor1Rows: tbFloor1Rows,
           floor2Cols: tbFloor2Cols,
@@ -471,6 +475,8 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
       if (enableTableBoard) {
         const initialBoard = buildInitialTableBoardData({
           hasSecondFloor: Boolean(tbHasSecondFloor),
+          floor1Name: tbFloor1Name.trim() || '주경기장',
+          floor2Name: tbFloor2Name.trim() || '보조구장',
           floor1Cols: tbFloor1Cols,
           floor1Rows: tbFloor1Rows,
           floor2Cols: tbFloor2Cols,
@@ -616,7 +622,7 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
                 onPress={() => setTbHasSecondFloor(false)}
               >
                 <Text style={[styles.chipText, !tbHasSecondFloor && styles.chipTextActive]}>
-                  단일 구장 (1층)
+                  단일 구장
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
@@ -624,14 +630,22 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
                 onPress={() => setTbHasSecondFloor(true)}
               >
                 <Text style={[styles.chipText, tbHasSecondFloor && styles.chipTextActive]}>
-                  2층 · 보조구장 포함
+                  2개 구장 (보조구장 포함)
                 </Text>
               </TouchableOpacity>
             </View>
 
+            <Text style={styles.smallLabel}>첫 번째 구장 이름 (층 포함 자유 입력)</Text>
+            <TextInput
+              style={styles.input}
+              placeholder="예: 주경기장, 1층 체육관, 본관, A구장"
+              value={tbFloor1Name}
+              onChangeText={setTbFloor1Name}
+            />
+
             <View style={styles.rangeRow}>
               <View style={styles.stepperRow}>
-                <Text style={styles.smallLabel}>1층 가로(열)</Text>
+                <Text style={styles.smallLabel}>{tbFloor1Name.trim() || '주경기장'} 가로(열)</Text>
                 <View style={styles.stepperControls}>
                   <TouchableOpacity style={styles.stepBtn} onPress={() => setTbFloor1Cols((v) => Math.max(1, v - 1))}>
                     <Text style={styles.stepBtnText}>-</Text>
@@ -643,7 +657,7 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
                 </View>
               </View>
               <View style={styles.stepperRow}>
-                <Text style={styles.smallLabel}>1층 세로(행)</Text>
+                <Text style={styles.smallLabel}>{tbFloor1Name.trim() || '주경기장'} 세로(행)</Text>
                 <View style={styles.stepperControls}>
                   <TouchableOpacity style={styles.stepBtn} onPress={() => setTbFloor1Rows((v) => Math.max(1, v - 1))}>
                     <Text style={styles.stepBtnText}>-</Text>
@@ -656,14 +670,21 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
               </View>
             </View>
             <Text style={{ fontSize: 11, color: '#1D4ED8', fontWeight: '700', marginTop: 4 }}>
-              1층 기본 탁구대: {tbFloor1Cols * tbFloor1Rows}대 (개설 후 구조도 편집에서 통로·본부석 조정 가능)
+              {tbFloor1Name.trim() || '주경기장'} 탁구대: {tbFloor1Cols * tbFloor1Rows}대 (개설 후 구장명·통로·본부석 자유 수정 가능)
             </Text>
 
             {tbHasSecondFloor && (
               <>
-                <View style={[styles.rangeRow, { marginTop: 8 }]}>
+                <Text style={[styles.smallLabel, { marginTop: 10 }]}>두 번째 구장 이름 (층 포함 자유 입력)</Text>
+                <TextInput
+                  style={styles.input}
+                  placeholder="예: 보조구장, 2층 체육관, 별관, B구장"
+                  value={tbFloor2Name}
+                  onChangeText={setTbFloor2Name}
+                />
+                <View style={[styles.rangeRow, { marginTop: 4 }]}>
                   <View style={styles.stepperRow}>
-                    <Text style={styles.smallLabel}>2층 가로(열)</Text>
+                    <Text style={styles.smallLabel}>{tbFloor2Name.trim() || '보조구장'} 가로(열)</Text>
                     <View style={styles.stepperControls}>
                       <TouchableOpacity style={styles.stepBtn} onPress={() => setTbFloor2Cols((v) => Math.max(1, v - 1))}>
                         <Text style={styles.stepBtnText}>-</Text>
@@ -675,7 +696,7 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
                     </View>
                   </View>
                   <View style={styles.stepperRow}>
-                    <Text style={styles.smallLabel}>2층 세로(행)</Text>
+                    <Text style={styles.smallLabel}>{tbFloor2Name.trim() || '보조구장'} 세로(행)</Text>
                     <View style={styles.stepperControls}>
                       <TouchableOpacity style={styles.stepBtn} onPress={() => setTbFloor2Rows((v) => Math.max(1, v - 1))}>
                         <Text style={styles.stepBtnText}>-</Text>
@@ -688,7 +709,7 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
                   </View>
                 </View>
                 <Text style={{ fontSize: 11, color: '#7C3AED', fontWeight: '700', marginTop: 4 }}>
-                  2층 보조구장: {tbFloor2Cols * tbFloor2Rows}대 · 전체 합계 {tbFloor1Cols * tbFloor1Rows + tbFloor2Cols * tbFloor2Rows}대
+                  {tbFloor2Name.trim() || '보조구장'}: {tbFloor2Cols * tbFloor2Rows}대 · 전체 합계 {tbFloor1Cols * tbFloor1Rows + tbFloor2Cols * tbFloor2Rows}대
                 </Text>
               </>
             )}

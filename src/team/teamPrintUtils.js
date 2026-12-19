@@ -730,7 +730,7 @@ export const buildTableSchedulePrintHtml = ({
       if (cell.type !== CELL_TYPES.TABLE || cell.status === 'disabled') return;
       activeTables.push({
         floor: fl.floor,
-        floorName: fl.name || `${fl.floor}층`,
+        floorName: fl.name || (fl.floor === 1 ? '주경기장' : '보조구장'),
         cell,
       });
     });

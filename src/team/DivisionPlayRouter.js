@@ -15,6 +15,8 @@ import {
 } from 'firebase/firestore';
 
 import TeamTournamentBoardScreen from './TeamTournamentBoardScreen';
+import IndDayOfExceptionModal from './IndDayOfExceptionModal';
+import { AUTO_LOCK_OPTIONS, DEFAULT_AUTO_LOCK_MINUTES } from './teamLockUtils';
 import { formatShortPlayerName } from './teamDivisionUtils';
 import {
   notifyTableBoardMatchFinished,
@@ -84,6 +86,7 @@ function IndividualDivisionBridge({
   const [divDoc, setDivDoc] = useState(null);
   const [loading, setLoading] = useState(true);
   const [divSyncStatus, setDivSyncStatus] = useState('saved');
+  const [showIndExceptionModal, setShowIndExceptionModal] = useState(false);
 
   // group_assignments 기반 초기 leagueSessions 생성 (미배정 직행 시 기본 1조 제공)
   const fallbackLeagueSessions = useMemo(() => {
@@ -468,13 +471,32 @@ function IndividualDivisionBridge({
     ]
   );
 
+  const canManageInd = Boolean(authCtx.isAdmin && !tournament?.isClosed);
+  const indAutoLockMinutes =
+    authCtx.selfScoreLockMinutes !== undefined
+      ? Number(authCtx.selfScoreLockMinutes)
+      : tournament?.autoLockMinutes ??
+        tournament?.details?.selfScoreLockMinutes ??
+        DEFAULT_AUTO_LOCK_MINUTES;
+  const indAutoLockLabel =
+    AUTO_LOCK_OPTIONS.find((o) => o.minutes === indAutoLockMinutes)?.label ||
+    (indAutoLockMinutes > 0 ? `${indAutoLockMinutes}분` : '끄기');
+
+  const handleCycleIndAutoLock = () => {
+    if (!canManageInd || !parentCtx.updateSelfScoreLockMinutes) return;
+    const idx = AUTO_LOCK_OPTIONS.findIndex((o) => o.minutes === indAutoLockMinutes);
+    const next = AUTO_LOCK_OPTIONS[(idx + 1) % AUTO_LOCK_OPTIONS.length];
+    parentCtx.updateSelfScoreLockMinutes(next.minutes);
+    parentCtx.showSaveToast?.(`⏱️ 자동 잠금: ${next.label}`);
+  };
+
   const indProgress = useMemo(() => {
     let totalMatches = 0;
     let doneMatches = 0;
     let totalPlayers = 0;
     (leagueSessions || []).forEach((g) => {
       totalPlayers += Array.isArray(g.players) ? g.players.length : 0;
-      const ms = Array.isArray(g.matches) ? g.matches : [];
+      const ms = (Array.isArray(g.matches) ? g.matches : []).filter((m) => !m.isVoid);
       totalMatches += ms.length;
       doneMatches += ms.filter((m) => m.completed).length;
     });
@@ -550,11 +572,29 @@ function IndividualDivisionBridge({
               </Text>
             </View>
 
-            {onToggleMenuCollapsed && (
-              <TouchableOpacity style={styles.indMenuCollapseBtn} onPress={onToggleMenuCollapsed}>
-                <Text style={styles.indMenuCollapseTxt}>▲ 메뉴 감추기</Text>
-              </TouchableOpacity>
-            )}
+            <View style={styles.indHeroRightActions}>
+              {canManageInd && (
+                <>
+                  <TouchableOpacity
+                    style={styles.indAutoLockChip}
+                    onPress={handleCycleIndAutoLock}
+                  >
+                    <Text style={styles.indAutoLockChipTxt}>⏱️ 자동 잠금: {indAutoLockLabel}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.indExceptionBtn}
+                    onPress={() => setShowIndExceptionModal(true)}
+                  >
+                    <Text style={styles.indExceptionTxt}>당일 예외·기권</Text>
+                  </TouchableOpacity>
+                </>
+              )}
+              {onToggleMenuCollapsed && (
+                <TouchableOpacity style={styles.indMenuCollapseBtn} onPress={onToggleMenuCollapsed}>
+                  <Text style={styles.indMenuCollapseTxt}>▲ 메뉴 감추기</Text>
+                </TouchableOpacity>
+              )}
+            </View>
           </View>
 
           <View style={styles.indTabRow}>
@@ -595,6 +635,18 @@ function IndividualDivisionBridge({
             </View>
           )}
         </TournamentContext.Provider>
+      )}
+
+      {canManageInd && (
+        <IndDayOfExceptionModal
+          visible={showIndExceptionModal}
+          db={db}
+          tournamentId={tournamentId}
+          structure={structure}
+          leagueSessions={leagueSessions}
+          onUpdateLeagueSessions={handleUpdateLeagueSessions}
+          onClose={() => setShowIndExceptionModal(false)}
+        />
       )}
     </View>
   );
@@ -785,6 +837,8 @@ export default function DivisionPlayRouter({
           onPrintMatchOrder={handlePrintTeamOrder}
           tableLookupMap={tableLookupMap}
           tableBoardHasTwoFloors={tableBoardHasTwoFloors}
+          externalShouldUseLiveSync={tourneyCtx.shouldUseLiveSync}
+          externalLastSyncAt={tourneyCtx.lastTourneySyncAt}
           menuCollapsed={menuCollapsed}
           onToggleMenuCollapsed={onToggleMenuCollapsed}
         />
@@ -826,6 +880,11 @@ const styles = StyleSheet.create({
   divChipTextOn: { color: '#FFF', fontWeight: '700' },
   indHeroHeader: { backgroundColor: '#115E59', paddingTop: 10, paddingHorizontal: 14, paddingBottom: 9 },
   indHeroTopRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 },
+  indHeroRightActions: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 6, marginLeft: 'auto' },
+  indAutoLockChip: { backgroundColor: '#FEF3C7', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 6 },
+  indAutoLockChipTxt: { color: '#92400E', fontWeight: '800', fontSize: 11.5 },
+  indExceptionBtn: { backgroundColor: '#DC2626', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 6 },
+  indExceptionTxt: { color: '#FFFFFF', fontWeight: '700', fontSize: 11.5 },
   indMenuCollapseBtn: { backgroundColor: 'rgba(255,255,255,0.18)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.34)', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 },
   indMenuCollapseTxt: { color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' },
   indCompactHeader: { backgroundColor: '#115E59', paddingVertical: 7, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },

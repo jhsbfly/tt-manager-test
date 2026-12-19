@@ -58,6 +58,7 @@ import {
   assignGroupMatchesToTables,
   unassignGroupFromBoard,
   autoAssignGroupsToTables,
+  clearAllTablesBoard,
   sanitizeTableBoardForFirestore,
 } from './tableBoardUtils';
 import { buildTableSchedulePrintHtml, printHtmlDocument } from './teamPrintUtils';
@@ -186,6 +187,10 @@ export default function TableBoardScreen({
   const [draftTableNo, setDraftTableNo] = useState('');
   const [draftTableLabel, setDraftTableLabel] = useState('');
   const [draftZoneTag, setDraftZoneTag] = useState('');
+
+  // 구장 이름 변경 모달 (일반 모드에서 즉시 변경용)
+  const [renameHallTarget, setRenameHallTarget] = useState(null); // { floor, name }
+  const [renameHallInput, setRenameHallInput] = useState('');
 
   // 구장 프리셋 & 운영 설정 모달
   const [showPresetModal, setShowPresetModal] = useState(false);
@@ -416,7 +421,7 @@ export default function TableBoardScreen({
         list.push({
           ...c,
           floor: fl.floor,
-          floorName: fl.name || `${fl.floor}층`,
+          floorName: fl.name || (fl.floor === 1 ? '주경기장' : '보조구장'),
         });
       });
     });
@@ -441,7 +446,8 @@ export default function TableBoardScreen({
         const t2 = floorTables[i + 1];
         const n1 = String(t1.tableNo || t1.label || '').replace(/번$/, '');
         const n2 = String(t2.tableNo || t2.label || '').replace(/번$/, '');
-        const label = `${hasTwo ? `${fl.floor}F ` : ''}${n1}·${n2}번`;
+        const hallName = fl.name || (fl.floor === 1 ? '주경기장' : '보조구장');
+        const label = `${hasTwo ? `${hallName} ` : ''}${n1}·${n2}번`;
         const bothIdle =
           t1.status === TABLE_STATUS.IDLE &&
           t2.status === TABLE_STATUS.IDLE &&
@@ -1079,6 +1085,52 @@ export default function TableBoardScreen({
     });
   };
 
+  // 전체 테이블 비우기 (확인창 후 모든 활성 테이블·대기열·호출 티커 일괄 초기화)
+  const handleClearAllTables = () => {
+    if (!canManage || saving) return;
+    askConfirm(
+      '전체 테이블 비우기',
+      '모든 테이블의 현재 진행·호출 경기와 대기열을 모두 비우고 빈 테이블(대기) 상태로 초기화하시겠습니까?\n(입력된 경기 점수와 대진표 기록은 삭제되지 않습니다.)',
+      async () => {
+        const ok = await mutateBoard((base) => clearAllTablesBoard(base, actorName));
+        if (ok) {
+          notify('전체 비우기 완료', '모든 테이블이 빈 테이블(대기) 상태로 초기화되었습니다.');
+        }
+      }
+    );
+  };
+
+  // 구조도 편집 모드 내 구장 이름 실시간 변경
+  const handleRenameFloorInDraft = (floorNum, nextName) => {
+    if (!canManage) return;
+    updateEditDraft((base) => ({
+      ...base,
+      floors: (base.floors || []).map((fl) =>
+        fl.floor === floorNum ? { ...fl, name: nextName } : fl
+      ),
+    }));
+  };
+
+  // 일반 운영 화면에서 구장 이름 즉시 변경 모달 저장
+  const handleSaveHallRename = async () => {
+    if (!canManage || !renameHallTarget) return;
+    const trimmed = renameHallInput.trim();
+    if (!trimmed) {
+      notify('입력 확인', '변경할 구장 이름을 입력해 주세요.');
+      return;
+    }
+    const ok = await mutateBoard((base) => ({
+      ...base,
+      floors: (base.floors || []).map((fl) =>
+        fl.floor === renameHallTarget.floor ? { ...fl, name: trimmed } : fl
+      ),
+    }));
+    if (ok) {
+      setRenameHallTarget(null);
+      setRenameHallInput('');
+    }
+  };
+
   const handleToggleSecondFloor = (nextVal) => {
     if (!canManage) return;
     updateEditDraft((base) => {
@@ -1088,7 +1140,7 @@ export default function TableBoardScreen({
           const f1Tables = (floors[0]?.cells || []).filter((c) => c.type === CELL_TYPES.TABLE).length;
           const f2 = buildFloorObject({
             floor: 2,
-            name: '2층 보조구장',
+            name: '보조구장',
             rows: 2,
             cols: 4,
             numberingMode: base.numberingMode || NUMBERING_MODES.ROW_LR,
@@ -1279,13 +1331,38 @@ export default function TableBoardScreen({
         key={`floor-${floorObj.floor}`}
         style={[styles.floorPanel, compactSplit && { flex: 1, minWidth: 360 }]}
       >
-        {/* 층 헤더 */}
+        {/* 구장 헤더 (층 구분 없이 구장명 자유 표시·수정) */}
         <View style={styles.floorHeader}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-            <View style={[styles.floorNumPill, floorObj.floor === 2 && { backgroundColor: '#7C3AED' }]}>
-              <Text style={styles.floorNumTxt}>{floorObj.floor}F</Text>
-            </View>
-            <Text style={styles.floorTitle}>{floorObj.name || `${floorObj.floor}층`}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 1, flexWrap: 'wrap' }}>
+            <View style={[styles.hallDot, floorObj.floor === 2 && { backgroundColor: '#7C3AED' }]} />
+            {layoutEditMode && canManage ? (
+              <TextInput
+                style={styles.hallNameInput}
+                value={floorObj.name || ''}
+                onChangeText={(txt) => handleRenameFloorInDraft(floorObj.floor, txt)}
+                placeholder={floorObj.floor === 1 ? '구장명 입력 (예: 주경기장)' : '구장명 입력 (예: 보조구장)'}
+                placeholderTextColor="#94A3B8"
+                maxLength={24}
+              />
+            ) : (
+              <>
+                <Text style={styles.floorTitle}>
+                  {floorObj.name || (floorObj.floor === 1 ? '주경기장' : '보조구장')}
+                </Text>
+                {canManage && !scoreboardMode && (
+                  <TouchableOpacity
+                    style={styles.hallRenameBtn}
+                    onPress={() => {
+                      const curName = floorObj.name || (floorObj.floor === 1 ? '주경기장' : '보조구장');
+                      setRenameHallTarget({ floor: floorObj.floor, name: curName });
+                      setRenameHallInput(curName);
+                    }}
+                  >
+                    <Text style={styles.hallRenameBtnTxt}>✏️ 이름변경</Text>
+                  </TouchableOpacity>
+                )}
+              </>
+            )}
             <Text style={styles.floorMeta}>
               ({cols}×{rows} · 탁구대 {tableCount}대)
             </Text>
@@ -1712,8 +1789,8 @@ export default function TableBoardScreen({
                       style={[styles.floorTabBtn, active && styles.floorTabBtnOn]}
                       onPress={() => setFloorViewTab(String(fl.floor))}
                     >
-                      <Text style={[styles.floorTabTxt, active && styles.floorTabTxtOn]}>
-                        {fl.floor}층
+                      <Text numberOfLines={1} style={[styles.floorTabTxt, active && styles.floorTabTxtOn]}>
+                        {fl.name || (fl.floor === 1 ? '주경기장' : '보조구장')}
                       </Text>
                     </TouchableOpacity>
                   );
@@ -1765,6 +1842,14 @@ export default function TableBoardScreen({
                     onPress={handleAutoFillAllIdle}
                   >
                     <Text style={styles.autoFillTxt}>⚡ 빈 테이블 자동 배정</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    disabled={saving}
+                    style={styles.clearAllTablesBtn}
+                    onPress={handleClearAllTables}
+                  >
+                    <Text style={styles.clearAllTablesTxt}>🧹 전체 테이블 비우기</Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity style={styles.modeChipBtn} onPress={handleCycleAutoMode}>
@@ -1831,7 +1916,7 @@ export default function TableBoardScreen({
             <View style={styles.editSubBar}>
               <View style={styles.editRowWrap}>
                 <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <Text style={styles.editLabel}>2층(보조구장) 포함</Text>
+                  <Text style={styles.editLabel}>보조구장(2번째 구장) 포함</Text>
                   <Switch
                     value={hasTwoFloors}
                     onValueChange={handleToggleSecondFloor}
@@ -1975,7 +2060,7 @@ export default function TableBoardScreen({
                           style={styles.textInput}
                           value={draftTableNo}
                           onChangeText={setDraftTableNo}
-                          placeholder="예: 1, 2F-1"
+                          placeholder="예: 1, A-1"
                         />
                       </View>
                       <View style={{ flex: 1.5 }}>
@@ -2416,7 +2501,10 @@ export default function TableBoardScreen({
                         <View style={{ flex: 1 }}>
                           <Text style={styles.queueTitle}>{p.name}</Text>
                           <Text style={styles.queueMeta}>
-                            {p.hasSecondFloor ? '2층(보조구장 포함)' : '단일 구장(1층)'} · 탁구대 {cnt}대
+                            {p.hasSecondFloor
+                              ? `2개 구장 (${(p.floors || []).map((f) => f.name).filter(Boolean).join(' · ') || '주·보조구장'})`
+                              : `단일 구장 (${p.floors?.[0]?.name || '주경기장'})`}{' '}
+                            · 탁구대 {cnt}대
                           </Text>
                         </View>
                         <Text style={{ fontSize: 12, fontWeight: '800', color: '#2563EB' }}>적용 →</Text>
@@ -2648,7 +2736,7 @@ export default function TableBoardScreen({
                                             isCur && { color: '#FFFFFF' },
                                           ]}
                                         >
-                                          {hasTwoFloors ? `${tbl.floor}F ` : ''}
+                                          {hasTwoFloors && tbl.floorName ? `${tbl.floorName} ` : ''}
                                           {tbl.label || `${tbl.tableNo}번`}
                                           {isIdle ? '' : isCur ? ' ✓' : ' (사용중)'}
                                         </Text>
@@ -2737,7 +2825,7 @@ export default function TableBoardScreen({
                                           ]}
                                         >
                                           {isPicked ? '✓ ' : ''}
-                                          {hasTwoFloors ? `${tbl.floor}F ` : ''}
+                                          {hasTwoFloors && tbl.floorName ? `${tbl.floorName} ` : ''}
                                           {tbl.label || `${tbl.tableNo}번`}
                                         </Text>
                                       </TouchableOpacity>
@@ -2784,6 +2872,61 @@ export default function TableBoardScreen({
                   });
                 })()}
               </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* ========================================================= */}
+      {/* 모달 6: 구장 이름 변경 (층 포함 자유 입력) */}
+      {/* ========================================================= */}
+      {renameHallTarget && canManage && (
+        <Modal
+          visible={true}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setRenameHallTarget(null)}
+        >
+          <View style={styles.modalBg}>
+            <View style={[styles.modalCard, { maxWidth: 420 }]}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>✏️ 구장 이름 변경</Text>
+                <TouchableOpacity onPress={() => setRenameHallTarget(null)}>
+                  <Text style={{ fontSize: 18, fontWeight: '800', color: '#64748B' }}>✕</Text>
+                </TouchableOpacity>
+              </View>
+              <Text style={[styles.modalSub, { marginBottom: 10 }]}>
+                층 구분을 포함하거나 제외하여 운영자와 참가자가 이해하기 쉬운 구장명을 자유롭게 입력하세요.
+                {'
+'}(예: 주경기장, 보조구장, 1층 체육관, 본관, 신관, A구장)
+              </Text>
+              <TextInput
+                style={[styles.textInput, { marginBottom: 14 }]}
+                placeholder="구장 이름 입력"
+                value={renameHallInput}
+                onChangeText={setRenameHallInput}
+                maxLength={24}
+                autoFocus
+                returnKeyType="done"
+                onSubmitEditing={handleSaveHallRename}
+              />
+              <View style={{ flexDirection: 'row', gap: 8 }}>
+                <TouchableOpacity
+                  style={[styles.graySmallBtn, { flex: 1, paddingVertical: 11 }]}
+                  onPress={() => setRenameHallTarget(null)}
+                >
+                  <Text style={styles.graySmallTxt}>취소</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  disabled={saving}
+                  style={[styles.primarySmallBtn, { flex: 1.5, paddingVertical: 11 }]}
+                  onPress={handleSaveHallRename}
+                >
+                  <Text style={styles.primarySmallTxt}>
+                    {saving ? '저장 중...' : '이름 저장'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
             </View>
           </View>
         </Modal>
@@ -2961,6 +3104,37 @@ const styles = StyleSheet.create({
   adminBar: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
   autoFillBtn: { backgroundColor: '#2563EB', paddingHorizontal: 11, paddingVertical: 7, borderRadius: 8 },
   autoFillTxt: { color: '#FFF', fontSize: 12, fontWeight: '800' },
+  clearAllTablesBtn: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    paddingHorizontal: 11,
+    paddingVertical: 6.5,
+    borderRadius: 8,
+  },
+  clearAllTablesTxt: { color: '#DC2626', fontSize: 12, fontWeight: '800' },
+  hallDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: '#1E3A8A' },
+  hallNameInput: {
+    borderWidth: 1.5,
+    borderColor: '#2563EB',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    fontSize: 14,
+    fontWeight: '800',
+    color: '#0F172A',
+    backgroundColor: '#EFF6FF',
+    minWidth: 150,
+  },
+  hallRenameBtn: {
+    backgroundColor: '#F1F5F9',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    paddingHorizontal: 7,
+    paddingVertical: 3,
+    borderRadius: 6,
+  },
+  hallRenameBtnTxt: { fontSize: 11, fontWeight: '700', color: '#475569' },
   modeChipBtn: {
     backgroundColor: '#EFF6FF',
     borderWidth: 1,

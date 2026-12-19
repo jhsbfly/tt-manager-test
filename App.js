@@ -1670,6 +1670,53 @@ export default function App() {
         showNotice(t('playerLoginSuccessTitle'), t('playerLoginSuccessOwn', { name: resolvedName }));
         return;
       }
+
+      // 대회보기 탭 등에서 entries_team 미구독 상태여도 확정 조 배정(groupAssignmentsMap) 기준 PIN 인증 지원
+      let assignedResolvedName = null;
+      Object.values(groupAssignmentsMap || {}).forEach((assignDoc) => {
+        if (assignedResolvedName) return;
+        (assignDoc?.groups || []).forEach((g) => {
+          if (assignedResolvedName) return;
+          (g.entries || []).forEach((entry) => {
+            if (assignedResolvedName) return;
+            const fallbackPin = activeTournament?.selfScoringPin || '';
+            if (Array.isArray(entry.members) && entry.members.length > 0) {
+              const capHit =
+                matchesPlayerName(entry.captainName, entry.captainRealName) &&
+                (String(entry.captainPin || '') === pin || (fallbackPin && String(fallbackPin) === pin));
+              const mem = entry.members.find(
+                (m) =>
+                  matchesPlayerName(m.name, m.realName) &&
+                  (String(m.pin || entry.captainPin || '') === pin || (fallbackPin && String(fallbackPin) === pin))
+              );
+              if (mem || capHit) {
+                assignedResolvedName = mem?.name || entry.captainName || rawName;
+              }
+            } else if (
+              matchesPlayerName(entry.name, entry.realName) &&
+              (String(entry.pin || '') === pin || (fallbackPin && String(fallbackPin) === pin))
+            ) {
+              assignedResolvedName = entry.name || rawName;
+            }
+          });
+        });
+      });
+
+      if (assignedResolvedName) {
+        setPlayerScorer({
+          name: assignedResolvedName,
+          pin,
+          scope: 'own',
+          source: 'registration',
+          verified: true,
+          tournamentId: activeTournament.id
+        });
+        setLoginModalVisible(false);
+        setPlayerLoginName('');
+        setPlayerLoginPin('');
+        showNotice(t('playerLoginSuccessTitle'), t('playerLoginSuccessOwn', { name: assignedResolvedName }));
+        return;
+      }
     }
 
     const candidateTournaments = activeTournament ? [activeTournament] : tournaments;
@@ -2192,13 +2239,6 @@ export default function App() {
           </View>
 
           <View style={styles.headerActionGroup}>
-            <TouchableOpacity
-              style={styles.langSwitchBtnInline}
-              onPress={() => setLang((prev) => (prev === 'ko' ? 'en' : 'ko'))}
-            >
-              <Text style={styles.langSwitchText}>{t('langSwitch')}</Text>
-            </TouchableOpacity>
-
             {isSuperAdmin && (
               <TouchableOpacity
                 style={[
@@ -2705,21 +2745,38 @@ export default function App() {
                 gap: 12
               }}
             >
-              <TouchableOpacity
-                style={{
-                  backgroundColor: '#f1f5fb',
-                  borderWidth: 1,
-                  borderColor: '#d2e3fc',
-                  paddingVertical: 10,
-                  paddingHorizontal: 22,
-                  borderRadius: 22
-                }}
-                onPress={() => setLobbyScreen('manual')}
-              >
-                <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#1A73E8' }}>
-                  {t('manualBtn')}
-                </Text>
-              </TouchableOpacity>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: 10 }}>
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#f1f5fb',
+                    borderWidth: 1,
+                    borderColor: '#d2e3fc',
+                    paddingVertical: 10,
+                    paddingHorizontal: 22,
+                    borderRadius: 22
+                  }}
+                  onPress={() => setLobbyScreen('manual')}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#1A73E8' }}>
+                    {t('manualBtn')}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#FFFFFF',
+                    borderWidth: 1,
+                    borderColor: '#CBD5E1',
+                    paddingVertical: 10,
+                    paddingHorizontal: 18,
+                    borderRadius: 22
+                  }}
+                  onPress={() => setLang((prev) => (prev === 'ko' ? 'en' : 'ko'))}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: '700', color: '#475569' }}>
+                    🌐 {t('langSwitch')}
+                  </Text>
+                </TouchableOpacity>
+              </View>
 
               <View style={{ alignItems: 'center', gap: 3 }}>
                 <Text style={{ fontSize: 12, color: '#666', fontWeight: '600', textAlign: 'center' }}>

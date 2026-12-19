@@ -1252,6 +1252,7 @@ export function calculateStandingsData(players, matches, rankingSystem, matchMap
   });
 
   (matches || []).forEach((m) => {
+    if (m.isVoid) return;
     if (!m.completed && m.s1 === '' && m.s2 === '') return;
     if (!stats[m.p1] || !stats[m.p2]) return;
     const s1 = parseInt(m.s1 || '0', 10);
@@ -2172,7 +2173,7 @@ export const translations = {
     // --- 선수 간편 PIN 인증 · 선수 DB 지정 진행자 · 본인 경기 입력 ---
     playerScorerAllBanner: '✍️ 지정 진행자 모드 ({name}) — 전체 경기 점수·승자 입력 가능',
     playerScorerOwnBanner: '🎯 선수 본인 입력 모드 ({name}) — 본인이 출전한 경기만 입력 가능',
-    playerQuickLoginBtn: '🎯 참가선수 로그인',
+    playerQuickLoginBtn: '🎯 참가선수 로그인(셀프점수입력)',
     playerLoginTab: '🎯 참가선수 로그인 (PIN)',
     staffLoginTab: '🛡️ 운영자 · 스태프',
     playerLoginDesc: '참가 신청 또는 선수 DB에 등록된 성명과 4자리 PIN 번호로 로그인하여 본인 출전 경기의 점수를 입력할 수 있습니다.',
@@ -2958,7 +2959,7 @@ export const translations = {
     // --- Player Quick PIN Auth · DB Designated Scorer · Own Match Scoring ---
     playerScorerAllBanner: '✍️ Designated Scorer ({name}) — Can score all matches',
     playerScorerOwnBanner: '🎯 Player Self-Score ({name}) — Own matches only',
-    playerQuickLoginBtn: '🎯 Player Login',
+    playerQuickLoginBtn: '🎯 Player Login (Self-Score)',
     playerLoginTab: '🎯 Player Login (PIN)',
     staffLoginTab: '🛡️ Staff Login',
     playerLoginDesc: 'Log in with your registered name and 4-digit PIN (or last 4 digits of your phone) to score your own matches.',
