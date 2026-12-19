@@ -156,7 +156,7 @@ const renderMatchStatusBadge = (match) => {
   return '';
 };
 
-const renderLeagueMatchCardHtml = (match, seqNum) => {
+const renderLeagueMatchCardHtml = (match, seqNum, cardMeta = '') => {
   const isFinished = match.status === 'finished' || match.isVoid;
   const headerClass = match.isVoid
     ? 'match-card-header void-bg'
@@ -197,6 +197,14 @@ const renderLeagueMatchCardHtml = (match, seqNum) => {
 
   return `
     <div class="match-card avoid-break">
+      ${
+        cardMeta
+          ? `<div style="background: #F8FAFC; border-bottom: 1px solid #E2E8F0; padding: 3px 8px; font-size: 9.5px; font-weight: 700; color: #475569; display: flex; justify-content: space-between;">
+               <span>${cardMeta}</span>
+               <span>단체전 예선 기록지</span>
+             </div>`
+          : ''
+      }
       <div class="${headerClass}">
         <span>제 ${seqNum} 경기 ${renderMatchStatusBadge(match)}</span>
         <span>
@@ -205,7 +213,7 @@ const renderLeagueMatchCardHtml = (match, seqNum) => {
           ${esc(match.teamBName)}
         </span>
         <span style="font-size: 10px; font-weight: 500; color: #4B5563;">
-          ${isFinished ? '완료' : '코트: ( &nbsp;&nbsp;&nbsp; )'}
+          ${isFinished ? '완료' : '탁구대: ( &nbsp;&nbsp;&nbsp; )'}
         </span>
       </div>
       <table>
@@ -279,8 +287,9 @@ export const buildGroupLeagueScorecardsHtml = ({
         })
         .join('');
 
+      const cardMeta = `${esc(tournamentTitle)} · ${esc(structure?.name || '단체전')} · ${esc(group.groupName)}`;
       const matchesHtml = groupMatches
-        .map((m, idx) => renderLeagueMatchCardHtml(m, idx + 1))
+        .map((m, idx) => renderLeagueMatchCardHtml(m, idx + 1, cardMeta))
         .join('');
 
       return `
@@ -289,7 +298,8 @@ export const buildGroupLeagueScorecardsHtml = ({
             <div>
               <h1 class="doc-title">${esc(tournamentTitle)} — 단체전 예선 기록지</h1>
               <div class="doc-sub">
-                부서: <strong>${esc(structure?.name)}</strong> ·
+                경기: <strong>${esc(structure?.name)}</strong> ·
+                조: <strong>${esc(group.groupName)}</strong> ·
                 방식: <strong>${esc(formatMeta.label)}</strong>
                 ${tournamentDate ? ` · 일자: ${esc(tournamentDate)}` : ''}
               </div>
@@ -417,17 +427,17 @@ export const buildMatchOrderAndScorecardHtml = ({
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
-  <title>${esc(match?.teamAName)} vs ${esc(match?.teamBName)} 오더지 및 기록지</title>
+  <title>${esc(tournamentTitle)} · ${esc(structure?.name)} · ${esc(roundLabel)} (${esc(match?.teamAName)} vs ${esc(match?.teamBName)})</title>
   <style>${COMMON_PRINT_CSS}</style>
 </head>
 <body>
   <div class="page">
     <div class="doc-header" style="margin-bottom: 8px;">
       <div>
-        <h1 class="doc-title" style="font-size: 14px;">${esc(tournamentTitle)} · ${esc(structure?.name)}</h1>
-        <div class="doc-sub">${esc(roundLabel)} · ${esc(formatMeta.label)} (경기 시작 전 작성 후 절취 제출)</div>
+        <h1 class="doc-title" style="font-size: 14px;">${esc(tournamentTitle)} · ${esc(structure?.name)} · ${esc(roundLabel)}</h1>
+        <div class="doc-sub">${esc(formatMeta.label)} (경기 시작 전 작성 후 절취 제출)</div>
       </div>
-      <div class="group-badge" style="font-size: 12px;">코트 No. ( &nbsp;&nbsp; )</div>
+      <div class="group-badge" style="font-size: 12px;">탁구대 No. ( &nbsp;&nbsp; )</div>
     </div>
 
     <div class="order-grid">
@@ -439,8 +449,9 @@ export const buildMatchOrderAndScorecardHtml = ({
 
     <div class="doc-header">
       <div>
+        <div style="font-size: 10.5px; font-weight: 700; color: #475569; margin-bottom: 2px;">🏆 ${esc(tournamentTitle)}</div>
         <h2 class="doc-title">공식 단체전 경기 기록지 ${renderMatchStatusBadge(match)}</h2>
-        <div class="doc-sub">${esc(structure?.name)} · ${esc(roundLabel)} · ${esc(formatMeta.label)}</div>
+        <div class="doc-sub">경기: <strong>${esc(structure?.name)}</strong> · 조/라운드: <strong>${esc(roundLabel)}</strong> · ${esc(formatMeta.label)} · 탁구대: ( &nbsp;&nbsp; )</div>
       </div>
       <div style="font-size: 13px; font-weight: 800; color: #1E3A8A;">
         ${esc(match?.teamAName)} &nbsp;[&nbsp;${match?.status === 'pending' ? '&nbsp;&nbsp;' : match?.teamScoreA}&nbsp;]&nbsp; : &nbsp;[&nbsp;${match?.status === 'pending' ? '&nbsp;&nbsp;' : match?.teamScoreB}&nbsp;]&nbsp; ${esc(match?.teamBName)}

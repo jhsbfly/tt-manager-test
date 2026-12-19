@@ -65,6 +65,7 @@ import {
   styles,
   confirmAction
 } from './appUtils';
+import { exportScorecardsToA4Pdf } from './src/team/pdfDriver';
 
 // ==========================================
 // 📖 화면 1: 앱 사용 설명서
@@ -2650,7 +2651,9 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
   const canEditTourney = isAdmin && !isClosed;
   const canFullSync = !isClosed && (isAdmin || isStaffScorer || (isPlayerScorer && playerScorer?.scope === 'all'));
   const {
+    activeTournament,
     indDivisionId = null,
+    indDivisionName = '',
     globalPlayers,
     leagueSessions,
     tourneySessions,
@@ -2816,6 +2819,19 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
   const activeRounds = activeSession?.rounds || [];
   const hasBracket = activeRounds.length > 0;
   const isLocked = Boolean(activeSession?.isLocked || hasBracket);
+
+  const tourneyTitle = (activeTournament?.name || activeTournament?.title || '').trim();
+  const tourneyEventLabel = indDivisionName
+    ? `${indDivisionName} · 본선 토너먼트`
+    : '본선 토너먼트';
+  const tourneyGroupLabel = (activeSession?.name || '').trim();
+  const tourneyFullContextLabel = [tourneyTitle, tourneyEventLabel, tourneyGroupLabel]
+    .filter(Boolean)
+    .join(' · ');
+  const sanitizeFilePart = (s) =>
+    String(s || '')
+      .replace(/[\\\/:*?"<>|\s]+/g, '_')
+      .replace(/^_+|_+$/g, '');
 
   // 실제 표시 화면 결정 (종료된 대회·비관리자 또는 대진표 생성 완료 시 기본적으로 대진표 화면 표시)
   const effectiveView = useMemo(() => {
@@ -3505,10 +3521,13 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
         quality: isLarge ? 0.5 : 0.85
       });
       if (Platform.OS === 'web') {
-        downloadImageOnWeb(
-          localUri,
-          `${customPrefix}_${activeSession?.name || '대진표'}_${Date.now()}.png`
-        );
+        const fileParts = [
+          sanitizeFilePart(tourneyTitle),
+          sanitizeFilePart(indDivisionName),
+          sanitizeFilePart(tourneyGroupLabel || '대진표'),
+          sanitizeFilePart(customPrefix)
+        ].filter(Boolean);
+        downloadImageOnWeb(localUri, `${fileParts.join('_')}_${Date.now()}.png`);
       } else {
         const { status } = await MediaLibrary.requestPermissionsAsync(true);
         if (status !== 'granted') {
@@ -3521,6 +3540,66 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     } catch (e) {
       console.error('Tournament image capture error:', e);
       showNotice(t('error'), `${t('saveFailed')}\n(${e?.message || t('unknownError')})`);
+    }
+  };
+
+  // 본선 토너먼트 경기 기록지 원클릭 A4 PDF 저장 (4경기/장)
+  const handleExportTourneyScorecardsPdf = async () => {
+    setIsTourneySaveModal(false);
+    try {
+      Keyboard.dismiss();
+      const cards = [];
+      const setLabels = [1, 2, 3, 4, 5].map((g) => t('gameNum', { num: g }));
+      activeRounds.forEach((round, rIdx) => {
+        const isFinal = rIdx === activeRounds.length - 1;
+        const roundName = isFinal
+          ? t('finals')
+          : t('roundOf', { size: Math.pow(2, activeRounds.length - rIdx) });
+        (round || []).forEach((m, mIdx) => {
+          if (!m || m.p1 === 'BYE' || m.p2 === 'BYE') return;
+          const p1Label = !m.p1 || m.p1 === 'WAITING' ? '____________' : m.p1;
+          const p2Label = !m.p2 || m.p2 === 'WAITING' ? '____________' : m.p2;
+          cards.push({
+            tournamentTitle: tourneyTitle,
+            eventLabel: tourneyEventLabel,
+            groupLabel: tourneyGroupLabel,
+            matchLabel: `${roundName} ${t('matchOrderSuffix', { num: mIdx + 1 })}`,
+            refAndTableLabel: t('matchRefAndTable', { ref: '________' }),
+            player1: p1Label,
+            player2: p2Label,
+            setCount: 5,
+            setLabels,
+            finalWinnerLabel: t('finalWinner'),
+          });
+        });
+      });
+
+      if (cards.length === 0) {
+        showNotice(t('notice'), t('pdfNoMatchesMsg'));
+        return;
+      }
+
+      const fileParts = [
+        sanitizeFilePart(tourneyTitle),
+        sanitizeFilePart(indDivisionName),
+        sanitizeFilePart(tourneyGroupLabel || '본선'),
+        '기록지_A4',
+      ].filter(Boolean);
+
+      const res = await exportScorecardsToA4Pdf({
+        cards,
+        filename: `${fileParts.join('_')}.pdf`,
+        docTitle: `${tourneyFullContextLabel || '본선 토너먼트'} 경기 기록지`,
+      });
+      if (res?.method === 'download') {
+        showNotice(
+          t('saveSuccess'),
+          t('pdfSaveDoneMsg', { cards: res.cardCount, pages: res.pageCount })
+        );
+      }
+    } catch (e) {
+      console.error('Tournament PDF export error:', e);
+      showNotice(t('error'), `${t('pdfSaveFailed')}\n(${e?.message || t('unknownError')})`);
     }
   };
 
@@ -3544,15 +3623,17 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
         }
       });
     }
-    const msg = t('tourneyResultText', {
-      groupName: activeSession?.name || '',
+    const shareHeaderPrefix = tourneyTitle ? `🏆 [${tourneyTitle}]\n` : '';
+    const shareGroupDesc = [tourneyEventLabel, tourneyGroupLabel].filter(Boolean).join(' · ');
+    const msg = `${shareHeaderPrefix}${t('tourneyResultText', {
+      groupName: shareGroupDesc,
       winner,
       runnerUp,
       thirds: thirds.join(', ') || t('none')
-    });
+    })}`;
 
     try {
-      const res = await shareTextSafe(msg, `${activeSession?.name || ''} 토너먼트 결과`);
+      const res = await shareTextSafe(msg, `${tourneyFullContextLabel || '토너먼트'} 결과`);
       if (res?.method === 'clipboard') {
         showNotice(t('notice'), t('tourneyResultCopied'));
       }
@@ -3579,6 +3660,16 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
             </View>
             <ScrollView style={{ flex: 1 }}>
               <View ref={tourneySummaryCaptureRef} collapsable={false} style={{ padding: 16, backgroundColor: '#FFFFFF' }}>
+                <View style={{ marginBottom: 14, paddingBottom: 10, borderBottomWidth: 1.5, borderColor: '#E2E8F0' }}>
+                  {Boolean(tourneyTitle) && (
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: '#475569' }}>
+                      🏆 {tourneyTitle}
+                    </Text>
+                  )}
+                  <Text style={{ fontSize: 15, fontWeight: '800', color: '#1D4ED8', marginTop: tourneyTitle ? 2 : 0 }}>
+                    🏓 {tourneyEventLabel} · 전체 조 순위표
+                  </Text>
+                </View>
                 {sessions.length === 0 ? (
                   <Text style={{ color: '#64748B', fontSize: 13, textAlign: 'center', paddingVertical: 20 }}>
                     {t('noTourneyDivisions')}
@@ -3926,9 +4017,19 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
             <ScrollView style={{ flex: 1, backgroundColor: '#F1F5F9' }}>
               <ScrollView horizontal contentContainerStyle={{ padding: 18, paddingBottom: 140 }}>
                 <View ref={bracketCaptureRef} collapsable={false} style={styles.bracketBoard}>
-                  <Text style={[styles.roundTitle, { fontSize: 17, marginBottom: 20, alignSelf: 'flex-start' }]}>
-                    {t('tournamentBracket', { groupName: activeSession.name, size: activeSession.size })}
-                  </Text>
+                  <View style={{ marginBottom: 14, alignSelf: 'flex-start' }}>
+                    {Boolean(tourneyTitle) && (
+                      <Text style={{ fontSize: 13, fontWeight: '700', color: '#475569', marginBottom: 2 }}>
+                        🏆 {tourneyTitle}
+                      </Text>
+                    )}
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: '#1D4ED8', marginBottom: 6 }}>
+                      🏓 {tourneyEventLabel}
+                    </Text>
+                    <Text style={[styles.roundTitle, { fontSize: 17, marginBottom: 0, alignSelf: 'flex-start' }]}>
+                      {t('tournamentBracket', { groupName: activeSession.name, size: activeSession.size })}
+                    </Text>
+                  </View>
                   <View style={{ flexDirection: 'row' }}>
                     {activeRounds.map((round, rIdx) => {
                       const isFinal = rIdx === activeRounds.length - 1;
@@ -4030,7 +4131,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
                   try {
                     await printViewOnWeb(
                       bracketCaptureRef,
-                      `${activeSession?.name || '토너먼트'} 대진표`,
+                      `${tourneyFullContextLabel || '토너먼트'} 대진표`,
                       { quality: activeSession?.size >= 64 ? 0.5 : 0.85 }
                     );
                   } catch (e) {
@@ -4061,6 +4162,14 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
                   }}
                 >
                   <Text style={styles.exportListText}>📸 {t('saveFullImage')}</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.exportListItem}
+                  onPress={handleExportTourneyScorecardsPdf}
+                >
+                  <Text style={[styles.exportListText, { color: '#DC2626' }]}>
+                    📄 {t('saveTourneyScorecardsPdf')}
+                  </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
                   style={[styles.actionBtn, { backgroundColor: '#ccc', padding: 12, borderRadius: 8, marginTop: 14 }]}
@@ -4387,9 +4496,19 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
           <View ref={scorecardCaptureRef} collapsable={false} style={{ width: 400, backgroundColor: '#fff', padding: 20 }}>
             {selectedMatchInfo && hasBracket && (
               <View style={{ width: '100%', borderWidth: 2, borderColor: '#000', padding: 15, borderRadius: 10 }}>
-                <Text style={{ fontSize: 20, fontWeight: 'bold', textAlign: 'center', marginBottom: 16 }}>
-                  {t('matchScorecardTitle', { groupName: activeSession?.name || '' })}
-                </Text>
+                <View style={{ alignItems: 'center', marginBottom: 12, paddingBottom: 10, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
+                  {Boolean(tourneyTitle) && (
+                    <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#475569', textAlign: 'center', marginBottom: 2 }}>
+                      {tourneyTitle}
+                    </Text>
+                  )}
+                  <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#1A73E8', textAlign: 'center', marginBottom: 4 }}>
+                    {tourneyEventLabel}
+                  </Text>
+                  <Text style={{ fontSize: 19, fontWeight: 'bold', textAlign: 'center', color: '#0F172A' }}>
+                    {t('matchScorecardTitle', { groupName: activeSession?.name || '' })}
+                  </Text>
+                </View>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderBottomWidth: 1, borderColor: '#ccc', paddingBottom: 8, marginBottom: 14 }}>
                   <Text style={{ fontSize: 15, fontWeight: 'bold' }}>
                     {selectedMatchInfo.rIdx === activeRounds.length - 1
@@ -6252,6 +6371,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
   const canEditLeague = isAdmin && !isClosed;
   const {
     activeTournament,
+    indDivisionName = '',
     globalPlayers,
     leagueSessions: sessions,
     updateLeagueSessions: setSessions,
@@ -6325,6 +6445,19 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
   const matches = activeSession?.matches || [];
   const tieBreakers = activeSession?.tieBreakers || {};
   const isBracketLocked = matches.length > 0;
+
+  const leagueTourneyTitle = (activeTournament?.name || activeTournament?.title || '').trim();
+  const leagueEventLabel = indDivisionName
+    ? `${indDivisionName} · 예선 리그`
+    : '예선 리그';
+  const leagueGroupLabel = (activeSession?.name || '').trim();
+  const leagueFullContextLabel = [leagueTourneyTitle, leagueEventLabel, leagueGroupLabel]
+    .filter(Boolean)
+    .join(' · ');
+  const sanitizeLeagueFilePart = (s) =>
+    String(s || '')
+      .replace(/[\\\/:*?"<>|\s]+/g, '_')
+      .replace(/^_+|_+$/g, '');
 
   const effectiveView = useMemo(() => {
     if (!canEditLeague) return 'board';
@@ -6625,10 +6758,13 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
       const localUri = await captureViewToImage(targetRef, { format: 'png', quality: 0.85 });
 
       if (Platform.OS === 'web') {
-        downloadImageOnWeb(
-          localUri,
-          `${customPrefix}_${activeSession?.name || '결과'}_${Date.now()}.png`
-        );
+        const fileParts = [
+          sanitizeLeagueFilePart(leagueTourneyTitle),
+          sanitizeLeagueFilePart(indDivisionName),
+          sanitizeLeagueFilePart(leagueGroupLabel || '결과'),
+          sanitizeLeagueFilePart(customPrefix)
+        ].filter(Boolean);
+        downloadImageOnWeb(localUri, `${fileParts.join('_')}_${Date.now()}.png`);
       } else {
         const { status } = await MediaLibrary.requestPermissionsAsync(true);
         if (status !== 'granted') {
@@ -6666,10 +6802,15 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
         const localUri = await captureViewToImage(targetRef, { format: 'png', quality: 0.85 });
 
         if (Platform.OS === 'web') {
-          downloadImageOnWeb(
-            localUri,
-            `기록지_${activeSession?.name || ''}_${(m.orgIdx ?? i) + 1}경기_${m.p1}_vs_${m.p2}.png`
-          );
+          const indParts = [
+            sanitizeLeagueFilePart(leagueTourneyTitle),
+            sanitizeLeagueFilePart(indDivisionName),
+            sanitizeLeagueFilePart(leagueGroupLabel),
+            `${(m.orgIdx ?? i) + 1}경기`,
+            `${sanitizeLeagueFilePart(m.p1)}_vs_${sanitizeLeagueFilePart(m.p2)}`,
+            '기록지'
+          ].filter(Boolean);
+          downloadImageOnWeb(localUri, `${indParts.join('_')}.png`);
           await new Promise((res) => setTimeout(res, 250));
         } else {
           await MediaLibrary.saveToLibraryAsync(localUri);
@@ -6681,6 +6822,85 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
     } catch (error) {
       console.error('Individual scorecard capture error:', error);
       showNotice(t('error'), `${t('saveFailed')}\n(${error?.message || t('unknownError')})`);
+    }
+  };
+
+  // 리그전 심판 기록지 원클릭 A4 PDF 저장 (4경기/장 · 현재 조 또는 전체 조 일괄)
+  const handleExportLeagueScorecardsPdf = async (scope = 'current') => {
+    setIsLeagueSaveModal(false);
+    try {
+      Keyboard.dismiss();
+      const setLabels = [1, 2, 3, 4, 5].map((g) => t('gameNum', { num: g }));
+      const cards = [];
+
+      if (scope === 'all') {
+        sessions.forEach((sess) => {
+          const sessMatches = [...(sess.matches || [])].sort(
+            (a, b) => (a.orgIdx ?? 0) - (b.orgIdx ?? 0)
+          );
+          sessMatches.forEach((m, i) => {
+            cards.push({
+              tournamentTitle: leagueTourneyTitle,
+              eventLabel: leagueEventLabel,
+              groupLabel: sess.name || '',
+              matchLabel: t('matchNumTitle', { num: (m.orgIdx ?? i) + 1 }),
+              refAndTableLabel: t('matchRefAndTable', { ref: m.referee || m.ref || '______' }),
+              player1: m.p1 || '',
+              player2: m.p2 || '',
+              setCount: 5,
+              setLabels,
+              finalWinnerLabel: t('finalWinner'),
+            });
+          });
+        });
+      } else {
+        allSortedMatches.forEach((m, i) => {
+          cards.push({
+            tournamentTitle: leagueTourneyTitle,
+            eventLabel: leagueEventLabel,
+            groupLabel: leagueGroupLabel,
+            matchLabel: t('matchNumTitle', { num: (m.orgIdx ?? i) + 1 }),
+            refAndTableLabel: t('matchRefAndTable', { ref: m.referee || m.ref || '______' }),
+            player1: m.p1 || '',
+            player2: m.p2 || '',
+            setCount: 5,
+            setLabels,
+            finalWinnerLabel: t('finalWinner'),
+          });
+        });
+      }
+
+      if (cards.length === 0) {
+        showNotice(t('notice'), t('pdfNoMatchesMsg'));
+        return;
+      }
+
+      const scopeLabel = scope === 'all' ? '전체조' : leagueGroupLabel || '리그전';
+      const fileParts = [
+        sanitizeLeagueFilePart(leagueTourneyTitle),
+        sanitizeLeagueFilePart(indDivisionName),
+        sanitizeLeagueFilePart(scopeLabel),
+        '심판기록지_A4',
+      ].filter(Boolean);
+
+      const docTitle = [leagueTourneyTitle, leagueEventLabel, scope === 'all' ? '전체 조' : leagueGroupLabel]
+        .filter(Boolean)
+        .join(' · ');
+
+      const res = await exportScorecardsToA4Pdf({
+        cards,
+        filename: `${fileParts.join('_')}.pdf`,
+        docTitle: `${docTitle} 심판 기록지`,
+      });
+      if (res?.method === 'download') {
+        showNotice(
+          t('saveSuccess'),
+          t('pdfSaveDoneMsg', { cards: res.cardCount, pages: res.pageCount })
+        );
+      }
+    } catch (error) {
+      console.error('League PDF export error:', error);
+      showNotice(t('error'), `${t('pdfSaveFailed')}\n(${error?.message || t('unknownError')})`);
     }
   };
 
@@ -6697,10 +6917,12 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
     const mappedText = standings
       .map((s) => t('leagueRankLine', { rank: s.rank, name: s.name, win: s.win, lose: s.lose, pts: s.scoreSum }))
       .join('\n');
-    const msg = t('leagueResultText', { groupName: activeSession?.name || '', text: mappedText });
+    const shareHeaderPrefix = leagueTourneyTitle ? `🏆 [${leagueTourneyTitle}]\n` : '';
+    const shareGroupDesc = [leagueEventLabel, leagueGroupLabel].filter(Boolean).join(' · ');
+    const msg = `${shareHeaderPrefix}${t('leagueResultText', { groupName: shareGroupDesc, text: mappedText })}`;
 
     try {
-      const res = await shareTextSafe(msg, `${activeSession?.name || ''} 리그전 결과`);
+      const res = await shareTextSafe(msg, `${leagueFullContextLabel || '리그전'} 결과`);
       if (res?.method === 'clipboard') {
         showNotice(t('notice'), t('leagueResultCopied'));
       }
@@ -6763,9 +6985,19 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
             collapsable={false}
             style={{ backgroundColor: '#FFFFFF', paddingHorizontal: 6, paddingVertical: 8, alignSelf: 'flex-start' }}
           >
-            <Text style={[styles.captureTitle, { marginBottom: 20, textAlign: 'left', width: gridWidth, paddingLeft: 5 }]}>
-              {t('leagueBoardTitle', { groupName: activeSession?.name || '' })}
-            </Text>
+            <View style={{ width: gridWidth, paddingLeft: 5, marginBottom: 14 }}>
+              {Boolean(leagueTourneyTitle) && (
+                <Text style={{ fontSize: 13, fontWeight: '700', color: '#475569', marginBottom: 2 }}>
+                  🏆 {leagueTourneyTitle}
+                </Text>
+              )}
+              <Text style={{ fontSize: 13, fontWeight: '700', color: '#1D4ED8', marginBottom: 4 }}>
+                🏓 {leagueEventLabel}
+              </Text>
+              <Text style={[styles.captureTitle, { marginBottom: 0, textAlign: 'left' }]}>
+                {t('leagueBoardTitle', { groupName: activeSession?.name || '' })}
+              </Text>
+            </View>
 
             <View>
               <View style={styles.row}>
@@ -6838,7 +7070,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
         </ScrollView>
       </View>
     );
-  }, [leaguePlayers, matchMap, standings, t, isColorMode, matchSequenceText, activeSession?.name]);
+  }, [leaguePlayers, matchMap, standings, t, isColorMode, matchSequenceText, activeSession?.name, leagueTourneyTitle, leagueEventLabel]);
 
   // 전체 조 상위권 요약 모달 (현황판 및 편성 화면 공용)
   const renderSummaryModal = () =>
@@ -6853,6 +7085,16 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
             </View>
             <ScrollView style={{ flex: 1 }}>
               <View ref={summaryCaptureRef} collapsable={false} style={{ padding: 18, backgroundColor: '#fff' }}>
+                <View style={{ marginBottom: 14, paddingBottom: 10, borderBottomWidth: 1.5, borderColor: '#E2E8F0' }}>
+                  {Boolean(leagueTourneyTitle) && (
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: '#475569' }}>
+                      🏆 {leagueTourneyTitle}
+                    </Text>
+                  )}
+                  <Text style={{ fontSize: 15, fontWeight: '800', color: '#1D4ED8', marginTop: leagueTourneyTitle ? 2 : 0 }}>
+                    🏓 {leagueEventLabel} · 전체 조 상위권 요약
+                  </Text>
+                </View>
                 {sessions.map((s) => {
                   const sMap = {};
                   (s.matches || []).forEach((m) => {
@@ -7178,6 +7420,16 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
               collapsable={false}
               style={[styles.cardBox, { padding: 16, marginBottom: 18 }]}
             >
+              <View style={{ marginBottom: 10, paddingBottom: 8, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
+                {Boolean(leagueTourneyTitle) && (
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#475569' }}>
+                    🏆 {leagueTourneyTitle}
+                  </Text>
+                )}
+                <Text style={{ fontSize: 13, fontWeight: '800', color: '#1D4ED8', marginTop: leagueTourneyTitle ? 2 : 0 }}>
+                  🏓 {[leagueEventLabel, leagueGroupLabel].filter(Boolean).join(' · ')}
+                </Text>
+              </View>
               <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
                 <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>{t('detailedStandings')}</Text>
                 {canEditLeague && hasTies && (
@@ -7372,7 +7624,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                 style={[styles.actionBtn3, { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1' }]}
                 onPress={async () => {
                   try {
-                    await printViewOnWeb(gridCaptureRef, `${activeSession?.name || '리그전'} 현황판`);
+                    await printViewOnWeb(gridCaptureRef, `${leagueFullContextLabel || '리그전'} 현황판`);
                   } catch (e) {
                     console.error('League print error:', e);
                     showNotice(t('error'), t('printPrepErr', { msg: e?.message || '' }));
@@ -7478,6 +7730,24 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                   <Text style={styles.exportListText}>🖨️ {t('saveIndividualScorecards')}</Text>
                 </TouchableOpacity>
                 <TouchableOpacity
+                  style={styles.exportListItem}
+                  onPress={() => handleExportLeagueScorecardsPdf('current')}
+                >
+                  <Text style={[styles.exportListText, { color: '#DC2626' }]}>
+                    📄 {t('saveScorecardsPdfCurrent')}
+                  </Text>
+                </TouchableOpacity>
+                {sessions.length > 1 && (
+                  <TouchableOpacity
+                    style={styles.exportListItem}
+                    onPress={() => handleExportLeagueScorecardsPdf('all')}
+                  >
+                    <Text style={[styles.exportListText, { color: '#B91C1C' }]}>
+                      📚 {t('saveScorecardsPdfAll')}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                <TouchableOpacity
                   style={[styles.actionBtn, { backgroundColor: '#ccc', padding: 12, borderRadius: 8, marginTop: 14 }]}
                   onPress={() => setIsLeagueSaveModal(false)}
                 >
@@ -7493,9 +7763,19 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
         {/* 숨겨진 심판 기록지 출력용 영역 */}
         <View pointerEvents="none" style={{ position: 'absolute', top: -10000, left: 0, opacity: 0 }}>
           <View ref={printableScorecardsRef} collapsable={false} style={{ width: 800, backgroundColor: '#fff', padding: 20 }}>
-            <Text style={{ fontSize: 22, fontWeight: 'bold', textAlign: 'center', marginBottom: 24 }}>
-              {t('matchScorecardTitle', { groupName: activeSession?.name || '' })}
-            </Text>
+            <View style={{ alignItems: 'center', marginBottom: 20, paddingBottom: 12, borderBottomWidth: 1.5, borderColor: '#CBD5E1' }}>
+              {Boolean(leagueTourneyTitle) && (
+                <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#475569', textAlign: 'center', marginBottom: 3 }}>
+                  {leagueTourneyTitle}
+                </Text>
+              )}
+              <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#1A73E8', textAlign: 'center', marginBottom: 4 }}>
+                {leagueEventLabel}
+              </Text>
+              <Text style={{ fontSize: 22, fontWeight: 'bold', textAlign: 'center', color: '#0F172A' }}>
+                {t('matchScorecardTitle', { groupName: activeSession?.name || '' })}
+              </Text>
+            </View>
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' }}>
               {allSortedMatches.map((m, i) => (
                 <View
@@ -7504,9 +7784,19 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                   collapsable={false}
                   style={{ width: '48%', borderWidth: 2, borderColor: '#000', marginBottom: 18, padding: 14, borderRadius: 10, backgroundColor: '#fff' }}
                 >
-                  <Text style={{ fontSize: 14, fontWeight: 'bold', textAlign: 'center', marginBottom: 12, color: '#1A73E8' }}>
-                    [ {activeSession?.name} ]
-                  </Text>
+                  <View style={{ alignItems: 'center', marginBottom: 10, paddingBottom: 8, borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
+                    {Boolean(leagueTourneyTitle) && (
+                      <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#475569', textAlign: 'center', marginBottom: 2 }}>
+                        {leagueTourneyTitle}
+                      </Text>
+                    )}
+                    <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#334155', textAlign: 'center', marginBottom: 2 }}>
+                      {leagueEventLabel}
+                    </Text>
+                    <Text style={{ fontSize: 15, fontWeight: 'bold', textAlign: 'center', color: '#1A73E8' }}>
+                      [ {activeSession?.name} ]
+                    </Text>
+                  </View>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderBottomWidth: 1, borderColor: '#ccc', paddingBottom: 8, marginBottom: 12 }}>
                     <Text style={{ fontSize: 16, fontWeight: 'bold' }}>{t('matchNumTitle', { num: (m.orgIdx ?? i) + 1 })}</Text>
                     <Text style={{ fontSize: 14 }}>{t('matchRefAndTable', { ref: m.referee || m.ref || '______' })}</Text>

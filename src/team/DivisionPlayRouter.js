@@ -404,6 +404,7 @@ function IndividualDivisionBridge({
     () => ({
       ...parentCtx,
       indDivisionId: structureId,
+      indDivisionName: structure?.name || '',
       leagueSessions,
       setLeagueSessions: handleUpdateLeagueSessions,
       updateLeagueSessions: handleUpdateLeagueSessions,
@@ -425,6 +426,7 @@ function IndividualDivisionBridge({
     [
       parentCtx,
       structureId,
+      structure?.name,
       leagueSessions,
       handleUpdateLeagueSessions,
       handleUpdateLeagueMatchScore,
