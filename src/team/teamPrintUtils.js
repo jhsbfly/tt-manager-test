@@ -448,11 +448,12 @@ export const buildGroupLeagueScorecardsHtml = ({
       const matchesHtml = groupMatches
         .map((m, idx) => {
           const mk = groupMatchKeys[idx];
-          const tblTxt = formatTableBadgeText(
-            mk ? tableLookupMap[mk] : null,
-            hasTwoFloors,
-            { includeQueue: true, forPrint: true }
-          );
+          const tblTxt =
+            formatTableBadgeText(
+              mk ? tableLookupMap[mk] : null,
+              hasTwoFloors,
+              { includeQueue: true, forPrint: true }
+            ) || groupTableLabel;
           return renderLeagueMatchCardHtml(m, idx + 1, cardMeta, tblTxt);
         })
         .join('');
@@ -766,7 +767,9 @@ export const buildTableSchedulePrintHtml = ({
     .map((pageItems, pIdx) => {
       const cardsHtml = pageItems
         .map(({ floorName, cell }) => {
-          const tblLabel = `${hasTwoFloors ? `${floorName} · ` : ''}${cell.label || `${cell.tableNo}번`}`;
+          const tblLabel = cell.pairedTableLabel
+            ? `${hasTwoFloors ? `${floorName} · ` : ''}${cell.label || `${cell.tableNo}번`} (🤝 ${cell.pairedTableLabel} 2면 동시)`
+            : `${hasTwoFloors ? `${floorName} · ` : ''}${cell.label || `${cell.tableNo}번`}`;
           const rows = [];
           if (cell.currentMatch) {
             const stTxt =

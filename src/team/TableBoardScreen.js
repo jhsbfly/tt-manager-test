@@ -52,6 +52,12 @@ import {
   toMatchSnapshot,
   appendRecentCall,
   autoFillIdleTables,
+  buildTableLookupMap,
+  formatTableBadgeText,
+  collectLeagueGroups,
+  assignGroupMatchesToTables,
+  unassignGroupFromBoard,
+  autoAssignGroupsToTables,
   sanitizeTableBoardForFirestore,
 } from './tableBoardUtils';
 import { buildTableSchedulePrintHtml, printHtmlDocument } from './teamPrintUtils';
@@ -162,7 +168,14 @@ export default function TableBoardScreen({
   const [floorViewTab, setFloorViewTab] = useState('all'); // 'all' (기본) | '1' | '2'
   const [searchQuery, setSearchQuery] = useState('');
   const [layoutEditMode, setLayoutEditMode] = useState(false);
+  const [editDraftBoard, setEditDraftBoard] = useState(null);
   const [editBrush, setEditBrush] = useState('cycle'); // 'cycle' | 'table' | 'aisle' | 'hq' | 'entrance'
+
+  // 조별 테이블 지정 모달 (개인전 1조=1면 / 단체전 1조=2면)
+  const [showGroupAssignModal, setShowGroupAssignModal] = useState(false);
+  const [groupAssignTab, setGroupAssignTab] = useState('ind_league'); // 'ind_league' | 'team_league'
+  const [expandedGroupKey, setExpandedGroupKey] = useState(null);
+  const [pickedTeamCellIds, setPickedTeamCellIds] = useState([]);
 
   // 테이블 상세 / 경기 배정 모달
   const [selectedCellInfo, setSelectedCellInfo] = useState(null); // { floor, cellId }
@@ -371,6 +384,80 @@ export default function TableBoardScreen({
     return sortMatchesByPriority(raw, priority);
   }, [allMatches, assignedKeySet, boardData?.phasePriority]);
 
+  // 전체 예선 조 목록 (개인전 1면 / 단체전 2면 지정용)
+  const allLeagueGroups = useMemo(() => collectLeagueGroups(allMatches), [allMatches]);
+  const indLeagueGroups = useMemo(
+    () => allLeagueGroups.filter((g) => g.phase === 'ind_league'),
+    [allLeagueGroups]
+  );
+  const teamLeagueGroups = useMemo(
+    () => allLeagueGroups.filter((g) => g.phase === 'team_league'),
+    [allLeagueGroups]
+  );
+  const currentTableLookup = useMemo(
+    () => (boardData ? buildTableLookupMap(boardData) : {}),
+    [boardData]
+  );
+
+  // 활성 테이블 목록 & 인접 2면 짝 목록 (조별 지정 모달용)
+  const activeTablesFlat = useMemo(() => {
+    const list = [];
+    (boardData?.floors || []).forEach((fl) => {
+      const floorTables = (fl.cells || [])
+        .filter((c) => c.type === CELL_TYPES.TABLE && c.status !== TABLE_STATUS.DISABLED)
+        .sort((a, b) =>
+          String(a.tableNo || a.label || '').localeCompare(
+            String(b.tableNo || b.label || ''),
+            'ko',
+            { numeric: true }
+          )
+        );
+      floorTables.forEach((c) => {
+        list.push({
+          ...c,
+          floor: fl.floor,
+          floorName: fl.name || `${fl.floor}층`,
+        });
+      });
+    });
+    return list;
+  }, [boardData]);
+
+  const adjacentTablePairs = useMemo(() => {
+    const pairs = [];
+    const hasTwo = (boardData?.floors || []).length > 1;
+    (boardData?.floors || []).forEach((fl) => {
+      const floorTables = (fl.cells || [])
+        .filter((c) => c.type === CELL_TYPES.TABLE && c.status !== TABLE_STATUS.DISABLED)
+        .sort((a, b) =>
+          String(a.tableNo || a.label || '').localeCompare(
+            String(b.tableNo || b.label || ''),
+            'ko',
+            { numeric: true }
+          )
+        );
+      for (let i = 0; i + 1 < floorTables.length; i += 2) {
+        const t1 = floorTables[i];
+        const t2 = floorTables[i + 1];
+        const n1 = String(t1.tableNo || t1.label || '').replace(/번$/, '');
+        const n2 = String(t2.tableNo || t2.label || '').replace(/번$/, '');
+        const label = `${hasTwo ? `${fl.floor}F ` : ''}${n1}·${n2}번`;
+        const bothIdle =
+          t1.status === TABLE_STATUS.IDLE &&
+          t2.status === TABLE_STATUS.IDLE &&
+          !t1.currentMatch &&
+          !t2.currentMatch;
+        pairs.push({
+          key: `${t1.cellId}__${t2.cellId}`,
+          cellIds: [t1.cellId, t2.cellId],
+          label,
+          bothIdle,
+        });
+      }
+    });
+    return pairs;
+  }, [boardData]);
+
   // 예선 조별 일괄 예약 후보 목록
   const enqueueableGroups = useMemo(() => {
     const map = {};
@@ -433,17 +520,22 @@ export default function TableBoardScreen({
           const text = `${c.currentMatch.sideA} ${c.currentMatch.sideB} ${c.currentMatch.divisionName} ${c.currentMatch.groupName} ${live?.searchText || ''}`.toLowerCase();
           if (text.includes(q)) {
             matchedCellIds.add(c.cellId);
-            hits.push({
-              cellId: c.cellId,
-              where: `${floorPrefix}${tblName}`,
-              stateLabel:
-                c.status === TABLE_STATUS.CALLING
-                  ? '🔔 지금 호출 중 (입장하세요)'
-                  : c.status === TABLE_STATUS.PLAYING
-                  ? '🏓 현재 경기 진행 중'
-                  : '✅ 경기 완료',
-              matchText: `${c.currentMatch.sideA} vs ${c.currentMatch.sideB}`,
-            });
+            const whereLabel = c.pairedTableLabel || `${floorPrefix}${tblName}`;
+            const dupKey = `cur::${c.currentMatch.matchKey}::${whereLabel}`;
+            if (!hits.some((h) => h.dupKey === dupKey)) {
+              hits.push({
+                dupKey,
+                cellId: c.cellId,
+                where: whereLabel,
+                stateLabel:
+                  c.status === TABLE_STATUS.CALLING
+                    ? '🔔 지금 호출 중 (입장하세요)'
+                    : c.status === TABLE_STATUS.PLAYING
+                    ? '🏓 현재 경기 진행 중'
+                    : '✅ 경기 완료',
+                matchText: `${c.currentMatch.sideA} vs ${c.currentMatch.sideB}`,
+              });
+            }
           }
         }
 
@@ -479,109 +571,140 @@ export default function TableBoardScreen({
   // 핵심 액션 핸들러
   // =========================================================
 
-  // ① 운영자·진행자 1클릭 [▶ 경기 시작] (호출 중 -> 진행 중)
+  // ① 운영자·진행자 1클릭 [▶ 경기 시작] (호출 중 -> 진행 중, 2면 연동 시 양쪽 동시 시작)
   const handleOneClickStartMatch = async (floorNum, cellId) => {
     if (!canStartMatch) return;
     await mutateBoard((base) => {
       const now = Date.now();
+      let partnerId = null;
+      (base.floors || []).forEach((fl) => {
+        (fl.cells || []).forEach((c) => {
+          if (c.cellId === cellId && c.pairedCellId) partnerId = c.pairedCellId;
+        });
+      });
+      const targetIds = new Set([cellId, ...(partnerId ? [partnerId] : [])]);
       return {
         ...base,
-        floors: (base.floors || []).map((fl) => {
-          if (fl.floor !== floorNum) return fl;
-          return {
-            ...fl,
-            cells: (fl.cells || []).map((c) => {
-              if (c.cellId !== cellId) return c;
-              if (!c.currentMatch) return c;
-              return {
-                ...c,
-                status: TABLE_STATUS.PLAYING,
-                startedAt: now,
-              };
-            }),
-          };
-        }),
+        floors: (base.floors || []).map((fl) => ({
+          ...fl,
+          cells: (fl.cells || []).map((c) => {
+            if (!targetIds.has(c.cellId) || !c.currentMatch) return c;
+            return {
+              ...c,
+              status: TABLE_STATUS.PLAYING,
+              startedAt: now,
+            };
+          }),
+        })),
       };
     });
   };
 
-  // 수동으로 현재 경기 종료 처리 & 다음 대기열 호출
+  // 수동으로 현재 경기 종료 처리 & 다음 대기열 호출 (2면 연동 시 양쪽 동시 승격)
   const handleManualFinishAndNext = async (floorNum, cellId) => {
     if (!canStartMatch) return;
     await mutateBoard((base) => {
       const now = Date.now();
       let nextGlobalQueue = [...(base.globalQueue || [])];
       let nextRecentCalls = [...(base.recentCalls || [])];
-      const busySet = getBusyPlayerSet(base, cellId);
-      const assignedKeys = getAssignedMatchKeySet(base);
 
-      const nextFloors = (base.floors || []).map((fl) => {
-        if (fl.floor !== floorNum) return fl;
-        return {
-          ...fl,
-          cells: (fl.cells || []).map((c) => {
-            if (c.cellId !== cellId) return c;
-            const lastFin = c.currentMatch
-              ? { ...c.currentMatch, finishedAt: now }
-              : c.lastFinishedMatch;
-            if (c.currentMatch?.matchKey) assignedKeys.delete(c.currentMatch.matchKey);
-
-            // 1순위: 테이블 전용 대기열
-            const cellQ = [...(c.queue || [])];
-            const qIdx = cellQ.findIndex((q) => {
-              const live = liveMatchByKey[q.matchKey];
-              if (live?.status === 'finished') return false;
-              return !hasPlayerConflict(q, busySet);
-            });
-            if (qIdx >= 0) {
-              const nextM = cellQ.splice(qIdx, 1)[0];
-              nextRecentCalls = appendRecentCall(nextRecentCalls, c, fl, nextM, now);
-              return {
-                ...c,
-                status: TABLE_STATUS.CALLING,
-                currentMatch: nextM,
-                calledAt: now,
-                startedAt: null,
-                queue: cellQ,
-                lastFinishedMatch: lastFin,
-              };
-            }
-
-            // 2순위: 공용 대기열(globalQueue)
-            if ((base.autoAssignMode || AUTO_ASSIGN_MODES.FULL_AUTO) !== AUTO_ASSIGN_MODES.MANUAL) {
-              const gIdx = nextGlobalQueue.findIndex((q) => {
-                if (!q || assignedKeys.has(q.matchKey)) return false;
-                const live = liveMatchByKey[q.matchKey];
-                if (live?.status === 'finished') return false;
-                if (hasPlayerConflict(q, busySet)) return false;
-                if (c.zoneTag) return q.phase === c.zoneTag || q.structureId === c.zoneTag;
-                return true;
-              });
-              if (gIdx >= 0) {
-                const nextM = nextGlobalQueue.splice(gIdx, 1)[0];
-                nextRecentCalls = appendRecentCall(nextRecentCalls, c, fl, nextM, now);
-                return {
-                  ...c,
-                  status: TABLE_STATUS.CALLING,
-                  currentMatch: nextM,
-                  calledAt: now,
-                  startedAt: null,
-                  lastFinishedMatch: lastFin,
-                };
-              }
-            }
-
-            return {
-              ...c,
-              status: TABLE_STATUS.IDLE,
-              currentMatch: null,
-              calledAt: null,
-              startedAt: null,
-              lastFinishedMatch: lastFin,
-            };
-          }),
-        };
+      let primaryCell = null;
+      let primaryFloor = null;
+      (base.floors || []).forEach((fl) => {
+        (fl.cells || []).forEach((c) => {
+          if (c.cellId === cellId) {
+            primaryCell = c;
+            primaryFloor = fl;
+          }
+        });
       });
+      if (!primaryCell) return base;
+
+      const partnerId = primaryCell.pairedCellId || null;
+      const targetIds = new Set([cellId, ...(partnerId ? [partnerId] : [])]);
+      const isPaired = Boolean(partnerId);
+      const busySet = getBusyPlayerSet(base, targetIds);
+      const assignedKeys = getAssignedMatchKeySet(base);
+      if (primaryCell.currentMatch?.matchKey) assignedKeys.delete(primaryCell.currentMatch.matchKey);
+
+      const lastFin = primaryCell.currentMatch
+        ? { ...primaryCell.currentMatch, finishedAt: now }
+        : primaryCell.lastFinishedMatch;
+
+      // 1순위: 테이블(또는 2면 연동 조) 전용 대기열
+      const cellQ = [...(primaryCell.queue || [])];
+      const qIdx = cellQ.findIndex((q) => {
+        const live = liveMatchByKey[q.matchKey];
+        if (live?.status === 'finished') return false;
+        return !hasPlayerConflict(q, busySet);
+      });
+
+      let nextM = null;
+      let nextStatus = TABLE_STATUS.IDLE;
+      let clearPair = false;
+
+      if (qIdx >= 0) {
+        nextM = cellQ.splice(qIdx, 1)[0];
+        nextStatus = TABLE_STATUS.CALLING;
+      } else if (
+        !isPaired &&
+        (base.autoAssignMode || AUTO_ASSIGN_MODES.FULL_AUTO) !== AUTO_ASSIGN_MODES.MANUAL
+      ) {
+        // 2순위: 단독 테이블이면 공용 대기열(globalQueue)
+        const gIdx = nextGlobalQueue.findIndex((q) => {
+          if (!q || assignedKeys.has(q.matchKey)) return false;
+          const live = liveMatchByKey[q.matchKey];
+          if (live?.status === 'finished') return false;
+          if (hasPlayerConflict(q, busySet)) return false;
+          if (primaryCell.zoneTag) {
+            return q.phase === primaryCell.zoneTag || q.structureId === primaryCell.zoneTag;
+          }
+          return true;
+        });
+        if (gIdx >= 0) {
+          nextM = nextGlobalQueue.splice(gIdx, 1)[0];
+          nextStatus = TABLE_STATUS.CALLING;
+        } else {
+          clearPair = true;
+        }
+      } else {
+        clearPair = true;
+      }
+
+      if (nextM) {
+        nextRecentCalls = appendRecentCall(
+          nextRecentCalls,
+          primaryCell,
+          primaryFloor,
+          nextM,
+          now,
+          primaryCell.pairedTableLabel || ''
+        );
+      }
+
+      const nextFloors = (base.floors || []).map((fl) => ({
+        ...fl,
+        cells: (fl.cells || []).map((c) => {
+          if (!targetIds.has(c.cellId)) return c;
+          return {
+            ...c,
+            status: nextStatus,
+            currentMatch: nextM,
+            calledAt: nextM ? now : null,
+            startedAt: null,
+            queue: cellQ,
+            lastFinishedMatch: lastFin,
+            ...(clearPair
+              ? {
+                  pairedCellId: null,
+                  pairedTableLabel: '',
+                  assignedGroupKey: '',
+                  assignedGroupLabel: '',
+                }
+              : {}),
+          };
+        }),
+      }));
 
       return {
         ...base,
@@ -592,59 +715,81 @@ export default function TableBoardScreen({
     });
   };
 
-  // 직전 경기 복구 안전장치 (오입력으로 조기 종료되었을 때 원상 복구)
+  // 직전 경기 복구 안전장치 (2면 연동 시 양쪽 동시 복구)
   const handleUndoLastFinished = async (floorNum, cellId) => {
     if (!canManage) return;
     await mutateBoard((base) => {
       const now = Date.now();
+      let targetMatchKey = null;
+      let partnerId = null;
+      (base.floors || []).forEach((fl) => {
+        (fl.cells || []).forEach((c) => {
+          if (c.cellId === cellId) {
+            targetMatchKey = c.lastFinishedMatch?.matchKey || null;
+            partnerId = c.pairedCellId || null;
+          }
+        });
+      });
+      if (!targetMatchKey) return base;
       return {
         ...base,
-        floors: (base.floors || []).map((fl) => {
-          if (fl.floor !== floorNum) return fl;
-          return {
-            ...fl,
-            cells: (fl.cells || []).map((c) => {
-              if (c.cellId !== cellId || !c.lastFinishedMatch) return c;
-              const pushedBackQueue = c.currentMatch
-                ? [c.currentMatch, ...(c.queue || [])]
-                : [...(c.queue || [])];
-              return {
-                ...c,
-                status: TABLE_STATUS.PLAYING,
-                currentMatch: c.lastFinishedMatch,
-                startedAt: now,
-                queue: pushedBackQueue,
-                lastFinishedMatch: null,
-              };
-            }),
-          };
-        }),
+        floors: (base.floors || []).map((fl) => ({
+          ...fl,
+          cells: (fl.cells || []).map((c) => {
+            const isTarget =
+              c.cellId === cellId ||
+              (partnerId && c.cellId === partnerId) ||
+              (c.lastFinishedMatch?.matchKey && c.lastFinishedMatch.matchKey === targetMatchKey);
+            if (!isTarget || !c.lastFinishedMatch) return c;
+            const pushedBackQueue = c.currentMatch
+              ? [c.currentMatch, ...(c.queue || [])]
+              : [...(c.queue || [])];
+            return {
+              ...c,
+              status: TABLE_STATUS.PLAYING,
+              currentMatch: c.lastFinishedMatch,
+              startedAt: now,
+              queue: pushedBackQueue,
+              lastFinishedMatch: null,
+            };
+          }),
+        })),
       };
     });
   };
 
-  // 테이블 비우기
+  // 테이블 비우기 (2면 연동 시 양쪽 함께 정리 및 연동 해제)
   const handleClearTable = async (floorNum, cellId) => {
     if (!canManage) return;
-    await mutateBoard((base) => ({
-      ...base,
-      floors: (base.floors || []).map((fl) => {
-        if (fl.floor !== floorNum) return fl;
-        return {
+    await mutateBoard((base) => {
+      let partnerId = null;
+      (base.floors || []).forEach((fl) => {
+        (fl.cells || []).forEach((c) => {
+          if (c.cellId === cellId && c.pairedCellId) partnerId = c.pairedCellId;
+        });
+      });
+      const targetIds = new Set([cellId, ...(partnerId ? [partnerId] : [])]);
+      return {
+        ...base,
+        floors: (base.floors || []).map((fl) => ({
           ...fl,
           cells: (fl.cells || []).map((c) => {
-            if (c.cellId !== cellId) return c;
+            if (!targetIds.has(c.cellId)) return c;
             return {
               ...c,
               status: TABLE_STATUS.IDLE,
               currentMatch: null,
               calledAt: null,
               startedAt: null,
+              pairedCellId: null,
+              pairedTableLabel: '',
+              assignedGroupKey: '',
+              assignedGroupLabel: '',
             };
           }),
-        };
-      }),
-    }));
+        })),
+      };
+    });
   };
 
   // 특정 테이블에 경기 즉시 배정 또는 대기열 추가
@@ -736,17 +881,23 @@ export default function TableBoardScreen({
     notify('일괄 예약 완료', `${snaps.length}경기가 해당 테이블 순서에 배정되었습니다.`);
   };
 
-  // 테이블 대기열 순서 이동 / 삭제
+  // 테이블 대기열 순서 이동 / 삭제 (2면 연동 시 양쪽 동일 반영)
   const handleUpdateTableQueue = async (floorNum, cellId, action, idx) => {
     if (!canManage) return;
-    await mutateBoard((base) => ({
-      ...base,
-      floors: (base.floors || []).map((fl) => {
-        if (fl.floor !== floorNum) return fl;
-        return {
+    await mutateBoard((base) => {
+      let partnerId = null;
+      (base.floors || []).forEach((fl) => {
+        (fl.cells || []).forEach((c) => {
+          if (c.cellId === cellId && c.pairedCellId) partnerId = c.pairedCellId;
+        });
+      });
+      const targetIds = new Set([cellId, ...(partnerId ? [partnerId] : [])]);
+      return {
+        ...base,
+        floors: (base.floors || []).map((fl) => ({
           ...fl,
           cells: (fl.cells || []).map((c) => {
-            if (c.cellId !== cellId) return c;
+            if (!targetIds.has(c.cellId)) return c;
             const q = [...(c.queue || [])];
             if (action === 'remove') {
               q.splice(idx, 1);
@@ -757,9 +908,65 @@ export default function TableBoardScreen({
             }
             return { ...c, queue: q };
           }),
-        };
-      }),
-    }));
+        })),
+      };
+    });
+  };
+
+  // 조별 테이블 지정 핸들러 (개인전 1조=1면 / 단체전 1조=2면)
+  const handleAssignGroupToTables = async (group, targetCellIds) => {
+    if (!canManage || !group || !targetCellIds?.length) return;
+    const ok = await mutateBoard((base) =>
+      assignGroupMatchesToTables({
+        boardData: base,
+        group,
+        targetCellIds,
+        actorName,
+      })
+    );
+    if (ok) {
+      setExpandedGroupKey(null);
+      setPickedTeamCellIds([]);
+    }
+  };
+
+  const handleUnassignGroup = async (group) => {
+    if (!canManage || !group) return;
+    await mutateBoard((base) =>
+      unassignGroupFromBoard({
+        boardData: base,
+        group,
+        actorName,
+      })
+    );
+    setExpandedGroupKey(null);
+    setPickedTeamCellIds([]);
+  };
+
+  const handleAutoAssignGroups = async (phase, tablesPerGroup) => {
+    if (!canManage) return;
+    let countRes = 0;
+    await mutateBoard((base) => {
+      const { nextBoard, assignedGroups } = autoAssignGroupsToTables({
+        boardData: base,
+        allMatches,
+        phase,
+        tablesPerGroup,
+        actorName,
+      });
+      countRes = assignedGroups;
+      return nextBoard;
+    });
+    notify(
+      '조별 자동 배정 완료',
+      countRes > 0
+        ? tablesPerGroup === 2
+          ? `미배정 단체전 ${countRes}개 조를 각 2개 테이블(짝)에 자동 배정했습니다.`
+          : `미배정 개인전 ${countRes}개 조를 각 1개 테이블에 순차 배정했습니다.`
+        : tablesPerGroup === 2
+        ? '새로 배정할 미배정 단체전 조 또는 연속 빈 테이블 2면이 없습니다.'
+        : '새로 배정할 미배정 개인전 조 또는 빈 테이블이 없습니다.'
+    );
   };
 
   // 빈 테이블 일괄 자동 배정 + 공용 대기열(globalQueue) 자동 동기화
@@ -840,11 +1047,41 @@ export default function TableBoardScreen({
   };
 
   // =========================================================
-  // 구조도 편집 핸들러 (운영자 전용)
+  // 구조도 편집 핸들러 (로컬 임시 편집 -> [완료] 저장 / [취소] 원복)
   // =========================================================
-  const handleToggleSecondFloor = async (nextVal) => {
+  const handleEnterLayoutEditMode = () => {
+    if (!canManage || !boardData) return;
+    setEditDraftBoard(JSON.parse(JSON.stringify(boardData)));
+    setLayoutEditMode(true);
+  };
+
+  const handleSaveLayoutEdit = async () => {
     if (!canManage) return;
-    await mutateBoard((base) => {
+    if (editDraftBoard) {
+      const ok = await mutateBoard(() => editDraftBoard);
+      if (!ok) return;
+    }
+    setEditDraftBoard(null);
+    setLayoutEditMode(false);
+  };
+
+  const handleCancelLayoutEdit = () => {
+    setEditDraftBoard(null);
+    setLayoutEditMode(false);
+    setFloorViewTab('all');
+  };
+
+  const updateEditDraft = (updaterFn) => {
+    setEditDraftBoard((prev) => {
+      const base = prev || (boardData ? JSON.parse(JSON.stringify(boardData)) : null);
+      if (!base) return prev;
+      return updaterFn(base);
+    });
+  };
+
+  const handleToggleSecondFloor = (nextVal) => {
+    if (!canManage) return;
+    updateEditDraft((base) => {
       const floors = [...(base.floors || [])];
       if (nextVal) {
         if (floors.length < 2) {
@@ -866,9 +1103,9 @@ export default function TableBoardScreen({
     if (!nextVal) setFloorViewTab('all');
   };
 
-  const handleResizeFloor = async (floorNum, dRows, dCols) => {
+  const handleResizeFloor = (floorNum, dRows, dCols) => {
     if (!canManage) return;
-    await mutateBoard((base) => {
+    updateEditDraft((base) => {
       let seq = 1;
       const nextFloors = (base.floors || []).map((fl) => {
         const targetRows = fl.floor === floorNum ? Math.max(1, Math.min(10, (fl.rows || 4) + dRows)) : fl.rows;
@@ -887,14 +1124,14 @@ export default function TableBoardScreen({
     });
   };
 
-  const handleTapCellInEditMode = async (floorNum, cell) => {
+  const handleTapCellInEditMode = (floorNum, cell) => {
     if (!canManage) return;
     const nextType =
       editBrush === 'cycle'
         ? CELL_TYPE_CYCLE[(CELL_TYPE_CYCLE.indexOf(cell.type) + 1) % CELL_TYPE_CYCLE.length]
         : editBrush;
 
-    await mutateBoard((base) => {
+    updateEditDraft((base) => {
       const updated = {
         ...base,
         floors: (base.floors || []).map((fl) => {
@@ -909,6 +1146,8 @@ export default function TableBoardScreen({
                 status: nextType === CELL_TYPES.TABLE ? TABLE_STATUS.IDLE : TABLE_STATUS.IDLE,
                 currentMatch: nextType === CELL_TYPES.TABLE ? c.currentMatch : null,
                 queue: nextType === CELL_TYPES.TABLE ? c.queue || [] : [],
+                pairedCellId: nextType === CELL_TYPES.TABLE ? c.pairedCellId || null : null,
+                pairedTableLabel: nextType === CELL_TYPES.TABLE ? c.pairedTableLabel || '' : '',
               };
             }),
           };
@@ -918,9 +1157,9 @@ export default function TableBoardScreen({
     });
   };
 
-  const handleRenumberAll = async (mode) => {
+  const handleRenumberAll = (mode) => {
     if (!canManage) return;
-    await mutateBoard((base) => renumberAllFloors(base, mode));
+    updateEditDraft((base) => renumberAllFloors(base, mode));
   };
 
   const handleSaveTableMeta = async () => {
@@ -1174,11 +1413,18 @@ export default function TableBoardScreen({
                         ]}
                       />
 
-                      {/* 카드 헤더: 테이블 번호 + 상태 배지 */}
+                      {/* 카드 헤더: 테이블 번호 (+ 2면 연동 배지) + 상태 배지 */}
                       <View style={styles.tableCardHead}>
-                        <Text style={styles.tableNoTxt} numberOfLines={1}>
-                          {cell.label || `${cell.tableNo}번`}
-                        </Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 }}>
+                          <Text style={styles.tableNoTxt} numberOfLines={1}>
+                            {cell.label || `${cell.tableNo}번`}
+                          </Text>
+                          {Boolean(cell.pairedTableLabel) && (
+                            <View style={styles.pairBadge}>
+                              <Text style={styles.pairBadgeTxt}>🤝 {cell.pairedTableLabel}</Text>
+                            </View>
+                          )}
+                        </View>
                         <View
                           style={[
                             styles.statusPill,
@@ -1317,7 +1563,8 @@ export default function TableBoardScreen({
     );
   }
 
-  const floors = boardData.floors || [];
+  const displayBoard = layoutEditMode && editDraftBoard ? editDraftBoard : boardData;
+  const floors = displayBoard.floors || [];
   const hasTwoFloors = floors.length > 1;
   const visibleFloors =
     !hasTwoFloors || floorViewTab === 'all'
@@ -1495,44 +1742,87 @@ export default function TableBoardScreen({
           {/* 3행: 운영자 전용 컨트롤 바 */}
           {canManage && (
             <View style={styles.adminBar}>
-              <TouchableOpacity
-                disabled={saving}
-                style={styles.autoFillBtn}
-                onPress={handleAutoFillAllIdle}
-              >
-                <Text style={styles.autoFillTxt}>⚡ 빈 테이블 자동 배정</Text>
-              </TouchableOpacity>
+              {!layoutEditMode && (
+                <>
+                  <TouchableOpacity
+                    disabled={saving}
+                    style={styles.groupAssignOpenBtn}
+                    onPress={() => {
+                      setGroupAssignTab(
+                        indLeagueGroups.length > 0 ? 'ind_league' : 'team_league'
+                      );
+                      setExpandedGroupKey(null);
+                      setPickedTeamCellIds([]);
+                      setShowGroupAssignModal(true);
+                    }}
+                  >
+                    <Text style={styles.groupAssignOpenTxt}>📌 조별 테이블 배정</Text>
+                  </TouchableOpacity>
 
-              <TouchableOpacity style={styles.modeChipBtn} onPress={handleCycleAutoMode}>
-                <Text style={styles.modeChipTxt}>
-                  ⚙️ 전환: {AUTO_MODE_LABELS[autoMode] || '완전자동'}
-                </Text>
-              </TouchableOpacity>
+                  <TouchableOpacity
+                    disabled={saving}
+                    style={styles.autoFillBtn}
+                    onPress={handleAutoFillAllIdle}
+                  >
+                    <Text style={styles.autoFillTxt}>⚡ 빈 테이블 자동 배정</Text>
+                  </TouchableOpacity>
 
-              <TouchableOpacity
-                style={styles.modeChipBtn}
-                onPress={() => setShowPriorityModal(true)}
-              >
-                <Text style={styles.modeChipTxt}>
-                  🎯 우선: {PHASE_META[(boardData.phasePriority || DEFAULT_PHASE_PRIORITY)[0]]?.label}
-                </Text>
-              </TouchableOpacity>
+                  <TouchableOpacity style={styles.modeChipBtn} onPress={handleCycleAutoMode}>
+                    <Text style={styles.modeChipTxt}>
+                      ⚙️ 전환: {AUTO_MODE_LABELS[autoMode] || '완전자동'}
+                    </Text>
+                  </TouchableOpacity>
 
-              <TouchableOpacity
-                style={[styles.layoutEditBtn, layoutEditMode && styles.layoutEditBtnOn]}
-                onPress={() => setLayoutEditMode((v) => !v)}
-              >
-                <Text style={[styles.layoutEditTxt, layoutEditMode && { color: '#FFFFFF' }]}>
-                  {layoutEditMode ? '✅ 구조 편집 완료' : '📐 구조도 편집'}
-                </Text>
-              </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.modeChipBtn}
+                    onPress={() => setShowPriorityModal(true)}
+                  >
+                    <Text style={styles.modeChipTxt}>
+                      🎯 우선: {PHASE_META[(boardData.phasePriority || DEFAULT_PHASE_PRIORITY)[0]]?.label}
+                    </Text>
+                  </TouchableOpacity>
 
-              <TouchableOpacity
-                style={styles.modeChipBtn}
-                onPress={() => setShowPresetModal(true)}
-              >
-                <Text style={styles.modeChipTxt}>💾 구장 프리셋</Text>
-              </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.layoutEditBtn}
+                    onPress={handleEnterLayoutEditMode}
+                  >
+                    <Text style={styles.layoutEditTxt}>📐 구조도 편집</Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    style={styles.modeChipBtn}
+                    onPress={() => setShowPresetModal(true)}
+                  >
+                    <Text style={styles.modeChipTxt}>💾 구장 프리셋</Text>
+                  </TouchableOpacity>
+                </>
+              )}
+
+              {layoutEditMode && (
+                <>
+                  <TouchableOpacity
+                    disabled={saving}
+                    style={[styles.layoutEditBtn, styles.layoutEditBtnOn]}
+                    onPress={handleSaveLayoutEdit}
+                  >
+                    <Text style={[styles.layoutEditTxt, { color: '#FFFFFF' }]}>
+                      {saving ? '저장 중...' : '✅ 구조 편집 완료'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  <TouchableOpacity
+                    disabled={saving}
+                    style={styles.layoutCancelBtn}
+                    onPress={handleCancelLayoutEdit}
+                  >
+                    <Text style={styles.layoutCancelTxt}>✕ 편집 취소</Text>
+                  </TouchableOpacity>
+
+                  <Text style={styles.editDraftNotice}>
+                    ※ 변경 사항은 [완료]를 눌러야 저장되며, [취소] 시 원래 구조도로 되돌아갑니다.
+                  </Text>
+                </>
+              )}
             </View>
           )}
 
@@ -1559,14 +1849,14 @@ export default function TableBoardScreen({
                       key={opt.id}
                       style={[
                         styles.miniEditChip,
-                        boardData.numberingMode === opt.id && styles.miniEditChipOn,
+                        displayBoard.numberingMode === opt.id && styles.miniEditChipOn,
                       ]}
                       onPress={() => handleRenumberAll(opt.id)}
                     >
                       <Text
                         style={[
                           styles.miniEditChipTxt,
-                          boardData.numberingMode === opt.id && { color: '#FFF' },
+                          displayBoard.numberingMode === opt.id && { color: '#FFF' },
                         ]}
                       >
                         {opt.l}
@@ -1649,6 +1939,9 @@ export default function TableBoardScreen({
                   </Text>
                   <Text style={styles.modalSub}>
                     상태: {TABLE_STATUS_META[selectedCellObj.cell.status]?.label || '대기'}
+                    {selectedCellObj.cell.pairedTableLabel
+                      ? ` · 🤝 2면 동시연동 (${selectedCellObj.cell.pairedTableLabel})`
+                      : ''}
                     {selectedCellObj.cell.zoneTag
                       ? ` · 전담: ${PHASE_META[selectedCellObj.cell.zoneTag]?.label || selectedCellObj.cell.zoneTag}`
                       : ''}
@@ -2138,6 +2431,365 @@ export default function TableBoardScreen({
       )}
 
       {/* ========================================================= */}
+      {/* 모달 5: 조별 테이블 배정 (개인전 1조=1테이블 / 단체전 1조=2테이블) */}
+      {/* ========================================================= */}
+      {showGroupAssignModal && canManage && (
+        <Modal
+          visible={true}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setShowGroupAssignModal(false)}
+        >
+          <View style={styles.modalBg}>
+            <View style={[styles.modalCard, { maxWidth: 720 }]}>
+              <View style={styles.modalHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modalTitle}>📌 조별 테이블 배정</Text>
+                  <Text style={styles.modalSub}>
+                    개인전은 1조당 1개 테이블, 단체전은 1조당 2개 테이블(팀 대 팀 동시 진행)로 지정할 수 있습니다.
+                  </Text>
+                </View>
+                <TouchableOpacity onPress={() => setShowGroupAssignModal(false)}>
+                  <Text style={{ fontSize: 18, fontWeight: '800', color: '#64748B' }}>✕</Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* 개인전 / 단체전 전환 탭 */}
+              <View style={styles.groupAssignTabBar}>
+                <TouchableOpacity
+                  style={[
+                    styles.groupAssignTabBtn,
+                    groupAssignTab === 'ind_league' && styles.groupAssignTabBtnInd,
+                  ]}
+                  onPress={() => {
+                    setGroupAssignTab('ind_league');
+                    setExpandedGroupKey(null);
+                    setPickedTeamCellIds([]);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.groupAssignTabTxt,
+                      groupAssignTab === 'ind_league' && styles.groupAssignTabTxtOn,
+                    ]}
+                  >
+                    🏓 개인전 조별 (1조 → 1면 · {indLeagueGroups.length}조)
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.groupAssignTabBtn,
+                    groupAssignTab === 'team_league' && styles.groupAssignTabBtnTeam,
+                  ]}
+                  onPress={() => {
+                    setGroupAssignTab('team_league');
+                    setExpandedGroupKey(null);
+                    setPickedTeamCellIds([]);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.groupAssignTabTxt,
+                      groupAssignTab === 'team_league' && styles.groupAssignTabTxtOn,
+                    ]}
+                  >
+                    🤝 단체전 조별 (1조 → 2면 · {teamLeagueGroups.length}조)
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* 탭별 원클릭 자동 배정 바 */}
+              <View style={styles.groupAssignAutoBar}>
+                <Text style={styles.groupAssignAutoHint}>
+                  {groupAssignTab === 'ind_league'
+                    ? '빈 테이블에 미배정 개인전 조를 1조→1번, 2조→2번 순으로 자동 지정합니다.'
+                    : '빈 테이블 2면씩 짝지어(1·2번, 3·4번...) 미배정 단체전 조를 자동 지정합니다.'}
+                </Text>
+                <TouchableOpacity
+                  disabled={saving}
+                  style={[
+                    styles.groupAssignAutoBtn,
+                    groupAssignTab === 'team_league' && { backgroundColor: '#7C3AED' },
+                  ]}
+                  onPress={() =>
+                    handleAutoAssignGroups(
+                      groupAssignTab,
+                      groupAssignTab === 'team_league' ? 2 : 1
+                    )
+                  }
+                >
+                  <Text style={styles.groupAssignAutoBtnTxt}>
+                    {groupAssignTab === 'ind_league'
+                      ? '⚡ 개인전 조 일괄 1면 배정'
+                      : '⚡ 단체전 조 일괄 2면 배정'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {/* 조 목록 및 인라인 테이블 피커 */}
+              <ScrollView style={{ maxHeight: 440 }} keyboardShouldPersistTaps="handled">
+                {(() => {
+                  const targetGroups =
+                    groupAssignTab === 'ind_league' ? indLeagueGroups : teamLeagueGroups;
+                  if (targetGroups.length === 0) {
+                    return (
+                      <Text style={[styles.emptySmallTxt, { textAlign: 'center', paddingVertical: 24 }]}>
+                        {groupAssignTab === 'ind_league'
+                          ? '생성된 개인전 예선 리그 경기가 없습니다. 먼저 [대회보기]에서 조 대진표를 생성해 주세요.'
+                          : '생성된 단체전 예선 리그 경기가 없습니다. 먼저 [구조화·매칭]에서 단체전 조편성을 확정해 주세요.'}
+                      </Text>
+                    );
+                  }
+
+                  return targetGroups.map((g) => {
+                    const isExpanded = expandedGroupKey === g.groupKey;
+                    const assignedSample = (g.remainingMatches || [])
+                      .map((m) => currentTableLookup[m.matchKey])
+                      .find(Boolean);
+                    const assignedLabel = assignedSample
+                      ? formatTableBadgeText(assignedSample, hasTwoFloors, {
+                          includeQueue: false,
+                          forPrint: false,
+                        })
+                      : '';
+                    const isAllDone = g.remainingCount === 0;
+
+                    return (
+                      <View
+                        key={g.groupKey}
+                        style={[
+                          styles.groupAssignCard,
+                          isExpanded && styles.groupAssignCardOpen,
+                          isAllDone && { opacity: 0.6 },
+                        ]}
+                      >
+                        <TouchableOpacity
+                          disabled={isAllDone}
+                          style={styles.groupAssignCardHead}
+                          onPress={() => {
+                            if (isExpanded) {
+                              setExpandedGroupKey(null);
+                              setPickedTeamCellIds([]);
+                            } else {
+                              setExpandedGroupKey(g.groupKey);
+                              setPickedTeamCellIds(assignedSample?.cellIds || []);
+                            }
+                          }}
+                        >
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.groupAssignName}>
+                              {g.divisionName ? `${g.divisionName} · ` : ''}
+                              {g.groupName}
+                            </Text>
+                            <Text style={styles.groupAssignMeta}>
+                              {isAllDone
+                                ? `전 경기 완료 (${g.totalCount}/${g.totalCount})`
+                                : `남은 ${g.remainingCount}경기 / 전체 ${g.totalCount}경기`}
+                            </Text>
+                          </View>
+
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                            {Boolean(assignedLabel) ? (
+                              <View
+                                style={[
+                                  styles.assignedTableBadge,
+                                  groupAssignTab === 'team_league' && {
+                                    backgroundColor: '#F3E8FF',
+                                    borderColor: '#C4B5FD',
+                                  },
+                                ]}
+                              >
+                                <Text
+                                  style={[
+                                    styles.assignedTableBadgeTxt,
+                                    groupAssignTab === 'team_league' && { color: '#6D28D9' },
+                                  ]}
+                                >
+                                  {groupAssignTab === 'team_league' ? '🤝' : '🏓'} {assignedLabel}
+                                </Text>
+                              </View>
+                            ) : (
+                              <Text style={styles.unassignedTagTxt}>미지정</Text>
+                            )}
+                            {!isAllDone && (
+                              <Text style={{ fontSize: 12, fontWeight: '800', color: '#2563EB' }}>
+                                {isExpanded ? '▲' : '지정 ▼'}
+                              </Text>
+                            )}
+                          </View>
+                        </TouchableOpacity>
+
+                        {/* 펼쳐진 테이블 선택 영역 */}
+                        {isExpanded && !isAllDone && (
+                          <View style={styles.groupAssignPickerBody}>
+                            {groupAssignTab === 'ind_league' ? (
+                              <>
+                                <Text style={styles.fieldLbl}>
+                                  이 조가 사용할 테이블 1개를 선택하세요 (녹색 테두리 = 빈 테이블)
+                                </Text>
+                                <View style={styles.tablePickerWrap}>
+                                  {activeTablesFlat.map((tbl) => {
+                                    const isIdle =
+                                      tbl.status === TABLE_STATUS.IDLE && !tbl.currentMatch;
+                                    const isCur = assignedSample?.cellIds?.includes(tbl.cellId);
+                                    return (
+                                      <TouchableOpacity
+                                        key={`ind-pick-${tbl.cellId}`}
+                                        style={[
+                                          styles.tblPickChip,
+                                          isIdle && styles.tblPickChipIdle,
+                                          isCur && styles.tblPickChipSelectedInd,
+                                        ]}
+                                        onPress={() => handleAssignGroupToTables(g, [tbl.cellId])}
+                                      >
+                                        <Text
+                                          style={[
+                                            styles.tblPickTxt,
+                                            isCur && { color: '#FFFFFF' },
+                                          ]}
+                                        >
+                                          {hasTwoFloors ? `${tbl.floor}F ` : ''}
+                                          {tbl.label || `${tbl.tableNo}번`}
+                                          {isIdle ? '' : isCur ? ' ✓' : ' (사용중)'}
+                                        </Text>
+                                      </TouchableOpacity>
+                                    );
+                                  })}
+                                </View>
+                                {Boolean(assignedLabel) && (
+                                  <TouchableOpacity
+                                    style={[styles.dangerSmallBtn, { marginTop: 8, alignSelf: 'flex-start' }]}
+                                    onPress={() => handleUnassignGroup(g)}
+                                  >
+                                    <Text style={styles.dangerSmallTxt}>배정 해제</Text>
+                                  </TouchableOpacity>
+                                )}
+                              </>
+                            ) : (
+                              <>
+                                {/* 단체전: 빠른 2면 인접 짝 선택 */}
+                                {adjacentTablePairs.length > 0 && (
+                                  <View style={{ marginBottom: 10 }}>
+                                    <Text style={styles.fieldLbl}>
+                                      빠른 2면 짝 선택 (원클릭 즉시 배정 · 녹색 = 2면 모두 비어있음)
+                                    </Text>
+                                    <View style={styles.tablePickerWrap}>
+                                      {adjacentTablePairs.map((pair) => (
+                                        <TouchableOpacity
+                                          key={pair.key}
+                                          style={[
+                                            styles.tblPickChip,
+                                            pair.bothIdle && styles.tblPickChipIdle,
+                                            { borderColor: pair.bothIdle ? '#7C3AED' : '#CBD5E1' },
+                                          ]}
+                                          onPress={() =>
+                                            handleAssignGroupToTables(g, pair.cellIds)
+                                          }
+                                        >
+                                          <Text
+                                            style={[
+                                              styles.tblPickTxt,
+                                              pair.bothIdle && { color: '#6D28D9' },
+                                            ]}
+                                          >
+                                            🤝 {pair.label}
+                                            {pair.bothIdle ? '' : ' (사용중)'}
+                                          </Text>
+                                        </TouchableOpacity>
+                                      ))}
+                                    </View>
+                                  </View>
+                                )}
+
+                                {/* 단체전: 자유 2개 테이블 직접 선택 */}
+                                <Text style={styles.fieldLbl}>
+                                  또는 원하는 테이블 2개 직접 선택 ({pickedTeamCellIds.length}/2 선택됨)
+                                </Text>
+                                <View style={styles.tablePickerWrap}>
+                                  {activeTablesFlat.map((tbl) => {
+                                    const isIdle =
+                                      tbl.status === TABLE_STATUS.IDLE && !tbl.currentMatch;
+                                    const isPicked = pickedTeamCellIds.includes(tbl.cellId);
+                                    return (
+                                      <TouchableOpacity
+                                        key={`team-pick-${tbl.cellId}`}
+                                        style={[
+                                          styles.tblPickChip,
+                                          isIdle && styles.tblPickChipIdle,
+                                          isPicked && styles.tblPickChipSelectedTeam,
+                                        ]}
+                                        onPress={() => {
+                                          setPickedTeamCellIds((prev) => {
+                                            if (prev.includes(tbl.cellId)) {
+                                              return prev.filter((id) => id !== tbl.cellId);
+                                            }
+                                            if (prev.length >= 2) {
+                                              return [prev[1], tbl.cellId];
+                                            }
+                                            return [...prev, tbl.cellId];
+                                          });
+                                        }}
+                                      >
+                                        <Text
+                                          style={[
+                                            styles.tblPickTxt,
+                                            isPicked && { color: '#FFFFFF' },
+                                          ]}
+                                        >
+                                          {isPicked ? '✓ ' : ''}
+                                          {hasTwoFloors ? `${tbl.floor}F ` : ''}
+                                          {tbl.label || `${tbl.tableNo}번`}
+                                        </Text>
+                                      </TouchableOpacity>
+                                    );
+                                  })}
+                                </View>
+
+                                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+                                  <TouchableOpacity
+                                    disabled={pickedTeamCellIds.length === 0}
+                                    style={[
+                                      styles.primarySmallBtn,
+                                      { backgroundColor: '#7C3AED' },
+                                      pickedTeamCellIds.length === 0 && { opacity: 0.45 },
+                                    ]}
+                                    onPress={() =>
+                                      handleAssignGroupToTables(g, pickedTeamCellIds)
+                                    }
+                                  >
+                                    <Text style={styles.primarySmallTxt}>
+                                      {pickedTeamCellIds.length === 2
+                                        ? '🤝 선택한 2개 테이블에 동시 배정'
+                                        : pickedTeamCellIds.length === 1
+                                        ? '🏓 선택한 1개 테이블에 단독 배정'
+                                        : '테이블 2개를 선택하세요'}
+                                    </Text>
+                                  </TouchableOpacity>
+
+                                  {Boolean(assignedLabel) && (
+                                    <TouchableOpacity
+                                      style={styles.dangerSmallBtn}
+                                      onPress={() => handleUnassignGroup(g)}
+                                    >
+                                      <Text style={styles.dangerSmallTxt}>배정 해제</Text>
+                                    </TouchableOpacity>
+                                  )}
+                                </View>
+                              </>
+                            )}
+                          </View>
+                        )}
+                      </View>
+                    );
+                  });
+                })()}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* ========================================================= */}
       {/* 모달 4: 전체 미배정 대기 경기 목록 (관람자·운영자 공용 확인) */}
       {/* ========================================================= */}
       {showWaitingDrawer && (
@@ -2328,6 +2980,120 @@ const styles = StyleSheet.create({
   },
   layoutEditBtnOn: { backgroundColor: '#059669', borderColor: '#059669' },
   layoutEditTxt: { color: '#B45309', fontSize: 11.5, fontWeight: '800' },
+  layoutCancelBtn: {
+    backgroundColor: '#FEF2F2',
+    borderWidth: 1,
+    borderColor: '#FCA5A5',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  layoutCancelTxt: { color: '#DC2626', fontSize: 11.5, fontWeight: '800' },
+  editDraftNotice: { fontSize: 11, color: '#B45309', fontWeight: '700' },
+  groupAssignOpenBtn: {
+    backgroundColor: '#0D9488',
+    paddingHorizontal: 11,
+    paddingVertical: 7,
+    borderRadius: 8,
+  },
+  groupAssignOpenTxt: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
+  pairBadge: {
+    backgroundColor: '#F3E8FF',
+    borderWidth: 1,
+    borderColor: '#C4B5FD',
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 6,
+  },
+  pairBadgeTxt: { fontSize: 9.5, fontWeight: '800', color: '#6D28D9' },
+  groupAssignTabBar: {
+    flexDirection: 'row',
+    gap: 6,
+    backgroundColor: '#F1F5F9',
+    padding: 4,
+    borderRadius: 10,
+    marginBottom: 10,
+  },
+  groupAssignTabBtn: {
+    flex: 1,
+    paddingVertical: 9,
+    paddingHorizontal: 8,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  groupAssignTabBtnInd: { backgroundColor: '#0D9488' },
+  groupAssignTabBtnTeam: { backgroundColor: '#7C3AED' },
+  groupAssignTabTxt: { fontSize: 12, fontWeight: '700', color: '#475569' },
+  groupAssignTabTxtOn: { color: '#FFFFFF' },
+  groupAssignAutoBar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 10,
+  },
+  groupAssignAutoHint: { flex: 1, minWidth: 180, fontSize: 11.5, color: '#475569', fontWeight: '600' },
+  groupAssignAutoBtn: {
+    backgroundColor: '#0D9488',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 8,
+  },
+  groupAssignAutoBtnTxt: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
+  groupAssignCard: {
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    borderRadius: 10,
+    backgroundColor: '#FFFFFF',
+    marginBottom: 8,
+    overflow: 'hidden',
+  },
+  groupAssignCardOpen: { borderColor: '#2563EB', backgroundColor: '#F8FAFF' },
+  groupAssignCardHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    gap: 8,
+  },
+  groupAssignName: { fontSize: 13.5, fontWeight: '800', color: '#0F172A' },
+  groupAssignMeta: { fontSize: 11.5, color: '#64748B', marginTop: 2 },
+  assignedTableBadge: {
+    backgroundColor: '#F0FDFA',
+    borderWidth: 1,
+    borderColor: '#99F6E4',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  assignedTableBadgeTxt: { fontSize: 11.5, fontWeight: '800', color: '#0F766E' },
+  unassignedTagTxt: { fontSize: 11.5, fontWeight: '700', color: '#94A3B8' },
+  groupAssignPickerBody: {
+    borderTopWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+    padding: 10,
+  },
+  tablePickerWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 4 },
+  tblPickChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
+  },
+  tblPickChipIdle: { borderColor: '#22C55E', backgroundColor: '#F0FDF4' },
+  tblPickChipSelectedInd: { borderColor: '#0D9488', backgroundColor: '#0D9488' },
+  tblPickChipSelectedTeam: { borderColor: '#7C3AED', backgroundColor: '#7C3AED' },
+  tblPickTxt: { fontSize: 12, fontWeight: '700', color: '#1E293B' },
 
   editSubBar: {
     backgroundColor: '#FFFBEB',

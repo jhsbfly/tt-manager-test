@@ -816,11 +816,19 @@ export const getAllTableCells = (boardData) => {
   return list;
 };
 
-export const getBusyPlayerSet = (boardData, excludeCellId = null) => {
+export const getBusyPlayerSet = (boardData, excludeCellIds = null) => {
   const busy = new Set();
+  const excludeSet =
+    excludeCellIds instanceof Set
+      ? excludeCellIds
+      : Array.isArray(excludeCellIds)
+      ? new Set(excludeCellIds.filter(Boolean))
+      : excludeCellIds
+      ? new Set([excludeCellIds])
+      : null;
   (boardData?.floors || []).forEach((fl) => {
     (fl.cells || []).forEach((c) => {
-      if (c.type !== CELL_TYPES.TABLE || c.cellId === excludeCellId) return;
+      if (c.type !== CELL_TYPES.TABLE || (excludeSet && excludeSet.has(c.cellId))) return;
       if (
         (c.status === TABLE_STATUS.CALLING || c.status === TABLE_STATUS.PLAYING) &&
         c.currentMatch
@@ -862,9 +870,9 @@ export const sortMatchesByPriority = (matches = [], phasePriority = DEFAULT_PHAS
     const pa = orderMap[a.phase] ?? 99;
     const pb = orderMap[b.phase] ?? 99;
     if (pa !== pb) return pa - pb;
-    const divCmp = String(a.divisionName || '').localeCompare(String(b.divisionName || ''), 'ko');
+    const divCmp = String(a.divisionName || '').localeCompare(String(b.divisionName || ''), 'ko', { numeric: true });
     if (divCmp !== 0) return divCmp;
-    const grpCmp = String(a.groupName || '').localeCompare(String(b.groupName || ''), 'ko');
+    const grpCmp = String(a.groupName || '').localeCompare(String(b.groupName || ''), 'ko', { numeric: true });
     if (grpCmp !== 0) return grpCmp;
     return (a.matchOrder || 0) - (b.matchOrder || 0);
   });
@@ -892,37 +900,107 @@ export const toMatchSnapshot = (m) => {
   };
 };
 
-// 매치 키 -> 배정된 테이블 정보 조회 맵 (현황판·기록지·대진 카드 공용)
+// 1~2개 테이블 조합 표시명 생성 (예: ['1','2'] -> '1·2번')
+export const formatCombinedTableLabel = (cells = [], hasTwoFloors = false) => {
+  const valid = (cells || []).filter(Boolean);
+  if (valid.length === 0) return '';
+  if (valid.length === 1) {
+    const c = valid[0];
+    const base = c.label || (c.tableNo ? `${c.tableNo}번` : '');
+    return hasTwoFloors && c.floor ? `${c.floor}F ${base}` : base;
+  }
+  const sorted = [...valid].sort((a, b) => {
+    if ((a.floor || 1) !== (b.floor || 1)) return (a.floor || 1) - (b.floor || 1);
+    return String(a.tableNo || a.label || '').localeCompare(
+      String(b.tableNo || b.label || ''),
+      'ko',
+      { numeric: true }
+    );
+  });
+  const sameFloor = sorted.every((c) => (c.floor || 1) === (sorted[0].floor || 1));
+  if (sameFloor) {
+    const nos = sorted.map((c) => String(c.tableNo || c.label || '').replace(/번$/, '').trim()).filter(Boolean);
+    const joined = nos.length > 0 ? `${nos.join('·')}번` : sorted.map((c) => c.label).join('·');
+    return hasTwoFloors ? `${sorted[0].floor || 1}F ${joined}` : joined;
+  }
+  return sorted
+    .map((c) => `${c.floor || 1}F ${c.label || `${c.tableNo}번`}`)
+    .join('·');
+};
+
+// 매치 키 -> 배정된 테이블 정보 조회 맵 (단독 1면 및 단체전 2면 연동 모두 지원)
 export const buildTableLookupMap = (boardData) => {
   const map = {};
+  const hasTwoFloors = (boardData?.floors || []).length > 1;
+
+  const registerEntry = (matchKey, cell, floorObj, status, queuePosition) => {
+    if (!matchKey) return;
+    const singleLabel = cell.label || (cell.tableNo ? `${cell.tableNo}번` : '');
+    const existing = map[matchKey];
+    if (!existing) {
+      map[matchKey] = {
+        cellId: cell.cellId,
+        cellIds: [cell.cellId],
+        floor: floorObj.floor,
+        floorName: floorObj.name || `${floorObj.floor}층`,
+        tableNo: cell.tableNo || '',
+        tableNos: cell.tableNo ? [cell.tableNo] : [],
+        label: cell.pairedTableLabel || singleLabel,
+        isPaired: Boolean(cell.pairedCellId),
+        status,
+        queuePosition,
+      };
+      return;
+    }
+
+    // 이미 다른 테이블(2면 연동 파트너)에 등록된 동일 매치인 경우 병합
+    if (!existing.cellIds.includes(cell.cellId)) {
+      existing.cellIds.push(cell.cellId);
+      if (cell.tableNo && !existing.tableNos.includes(cell.tableNo)) {
+        existing.tableNos.push(cell.tableNo);
+      }
+      existing.isPaired = true;
+      if (cell.pairedTableLabel) {
+        existing.label = cell.pairedTableLabel;
+      } else {
+        const sortedNos = [...existing.tableNos].sort((a, b) =>
+          String(a).localeCompare(String(b), 'ko', { numeric: true })
+        );
+        if (sortedNos.length >= 2) {
+          existing.label = `${sortedNos.join('·')}번`;
+        }
+      }
+      // 진행/호출 상태를 대기 상태보다 우선 반영
+      if (existing.status === 'queued' && status !== 'queued') {
+        existing.status = status;
+        existing.queuePosition = queuePosition;
+      }
+    }
+  };
+
   (boardData?.floors || []).forEach((fl) => {
     (fl.cells || []).forEach((c) => {
       if (c.type !== CELL_TYPES.TABLE) return;
-      const baseInfo = {
-        cellId: c.cellId,
-        floor: fl.floor,
-        floorName: fl.name || `${fl.floor}층`,
-        tableNo: c.tableNo || '',
-        label: c.label || (c.tableNo ? `${c.tableNo}번` : ''),
-      };
       if (c.currentMatch?.matchKey) {
-        map[c.currentMatch.matchKey] = {
-          ...baseInfo,
-          status: c.status,
-          queuePosition: 0,
-        };
+        registerEntry(c.currentMatch.matchKey, c, fl, c.status, 0);
       }
       (c.queue || []).forEach((q, idx) => {
-        if (q?.matchKey && !map[q.matchKey]) {
-          map[q.matchKey] = {
-            ...baseInfo,
-            status: 'queued',
-            queuePosition: idx + 1,
-          };
+        if (q?.matchKey) {
+          registerEntry(q.matchKey, c, fl, 'queued', idx + 1);
         }
       });
     });
   });
+
+  // 2층 구장이고 pairedTableLabel에 이미 '1F '가 붙어있지 않은 경우 일관성 유지
+  if (hasTwoFloors) {
+    Object.values(map).forEach((info) => {
+      if (info.label && /^(\d+F|\d+층)\s/.test(info.label)) {
+        info.hasFloorInLabel = true;
+      }
+    });
+  }
+
   return map;
 };
 
@@ -936,11 +1014,13 @@ export const formatTableBadgeText = (
   const baseLabel =
     tableInfo.label || (tableInfo.tableNo ? `${tableInfo.tableNo}번` : '');
   if (!baseLabel) return '';
-  const floorPrefix = hasTwoFloors
-    ? forPrint
-      ? `${tableInfo.floor || 1}층 `
-      : `${tableInfo.floor || 1}F `
-    : '';
+  const alreadyHasFloor = /^(\d+F|\d+층)\s/.test(baseLabel);
+  const floorPrefix =
+    hasTwoFloors && !alreadyHasFloor
+      ? forPrint
+        ? `${tableInfo.floor || 1}층 `
+        : `${tableInfo.floor || 1}F `
+      : '';
   const queueSuffix =
     includeQueue && tableInfo.status === 'queued' && tableInfo.queuePosition > 0
       ? forPrint
@@ -973,14 +1053,23 @@ export const resolveGroupTableLabel = (
 };
 
 // 호출 알림 티커 항목 추가 헬퍼
-export const appendRecentCall = (recentCalls = [], cell, floorObj, matchSnap, nowMs = Date.now()) => {
+export const appendRecentCall = (
+  recentCalls = [],
+  cell,
+  floorObj,
+  matchSnap,
+  nowMs = Date.now(),
+  overrideTableLabel = ''
+) => {
+  const resolvedLabel =
+    overrideTableLabel || cell.pairedTableLabel || cell.label || `${cell.tableNo}번`;
   const entry = {
     id: `call_${nowMs}_${cell.cellId}`,
     cellId: cell.cellId,
     floor: floorObj?.floor || cell.floor || 1,
     floorName: floorObj?.name || '',
     tableNo: cell.tableNo || '',
-    tableLabel: cell.label || `${cell.tableNo}번`,
+    tableLabel: resolvedLabel,
     phase: matchSnap.phase,
     divisionName: matchSnap.divisionName || '',
     groupName: matchSnap.groupName || '',
@@ -988,7 +1077,353 @@ export const appendRecentCall = (recentCalls = [], cell, floorObj, matchSnap, no
     sideB: matchSnap.sideB || '',
     calledAt: nowMs,
   };
-  return [entry, ...(recentCalls || []).filter((x) => x.cellId !== cell.cellId)].slice(0, 8);
+  const deduped = (recentCalls || []).filter(
+    (x) =>
+      x.cellId !== cell.cellId &&
+      (!cell.pairedCellId || x.cellId !== cell.pairedCellId) &&
+      x.tableLabel !== resolvedLabel
+  );
+  return [entry, ...deduped].slice(0, 8);
+};
+
+// =========================================================
+// 5-B. 조별 테이블 지정 엔진 (개인전 1조=1테이블 / 단체전 1조=2테이블 동시 연동)
+// =========================================================
+export const collectLeagueGroups = (allMatches = []) => {
+  const map = {};
+  (allMatches || [])
+    .filter((m) => m && m.stage === 'league' && m.isPlayable)
+    .forEach((m) => {
+      const groupKey = `${m.phase}::${m.groupId || m.groupName}`;
+      if (!map[groupKey]) {
+        map[groupKey] = {
+          groupKey,
+          phase: m.phase,
+          eventType: m.eventType,
+          structureId: m.structureId || null,
+          divisionName: m.divisionName || '',
+          groupId: m.groupId || null,
+          groupName: m.groupName || '',
+          allMatches: [],
+          remainingMatches: [],
+          totalCount: 0,
+          doneCount: 0,
+          remainingCount: 0,
+        };
+      }
+      const g = map[groupKey];
+      g.allMatches.push(m);
+      g.totalCount += 1;
+      if (m.status === 'finished') {
+        g.doneCount += 1;
+      } else {
+        g.remainingMatches.push(m);
+        g.remainingCount += 1;
+      }
+    });
+
+  return Object.values(map)
+    .map((g) => ({
+      ...g,
+      allMatches: [...g.allMatches].sort((a, b) => (a.matchOrder || 0) - (b.matchOrder || 0)),
+      remainingMatches: [...g.remainingMatches].sort((a, b) => (a.matchOrder || 0) - (b.matchOrder || 0)),
+    }))
+    .sort((a, b) => {
+      const pCmp = String(a.phase).localeCompare(String(b.phase));
+      if (pCmp !== 0) return pCmp;
+      const dCmp = String(a.divisionName).localeCompare(String(b.divisionName), 'ko', { numeric: true });
+      if (dCmp !== 0) return dCmp;
+      return String(a.groupName).localeCompare(String(b.groupName), 'ko', { numeric: true });
+    });
+};
+
+// 특정 조(개인전 1면 또는 단체전 2면)를 지정된 테이블(1개 또는 2개)에 배정
+export const assignGroupMatchesToTables = ({
+  boardData,
+  group,
+  targetCellIds = [],
+  actorName = '운영자',
+  nowMs = Date.now(),
+}) => {
+  if (!boardData || !group || !Array.isArray(targetCellIds) || targetCellIds.length === 0) {
+    return boardData;
+  }
+
+  const uniqueTargetIds = Array.from(new Set(targetCellIds.filter(Boolean))).slice(0, 2);
+  if (uniqueTargetIds.length === 0) return boardData;
+
+  const hasTwoFloors = (boardData.floors || []).length > 1;
+  const cellIndex = {};
+  (boardData.floors || []).forEach((fl) => {
+    (fl.cells || []).forEach((c) => {
+      if (c.type === CELL_TYPES.TABLE) {
+        cellIndex[c.cellId] = { cell: c, floorObj: fl };
+      }
+    });
+  });
+
+  const targetEntries = uniqueTargetIds.map((id) => cellIndex[id]).filter(Boolean);
+  if (targetEntries.length === 0) return boardData;
+
+  const isPaired = targetEntries.length === 2;
+  const pairLabel = isPaired
+    ? formatCombinedTableLabel(
+        targetEntries.map((t) => ({ ...t.cell, floor: t.floorObj.floor })),
+        hasTwoFloors
+      )
+    : '';
+
+  const targetIdSet = new Set(targetEntries.map((t) => t.cell.cellId));
+  // 기존에 타겟 테이블과 묶여 있던 구 파트너들도 연동 해제 대상
+  const oldPartnerIds = new Set();
+  targetEntries.forEach((t) => {
+    if (t.cell.pairedCellId && !targetIdSet.has(t.cell.pairedCellId)) {
+      oldPartnerIds.add(t.cell.pairedCellId);
+    }
+  });
+
+  const groupMatches = (group.remainingMatches || []).map(toMatchSnapshot);
+  const groupMatchKeySet = new Set(
+    (group.allMatches || []).map((m) => m.matchKey)
+  );
+  const [firstMatch, ...restMatches] = groupMatches;
+  const groupLabel = `${PHASE_META[group.phase]?.label || ''} · ${group.groupName}`;
+
+  let nextRecentCalls = [...(boardData.recentCalls || [])];
+  const nextGlobalQueue = (boardData.globalQueue || []).filter(
+    (q) => !groupMatchKeySet.has(q?.matchKey)
+  );
+
+  const nextFloors = (boardData.floors || []).map((fl) => ({
+    ...fl,
+    cells: (fl.cells || []).map((c) => {
+      if (c.type !== CELL_TYPES.TABLE) return c;
+
+      // 1) 새로 지정된 타겟 테이블(1개 또는 2개)
+      if (targetIdSet.has(c.cellId)) {
+        const partnerId = isPaired
+          ? targetEntries.find((t) => t.cell.cellId !== c.cellId)?.cell?.cellId || null
+          : null;
+        if (firstMatch) {
+          return {
+            ...c,
+            status: TABLE_STATUS.CALLING,
+            currentMatch: firstMatch,
+            calledAt: nowMs,
+            startedAt: null,
+            queue: restMatches,
+            pairedCellId: partnerId,
+            pairedTableLabel: pairLabel,
+            assignedGroupKey: group.groupKey,
+            assignedGroupLabel: groupLabel,
+          };
+        }
+        return {
+          ...c,
+          status: TABLE_STATUS.IDLE,
+          currentMatch: null,
+          calledAt: null,
+          startedAt: null,
+          queue: [],
+          pairedCellId: partnerId,
+          pairedTableLabel: pairLabel,
+          assignedGroupKey: group.groupKey,
+          assignedGroupLabel: groupLabel,
+        };
+      }
+
+      // 2) 기존에 이 조가 배정돼 있었거나, 타겟과 묶여 있던 구 파트너 테이블 정리
+      let updated = { ...c };
+      let changed = false;
+
+      if (oldPartnerIds.has(c.cellId)) {
+        updated.pairedCellId = null;
+        updated.pairedTableLabel = '';
+        changed = true;
+      }
+
+      if (updated.assignedGroupKey === group.groupKey) {
+        updated.assignedGroupKey = '';
+        updated.assignedGroupLabel = '';
+        updated.pairedCellId = null;
+        updated.pairedTableLabel = '';
+        changed = true;
+      }
+
+      const filteredQ = (updated.queue || []).filter((q) => !groupMatchKeySet.has(q?.matchKey));
+      if (filteredQ.length !== (updated.queue || []).length) {
+        updated.queue = filteredQ;
+        changed = true;
+      }
+
+      if (updated.currentMatch && groupMatchKeySet.has(updated.currentMatch.matchKey)) {
+        updated.currentMatch = null;
+        updated.status = TABLE_STATUS.IDLE;
+        updated.calledAt = null;
+        updated.startedAt = null;
+        updated.pairedCellId = null;
+        updated.pairedTableLabel = '';
+        changed = true;
+      }
+
+      return changed ? updated : c;
+    }),
+  }));
+
+  if (firstMatch) {
+    const primary = targetEntries[0];
+    nextRecentCalls = appendRecentCall(
+      nextRecentCalls,
+      {
+        ...primary.cell,
+        pairedCellId: isPaired ? targetEntries[1].cell.cellId : null,
+        pairedTableLabel: pairLabel,
+      },
+      primary.floorObj,
+      firstMatch,
+      nowMs,
+      pairLabel
+    );
+  }
+
+  return {
+    ...boardData,
+    floors: nextFloors,
+    globalQueue: nextGlobalQueue,
+    recentCalls: nextRecentCalls,
+    updatedAt: nowMs,
+    updatedBy: actorName,
+  };
+};
+
+// 특정 조의 테이블 배정 해제 (단독/2면 연동 모두 깔끔히 해제)
+export const unassignGroupFromBoard = ({
+  boardData,
+  group,
+  actorName = '운영자',
+  nowMs = Date.now(),
+}) => {
+  if (!boardData || !group) return boardData;
+  const groupKey = group.groupKey;
+  const matchKeys = new Set((group.allMatches || []).map((m) => m.matchKey));
+
+  const nextFloors = (boardData.floors || []).map((fl) => ({
+    ...fl,
+    cells: (fl.cells || []).map((c) => {
+      if (c.type !== CELL_TYPES.TABLE) return c;
+      const isGroupCell =
+        c.assignedGroupKey === groupKey ||
+        (c.currentMatch && matchKeys.has(c.currentMatch.matchKey));
+      const filteredQ = (c.queue || []).filter((q) => !matchKeys.has(q?.matchKey));
+      if (!isGroupCell && filteredQ.length === (c.queue || []).length) return c;
+
+      if (isGroupCell) {
+        return {
+          ...c,
+          status: TABLE_STATUS.IDLE,
+          currentMatch: null,
+          calledAt: null,
+          startedAt: null,
+          queue: filteredQ,
+          pairedCellId: null,
+          pairedTableLabel: '',
+          assignedGroupKey: '',
+          assignedGroupLabel: '',
+        };
+      }
+      return { ...c, queue: filteredQ };
+    }),
+  }));
+
+  return {
+    ...boardData,
+    floors: nextFloors,
+    updatedAt: nowMs,
+    updatedBy: actorName,
+  };
+};
+
+// 미배정 조 일괄 자동 테이블 배정 (개인전: 1조=1테이블 / 단체전: 1조=2테이블 짝 배정)
+export const autoAssignGroupsToTables = ({
+  boardData,
+  allMatches = [],
+  phase = 'ind_league',
+  tablesPerGroup = 1,
+  actorName = '운영자',
+  nowMs = Date.now(),
+}) => {
+  if (!boardData) return { nextBoard: boardData, assignedGroups: 0 };
+
+  const groups = collectLeagueGroups(allMatches).filter(
+    (g) => g.phase === phase && g.remainingCount > 0
+  );
+  const lookup = buildTableLookupMap(boardData);
+
+  // 이미 어떤 경기라도 테이블에 배정된 조는 건너뜀
+  const unassignedGroups = groups.filter(
+    (g) => !g.remainingMatches.some((m) => Boolean(lookup[m.matchKey]))
+  );
+  if (unassignedGroups.length === 0) {
+    return { nextBoard: boardData, assignedGroups: 0 };
+  }
+
+  // 층별 빈 테이블 목록 추출 (번호 자연 정렬)
+  const idleByFloor = (boardData.floors || []).map((fl) =>
+    (fl.cells || [])
+      .filter(
+        (c) =>
+          c.type === CELL_TYPES.TABLE &&
+          c.status === TABLE_STATUS.IDLE &&
+          !c.currentMatch &&
+          !c.pairedCellId &&
+          (c.queue || []).length === 0
+      )
+      .sort((a, b) =>
+        String(a.tableNo || a.label || '').localeCompare(
+          String(b.tableNo || b.label || ''),
+          'ko',
+          { numeric: true }
+        )
+      )
+      .map((c) => c.cellId)
+  );
+
+  // 할당 슬롯 구성 (1테이블 단위 또는 같은 층 우선 2테이블 짝 단위)
+  const slots = [];
+  if (tablesPerGroup === 2) {
+    const leftovers = [];
+    idleByFloor.forEach((ids) => {
+      for (let i = 0; i + 1 < ids.length; i += 2) {
+        slots.push([ids[i], ids[i + 1]]);
+      }
+      if (ids.length % 2 === 1) {
+        leftovers.push(ids[ids.length - 1]);
+      }
+    });
+    for (let i = 0; i + 1 < leftovers.length; i += 2) {
+      slots.push([leftovers[i], leftovers[i + 1]]);
+    }
+  } else {
+    idleByFloor.forEach((ids) => {
+      ids.forEach((id) => slots.push([id]));
+    });
+  }
+
+  let curBoard = boardData;
+  let assignedGroups = 0;
+
+  for (let i = 0; i < unassignedGroups.length && i < slots.length; i += 1) {
+    curBoard = assignGroupMatchesToTables({
+      boardData: curBoard,
+      group: unassignedGroups[i],
+      targetCellIds: slots[i],
+      actorName,
+      nowMs: nowMs + i,
+    });
+    assignedGroups += 1;
+  }
+
+  return { nextBoard: curBoard, assignedGroups };
 };
 
 // 빈 테이블 일괄 자동 배정 (진행 단계 우선순위 + 구역 전담 + 선수 중복 방지)
@@ -1108,18 +1543,16 @@ export const notifyTableBoardMatchFinished = async ({
       const nowMs = Date.now();
       const autoMode = board.autoAssignMode || AUTO_ASSIGN_MODES.FULL_AUTO;
 
-      let targetFloorIdx = -1;
-      let targetCellIdx = -1;
+      const matchedTargets = [];
       let removedFromQueues = false;
 
-      // 1) 완료된 경기가 배정된 테이블 탐색 + 타 대기열에서 중복 정리
+      // 1) 완료된 경기가 배정된 모든 테이블 탐색(단독 1면 또는 단체전 2면 연동) + 타 대기열 중복 정리
       const nextFloors = board.floors.map((fl, fIdx) => ({
         ...fl,
         cells: (fl.cells || []).map((cell, cIdx) => {
           if (cell.type !== CELL_TYPES.TABLE) return cell;
           if (cell.currentMatch?.matchKey === matchKey) {
-            targetFloorIdx = fIdx;
-            targetCellIdx = cIdx;
+            matchedTargets.push({ fIdx, cIdx, cellId: cell.cellId });
           }
           const origQueue = cell.queue || [];
           const filteredQueue = origQueue.filter((q) => q?.matchKey !== matchKey);
@@ -1136,7 +1569,7 @@ export const notifyTableBoardMatchFinished = async ({
         removedFromQueues = true;
       }
 
-      if (targetFloorIdx < 0 || targetCellIdx < 0) {
+      if (matchedTargets.length === 0) {
         if (!removedFromQueues) return { updated: false };
         tx.update(boardRef, sanitizeTableBoardForFirestore({
           floors: nextFloors,
@@ -1147,8 +1580,13 @@ export const notifyTableBoardMatchFinished = async ({
         return { updated: true, promoted: false };
       }
 
-      const targetFloor = nextFloors[targetFloorIdx];
-      const targetCell = targetFloor.cells[targetCellIdx];
+      const primaryTarget = matchedTargets[0];
+      const targetFloor = nextFloors[primaryTarget.fIdx];
+      const targetCell = targetFloor.cells[primaryTarget.cIdx];
+      const isPairedMatch = matchedTargets.length >= 2 || Boolean(targetCell.pairedCellId);
+      const excludeIds = new Set(matchedTargets.map((t) => t.cellId));
+      if (targetCell.pairedCellId) excludeIds.add(targetCell.pairedCellId);
+
       const finishedSnapshot = {
         ...targetCell.currentMatch,
         scoreA: String(scoreA ?? ''),
@@ -1157,31 +1595,29 @@ export const notifyTableBoardMatchFinished = async ({
         finishedAt: nowMs,
       };
 
-      // 다른 테이블에서 현재 호출·진행 중인 선수 집합 (중복 호출 방지)
-      const busySet = getBusyPlayerSet({ floors: nextFloors }, targetCell.cellId);
+      // 다른 테이블에서 현재 호출·진행 중인 선수 집합 (연동 파트너 테이블 제외)
+      const busySet = getBusyPlayerSet({ floors: nextFloors }, excludeIds);
       const activeKeySet = getAssignedMatchKeySet({ floors: nextFloors });
       activeKeySet.delete(matchKey);
 
       let nextRecentCalls = [...(board.recentCalls || [])];
-      let nextCell = { ...targetCell, lastFinishedMatch: finishedSnapshot };
       let promotedMatch = null;
+      let nextQueueAfter = [...(targetCell.queue || [])];
+      let nextStatus = TABLE_STATUS.IDLE;
+      let nextCurrentMatch = null;
+      let nextCalledAt = null;
+      let clearGroupLink = false;
 
       if (autoMode === AUTO_ASSIGN_MODES.FULL_AUTO) {
-        // 1순위: 해당 테이블 전용 대기열(queue)에서 선수 중복 없는 다음 경기 승격
-        const cellQ = [...(targetCell.queue || [])];
-        const qIdx = cellQ.findIndex((q) => q && !hasPlayerConflict(q, busySet));
+        // 1순위: 해당 테이블(또는 2면 연동 조) 전용 대기열에서 선수 중복 없는 다음 경기 승격
+        const qIdx = nextQueueAfter.findIndex((q) => q && !hasPlayerConflict(q, busySet));
         if (qIdx >= 0) {
-          promotedMatch = cellQ.splice(qIdx, 1)[0];
-          nextCell = {
-            ...nextCell,
-            status: TABLE_STATUS.CALLING,
-            currentMatch: promotedMatch,
-            calledAt: nowMs,
-            startedAt: null,
-            queue: cellQ,
-          };
-        } else {
-          // 2순위: 공용 자동 대기열(globalQueue)에서 구역 일치 & 선수 중복 없는 1순위 경기 승격
+          promotedMatch = nextQueueAfter.splice(qIdx, 1)[0];
+          nextStatus = TABLE_STATUS.CALLING;
+          nextCurrentMatch = promotedMatch;
+          nextCalledAt = nowMs;
+        } else if (!isPairedMatch) {
+          // 2순위: 단독 테이블이면 공용 대기열(globalQueue)에서 1순위 경기 승격
           const gIdx = nextGlobalQueue.findIndex((q) => {
             if (!q || activeKeySet.has(q.matchKey)) return false;
             if (hasPlayerConflict(q, busySet)) return false;
@@ -1192,54 +1628,59 @@ export const notifyTableBoardMatchFinished = async ({
           });
           if (gIdx >= 0) {
             promotedMatch = nextGlobalQueue.splice(gIdx, 1)[0];
-            nextCell = {
-              ...nextCell,
-              status: TABLE_STATUS.CALLING,
-              currentMatch: promotedMatch,
-              calledAt: nowMs,
-              startedAt: null,
-            };
+            nextStatus = TABLE_STATUS.CALLING;
+            nextCurrentMatch = promotedMatch;
+            nextCalledAt = nowMs;
           } else {
-            // 대기열에 바로 올릴 경기가 없으면 빈 테이블(idle)로 전환
-            nextCell = {
-              ...nextCell,
-              status: TABLE_STATUS.IDLE,
-              currentMatch: null,
-              calledAt: null,
-              startedAt: null,
-            };
+            nextStatus = TABLE_STATUS.IDLE;
+            clearGroupLink = true;
           }
+        } else {
+          // 2면 연동 단체전 조 경기가 모두 끝난 경우 -> 두 테이블 모두 빈 상태로 깔끔하게 해제
+          nextStatus = TABLE_STATUS.IDLE;
+          clearGroupLink = true;
         }
 
         if (promotedMatch) {
           nextRecentCalls = appendRecentCall(
             nextRecentCalls,
-            nextCell,
+            targetCell,
             targetFloor,
             promotedMatch,
-            nowMs
+            nowMs,
+            targetCell.pairedTableLabel || ''
           );
         }
       } else if (autoMode === AUTO_ASSIGN_MODES.SEMI_AUTO) {
-        // 반자동: 종료 완료 강조 표시 유지 -> 운영자 1클릭으로 다음 경기 시작
-        nextCell = {
-          ...nextCell,
-          status: TABLE_STATUS.FINISHED_WAIT,
-          currentMatch: finishedSnapshot,
-          startedAt: null,
-        };
+        nextStatus = TABLE_STATUS.FINISHED_WAIT;
+        nextCurrentMatch = finishedSnapshot;
+        nextCalledAt = targetCell.calledAt || nowMs;
       } else {
-        // 수동: 테이블 즉시 비움
-        nextCell = {
-          ...nextCell,
-          status: TABLE_STATUS.IDLE,
-          currentMatch: null,
-          calledAt: null,
-          startedAt: null,
-        };
+        nextStatus = TABLE_STATUS.IDLE;
+        clearGroupLink = true;
       }
 
-      targetFloor.cells[targetCellIdx] = nextCell;
+      // 매칭된 모든 테이블(단독 1면 또는 연동 2면)에 동일한 전환 상태를 일괄 반영
+      matchedTargets.forEach(({ fIdx, cIdx }) => {
+        const cur = nextFloors[fIdx].cells[cIdx];
+        nextFloors[fIdx].cells[cIdx] = {
+          ...cur,
+          status: nextStatus,
+          currentMatch: nextCurrentMatch,
+          calledAt: nextCalledAt,
+          startedAt: null,
+          queue: nextQueueAfter,
+          lastFinishedMatch: finishedSnapshot,
+          ...(clearGroupLink
+            ? {
+                pairedCellId: null,
+                pairedTableLabel: '',
+                assignedGroupKey: '',
+                assignedGroupLabel: '',
+              }
+            : {}),
+        };
+      });
 
       tx.update(
         boardRef,
