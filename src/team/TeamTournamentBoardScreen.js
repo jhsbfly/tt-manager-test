@@ -1,5 +1,5 @@
 // src/team/TeamTournamentBoardScreen.js
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -15,7 +15,16 @@ import {
 import { doc, getDoc, onSnapshot, setDoc, serverTimestamp } from 'firebase/firestore';
 import TeamMatchModal from './TeamMatchModal';
 import DayOfExceptionModal from './DayOfExceptionModal';
+import * as MediaLibrary from 'expo-media-library';
 import PinSelfLoginModal from './PinSelfLoginModal';
+import PrecisionBracketBoard, { splitTeamOriginTag } from './PrecisionBracketBoard';
+import {
+  captureViewToImage,
+  downloadImageOnWeb,
+  printViewOnWeb,
+  shareTextSafe,
+  showNotice,
+} from '../../appUtils';
 import {
   TEAM_MATCH_FORMATS,
   generateTeamLeagueMatches,
@@ -120,6 +129,8 @@ export default function TeamTournamentBoardScreen({
   setPinSession: setExternalPinSession = null,
   onPrintLeagueSheet = null,
   onPrintMatchOrder = null,
+  menuCollapsed = false,
+  onToggleMenuCollapsed = null,
 }) {
   const [activeTab, setActiveTab] = useState(
     structure?.stageMode === 'knockout_only' ? 'knockout' : 'league'
@@ -148,6 +159,7 @@ export default function TeamTournamentBoardScreen({
   const setPinSession = setExternalPinSession || setLocalPinSession;
 
   const [modalTarget, setModalTarget] = useState(null);
+  const teamBracketCaptureRef = useRef(null);
   const [showPinModal, setShowPinModal] = useState(false);
   const [showExceptionModal, setShowExceptionModal] = useState(false);
 
@@ -624,6 +636,155 @@ export default function TeamTournamentBoardScreen({
     );
   };
 
+  const teamBracketNormalizedRounds = useMemo(() => {
+    if (!Array.isArray(bracketRounds) || bracketRounds.length === 0) return [];
+    return bracketRounds.map((round, rIdx) => ({
+      roundName: round.roundName || `${Math.pow(2, bracketRounds.length - rIdx)}강`,
+      matches: (round.matches || []).map((m, mIdx) => {
+        const canOpen = !m.isBye && m.teamAId && m.teamBId;
+        const lockSt = getMatchLockStatus(m, autoLockMinutes, nowMs);
+        const aParsed = splitTeamOriginTag(m.teamAName || '대기');
+        const bParsed = splitTeamOriginTag(m.teamBName || '대기');
+        const isByeA = !m.teamAId || m.teamAName === '부전승(BYE)' || m.teamAName === 'TBD';
+        const isByeB = !m.teamBId || m.teamBName === '부전승(BYE)' || m.teamBName === 'TBD';
+        const shortLockLabel = m.isBye
+          ? ''
+          : lockSt.isLocked
+          ? '🔒'
+          : lockSt.mode === 'countdown' && lockSt.remainingMs > 0
+          ? `⏳${Math.max(1, Math.ceil(lockSt.remainingMs / 60000))}분`
+          : '';
+        const isMyTeamMatch =
+          userScope.role === ROLES.PIN_PLAYER &&
+          ((m.teamAId && userScope.myTeamIds?.includes?.(m.teamAId)) ||
+            (m.teamBId && userScope.myTeamIds?.includes?.(m.teamBId)));
+
+        return {
+          id: m.matchId || `tko-${rIdx}-${mIdx}`,
+          p1Name: aParsed.main || (m.isBye ? '부전승' : '대기'),
+          p1Sub: aParsed.sub,
+          p2Name: bParsed.main || (m.isBye ? '부전승' : '대기'),
+          p2Sub: bParsed.sub,
+          p1Muted: isByeA,
+          p2Muted: isByeB,
+          s1: m.isBye ? null : m.status === 'pending' && !m.teamScoreA && !m.teamScoreB ? null : m.teamScoreA,
+          s2: m.isBye ? null : m.status === 'pending' && !m.teamScoreA && !m.teamScoreB ? null : m.teamScoreB,
+          winnerSide:
+            m.winnerTeamId && m.winnerTeamId === m.teamAId
+              ? 'A'
+              : m.winnerTeamId && m.winnerTeamId === m.teamBId
+              ? 'B'
+              : null,
+          isBye: Boolean(m.isBye),
+          isEmptyHidden: false,
+          isMyMatch: Boolean(isMyTeamMatch),
+          isLocked: Boolean(lockSt.isLocked),
+          lockLabel: shortLockLabel,
+          disabled: !canOpen,
+          onPress: () =>
+            handleOpenMatchModal('knockout', m, rIdx, mIdx, `본선 ${round.roundName}`),
+        };
+      }),
+    }));
+  }, [bracketRounds, autoLockMinutes, nowMs, userScope]);
+
+  const teamChampionName = useMemo(() => {
+    if (!Array.isArray(bracketRounds) || bracketRounds.length === 0) return '';
+    const finalM = bracketRounds[bracketRounds.length - 1]?.matches?.[0];
+    if (!finalM?.winnerTeamId) return '';
+    return finalM.winnerTeamId === finalM.teamAId ? finalM.teamAName : finalM.teamBName;
+  }, [bracketRounds]);
+
+  const teamTourneyTitle = (tournament?.name || tournament?.title || '').trim();
+  const teamBracketSize =
+    bracketRounds.length > 0 ? (bracketRounds[0]?.matches?.length || 0) * 2 : 0;
+
+  const handleShareTeamBracketResults = async () => {
+    if (!bracketRounds.length) return;
+    const finalM = bracketRounds[bracketRounds.length - 1]?.matches?.[0];
+    if (!finalM?.winnerTeamId) {
+      showNotice('알림', '아직 결승전이 완료되지 않았습니다.');
+      return;
+    }
+    const winner = finalM.winnerTeamId === finalM.teamAId ? finalM.teamAName : finalM.teamBName;
+    const runnerUp = finalM.winnerTeamId === finalM.teamAId ? finalM.teamBName : finalM.teamAName;
+    const semiMatches = bracketRounds.length >= 2 ? bracketRounds[bracketRounds.length - 2]?.matches || [] : [];
+    const thirds = semiMatches
+      .map((sm) => {
+        if (!sm?.winnerTeamId || sm.isBye) return null;
+        return sm.winnerTeamId === sm.teamAId ? sm.teamBName : sm.teamAName;
+      })
+      .filter((n) => n && n !== '부전승(BYE)' && n !== 'TBD');
+
+    const lines = [
+      teamTourneyTitle ? `🏆 [${teamTourneyTitle}]` : null,
+      `🤝 [${structure?.name || '단체전'} · 본선 토너먼트 최종 결과]`,
+      '',
+      `🥇 우승: ${winner} (${finalM.teamScoreA} : ${finalM.teamScoreB})`,
+      `🥈 준우승: ${runnerUp}`,
+      `🥉 공동 3위: ${thirds.length > 0 ? thirds.join(', ') : '없음'}`,
+    ].filter((x) => x !== null);
+
+    try {
+      const res = await shareTextSafe(
+        lines.join('\n'),
+        `${teamTourneyTitle} ${structure?.name || '단체전'} 본선 결과`
+      );
+      if (res?.method === 'clipboard') {
+        showNotice('알림', '최종 결과가 클립보드에 복사되었습니다.');
+      }
+    } catch (e) {
+      showNotice('오류', '결과 공유 중 오류가 발생했습니다.');
+    }
+  };
+
+  const handleSaveTeamBracketImage = async () => {
+    try {
+      if (!teamBracketCaptureRef?.current) {
+        showNotice('오류', '저장할 대진표가 아직 준비되지 않았습니다.');
+        return;
+      }
+      const localUri = await captureViewToImage(teamBracketCaptureRef, {
+        format: 'png',
+        quality: teamBracketSize >= 32 ? 0.65 : 0.9,
+      });
+      if (Platform.OS === 'web') {
+        const clean = (s) =>
+          String(s || '')
+            .replace(/[\\\/:*?"<>|\s]+/g, '_')
+            .replace(/^_+|_+$/g, '');
+        const fname = [clean(teamTourneyTitle), clean(structure?.name), '본선대진표']
+          .filter(Boolean)
+          .join('_');
+        downloadImageOnWeb(localUri, `${fname}_${Date.now()}.png`);
+      } else {
+        const { status } = await MediaLibrary.requestPermissionsAsync(true);
+        if (status !== 'granted') {
+          Alert.alert('권한 필요', '갤러리 접근 권한이 필요합니다.');
+          return;
+        }
+        await MediaLibrary.saveToLibraryAsync(localUri);
+        Alert.alert('저장 완료', '대진표 이미지가 갤러리에 저장되었습니다.');
+      }
+    } catch (e) {
+      showNotice('오류', `이미지 저장에 실패했습니다.\n(${e?.message || '알 수 없는 오류'})`);
+    }
+  };
+
+  const handlePrintTeamBracket = async () => {
+    try {
+      if (!teamBracketCaptureRef?.current) return;
+      const printTitle = [teamTourneyTitle, structure?.name, '본선 토너먼트 대진표']
+        .filter(Boolean)
+        .join(' · ');
+      await printViewOnWeb(teamBracketCaptureRef, printTitle, {
+        quality: teamBracketSize >= 32 ? 0.65 : 0.9,
+      });
+    } catch (e) {
+      showNotice('오류', `인쇄 화면 준비에 실패했습니다: ${e?.message || ''}`);
+    }
+  };
+
   const formatRatio = (val) => (val >= 999 ? '∞' : Number(val || 0).toFixed(2));
   const autoLockLabel =
     AUTO_LOCK_OPTIONS.find((o) => o.minutes === autoLockMinutes)?.label || `${autoLockMinutes}분`;
@@ -639,108 +800,168 @@ export default function TeamTournamentBoardScreen({
 
   return (
     <View style={styles.container}>
-      <View style={styles.header}>
-        <View style={styles.titleRow}>
-          <View style={styles.modeTagTeam}>
-            <Text style={styles.modeTagTeamTxt}>단체전</Text>
+      {menuCollapsed ? (
+        /* 원터치 집중 모드: 단 1줄 초슬림 곤색 헤더 */
+        <View style={styles.compactHeader}>
+          <View style={styles.compactLeft}>
+            <View style={styles.modeTagTeam}>
+              <Text style={styles.modeTagTeamTxt}>단체전</Text>
+            </View>
+            <Text style={styles.compactTitle} numberOfLines={1}>
+              {structure.name}
+            </Text>
           </View>
-          <Text style={styles.title} numberOfLines={1}>{structure.name}</Text>
-        </View>
-        <Text style={styles.subtitle}>
-          {formatMeta.label} · 예선 {groups.length}개 조 · 완료 {leagueProgress.finished}/{leagueProgress.total}경기
-        </Text>
 
-        {/* 운영자 컨트롤 바 & 참가자 PIN / 관전자 새로고침 바 */}
-        <View style={styles.quickActionBar}>
-          {userScope.canManageExceptions ? (
-            <>
+          {structure.stageMode !== 'full_league' && (
+            <View style={styles.compactTabGroup}>
               <TouchableOpacity
-                style={styles.autoLockChip}
-                onPress={handleCycleAutoLockMinutes}
+                style={[styles.compactTabBtn, activeTab === 'league' && styles.compactTabBtnOn]}
+                onPress={() => setActiveTab('league')}
               >
-                <Text style={styles.autoLockChipTxt}>⏱️ 자동 잠금: {autoLockLabel}</Text>
-              </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.exceptionBtn}
-                onPress={() => setShowExceptionModal(true)}
-              >
-                <Text style={styles.quickBtnTxt}>당일 예외·기권</Text>
-              </TouchableOpacity>
-            </>
-          ) : userScope.role === ROLES.PIN_PLAYER ? (
-            <TouchableOpacity
-              style={styles.pinActiveBtn}
-              onPress={() => setPinSession(null)}
-            >
-              <Text style={styles.quickBtnTxt}>
-                ✓ {userScope.displayName} ({userScope.myGroupIds.join(',')} · 해제)
-              </Text>
-            </TouchableOpacity>
-          ) : (
-            tournament?.allowSelfScoring !== false && (
-              <TouchableOpacity
-                style={styles.pinLoginBtn}
-                onPress={() => setShowPinModal(true)}
-              >
-                <Text style={styles.pinLoginTxt}>PIN 셀프 점수 입력</Text>
-              </TouchableOpacity>
-            )
-          )}
-
-          {/* 관전자 읽기 절감용 새로고침 / 실시간 전환 컨트롤 */}
-          {userScope.role === ROLES.VIEWER && (
-            <>
-              <TouchableOpacity
-                style={styles.refreshBtn}
-                onPress={fetchCurrentTabOnce}
-                disabled={refreshing}
-              >
-                <Text style={styles.quickBtnTxt}>
-                  {refreshing ? '갱신 중...' : `🔄 새로고침 (${formatClock(lastSyncedAt)})`}
+                <Text style={[styles.compactTabTxt, activeTab === 'league' && styles.compactTabTxtOn]}>
+                  예선 리그
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
-                style={[styles.liveToggleBtn, viewerLiveSync && styles.liveToggleOn]}
-                onPress={() => setViewerLiveSync((v) => !v)}
+                style={[styles.compactTabBtn, activeTab === 'knockout' && styles.compactTabBtnOn]}
+                onPress={() => setActiveTab('knockout')}
               >
-                <Text style={styles.quickBtnTxt}>
-                  {viewerLiveSync ? '● 실시간 ON' : '○ 실시간 OFF'}
+                <Text style={[styles.compactTabTxt, activeTab === 'knockout' && styles.compactTabTxtOn]}>
+                  본선{bracketRounds.length > 0 ? ` (${bracketRounds[0].roundName}~)` : ''}
                 </Text>
               </TouchableOpacity>
-            </>
+            </View>
           )}
 
-          {onPrintLeagueSheet && activeTab === 'league' && (
-            <TouchableOpacity
-              style={styles.printAllBtn}
-              onPress={() => onPrintLeagueSheet(leagueMatches, null)}
-            >
-              <Text style={styles.quickBtnTxt}>전체 조 인쇄</Text>
+          {onToggleMenuCollapsed && (
+            <TouchableOpacity style={styles.menuExpandBtn} onPress={onToggleMenuCollapsed}>
+              <Text style={styles.menuExpandTxt}>☰ 메뉴 펼치기 ▼</Text>
             </TouchableOpacity>
           )}
         </View>
+      ) : (
+        <View style={styles.header}>
+          {/* 상단 1줄 반응형 배치: 좌측 부서명·진행요약 / 우측 컨트롤 칩·메뉴 감추기 */}
+          <View style={styles.headerTopRow}>
+            <View style={styles.headerTitleBlock}>
+              <View style={styles.titleRow}>
+                <View style={styles.modeTagTeam}>
+                  <Text style={styles.modeTagTeamTxt}>단체전</Text>
+                </View>
+                <Text style={styles.title} numberOfLines={1}>{structure.name}</Text>
+              </View>
+              <Text style={styles.subtitle}>
+                {formatMeta.label} · 예선 {groups.length}개 조 · 완료 {leagueProgress.finished}/{leagueProgress.total}경기
+              </Text>
+            </View>
 
-        {structure.stageMode !== 'full_league' && (
-          <View style={styles.tabRow}>
-            <TouchableOpacity
-              style={[styles.tabBtn, activeTab === 'league' && styles.tabBtnActive]}
-              onPress={() => setActiveTab('league')}
-            >
-              <Text style={[styles.tabText, activeTab === 'league' && styles.tabTextActive]}>
-                예선 리그 현황판
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.tabBtn, activeTab === 'knockout' && styles.tabBtnActive]}
-              onPress={() => setActiveTab('knockout')}
-            >
-              <Text style={[styles.tabText, activeTab === 'knockout' && styles.tabTextActive]}>
-                본선 토너먼트 {bracketRounds.length > 0 ? `(${bracketRounds[0].roundName}~)` : ''}
-              </Text>
-            </TouchableOpacity>
+            <View style={styles.quickActionBar}>
+              {userScope.canManageExceptions ? (
+                <>
+                  <TouchableOpacity
+                    style={styles.autoLockChip}
+                    onPress={handleCycleAutoLockMinutes}
+                  >
+                    <Text style={styles.autoLockChipTxt}>⏱️ 자동 잠금: {autoLockLabel}</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.exceptionBtn}
+                    onPress={() => setShowExceptionModal(true)}
+                  >
+                    <Text style={styles.quickBtnTxt}>당일 예외·기권</Text>
+                  </TouchableOpacity>
+                  {activeTab === 'knockout' && bracketRounds.length > 0 && (
+                    <TouchableOpacity
+                      style={[styles.structLockChip, !isBracketLocked && styles.structLockChipOpen]}
+                      onPress={handleToggleLock}
+                    >
+                      <Text style={styles.structLockTxt}>
+                        {isBracketLocked ? '🔒 구조 잠금 중' : '🔓 구조 잠금 해제'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </>
+              ) : userScope.role === ROLES.PIN_PLAYER ? (
+                <TouchableOpacity
+                  style={styles.pinActiveBtn}
+                  onPress={() => setPinSession(null)}
+                >
+                  <Text style={styles.quickBtnTxt}>
+                    ✓ {userScope.displayName} ({userScope.myGroupIds.join(',')} · 해제)
+                  </Text>
+                </TouchableOpacity>
+              ) : (
+                tournament?.allowSelfScoring !== false && (
+                  <TouchableOpacity
+                    style={styles.pinLoginBtn}
+                    onPress={() => setShowPinModal(true)}
+                  >
+                    <Text style={styles.pinLoginTxt}>PIN 셀프 점수 입력</Text>
+                  </TouchableOpacity>
+                )
+              )}
+
+              {userScope.role === ROLES.VIEWER && (
+                <>
+                  <TouchableOpacity
+                    style={styles.refreshBtn}
+                    onPress={fetchCurrentTabOnce}
+                    disabled={refreshing}
+                  >
+                    <Text style={styles.quickBtnTxt}>
+                      {refreshing ? '갱신 중...' : `🔄 새로고침 (${formatClock(lastSyncedAt)})`}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.liveToggleBtn, viewerLiveSync && styles.liveToggleOn]}
+                    onPress={() => setViewerLiveSync((v) => !v)}
+                  >
+                    <Text style={styles.quickBtnTxt}>
+                      {viewerLiveSync ? '● 실시간 ON' : '○ 실시간 OFF'}
+                    </Text>
+                  </TouchableOpacity>
+                </>
+              )}
+
+              {onPrintLeagueSheet && activeTab === 'league' && (
+                <TouchableOpacity
+                  style={styles.printAllBtn}
+                  onPress={() => onPrintLeagueSheet(leagueMatches, null)}
+                >
+                  <Text style={styles.quickBtnTxt}>전체 조 인쇄</Text>
+                </TouchableOpacity>
+              )}
+
+              {onToggleMenuCollapsed && (
+                <TouchableOpacity style={styles.menuCollapseBtn} onPress={onToggleMenuCollapsed}>
+                  <Text style={styles.menuCollapseTxt}>▲ 메뉴 감추기</Text>
+                </TouchableOpacity>
+              )}
+            </View>
           </View>
-        )}
-      </View>
+
+          {structure.stageMode !== 'full_league' && (
+            <View style={styles.tabRow}>
+              <TouchableOpacity
+                style={[styles.tabBtn, activeTab === 'league' && styles.tabBtnActive]}
+                onPress={() => setActiveTab('league')}
+              >
+                <Text style={[styles.tabText, activeTab === 'league' && styles.tabTextActive]}>
+                  예선 리그 현황판
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.tabBtn, activeTab === 'knockout' && styles.tabBtnActive]}
+                onPress={() => setActiveTab('knockout')}
+              >
+                <Text style={[styles.tabText, activeTab === 'knockout' && styles.tabTextActive]}>
+                  본선 토너먼트 {bracketRounds.length > 0 ? `(${bracketRounds[0].roundName}~)` : ''}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
+        </View>
+      )}
 
       {toastMsg !== '' && (
         <View style={styles.toastBar}>
@@ -1054,90 +1275,39 @@ export default function TeamTournamentBoardScreen({
             </View>
           ) : (
             <>
-              {userScope.canManageExceptions && (
-                <View style={styles.lockBar}>
-                  <Text style={styles.lockStatus}>
-                    {isBracketLocked ? '대진표 구조 잠금 보호 중' : '대진표 구조 잠금 해제됨'}
-                  </Text>
-                  <TouchableOpacity style={styles.lockToggleBtn} onPress={handleToggleLock}>
-                    <Text style={styles.lockToggleText}>
-                      {isBracketLocked ? '잠금 해제' : '잠금 설정'}
-                    </Text>
-                  </TouchableOpacity>
-                </View>
-              )}
+              <PrecisionBracketBoard
+                rounds={teamBracketNormalizedRounds}
+                themeColor="#1E3A8A"
+                themeSoftBg="#EFF6FF"
+                themeSoftBorder="#BFDBFE"
+                isTeam
+                tournamentTitle={teamTourneyTitle}
+                eventLabel={`${structure?.name || '단체전'} · 본선 토너먼트`}
+                bracketTitle={`${structure?.name || '단체전'} (${teamBracketSize}강 대진표)`}
+                championName={teamChampionName}
+                captureRef={teamBracketCaptureRef}
+              />
 
-              <ScrollView horizontal contentContainerStyle={{ padding: 14 }}>
-                {bracketRounds.map((round, rIdx) => (
-                  <View key={round.roundIndex} style={styles.roundColumn}>
-                    <Text style={styles.roundTitle}>{round.roundName}</Text>
-
-                    <ScrollView showsVerticalScrollIndicator={false}>
-                      {round.matches.map((m, mIdx) => {
-                        const canOpen = !m.isBye && m.teamAId && m.teamBId;
-                        const lockSt = getMatchLockStatus(m, autoLockMinutes, nowMs);
-                        return (
-                          <TouchableOpacity
-                            key={m.matchId}
-                            disabled={!canOpen}
-                            style={[
-                              styles.koCard,
-                              m.isBye && styles.koCardBye,
-                              m.status === 'finished' && !m.isBye && styles.koCardDone,
-                            ]}
-                            onPress={() =>
-                              handleOpenMatchModal('knockout', m, rIdx, mIdx, `본선 ${round.roundName}`)
-                            }
-                          >
-                            {/* v9-1: 토너먼트 잠긴 경기 카드 우측 상단 🔒 표시 */}
-                            {!m.isBye && lockSt.isLocked && (
-                              <Text style={styles.koLockCorner}>🔒</Text>
-                            )}
-
-                            <View style={styles.koTeamLine}>
-                              <Text
-                                style={[
-                                  styles.koTeamName,
-                                  m.winnerTeamId === m.teamAId && styles.winnerText,
-                                ]}
-                                numberOfLines={1}
-                              >
-                                {m.teamAName}
-                              </Text>
-                              <Text style={styles.koScore}>{m.isBye ? '-' : m.teamScoreA}</Text>
-                            </View>
-
-                            <View style={styles.koDivider} />
-
-                            <View style={styles.koTeamLine}>
-                              <Text
-                                style={[
-                                  styles.koTeamName,
-                                  m.winnerTeamId === m.teamBId && styles.winnerText,
-                                ]}
-                                numberOfLines={1}
-                              >
-                                {m.teamBName}
-                              </Text>
-                              <Text style={styles.koScore}>{m.isBye ? '-' : m.teamScoreB}</Text>
-                            </View>
-
-                            <Text style={styles.koHint}>
-                              {m.isBye
-                                ? '부전승 자동 진출'
-                                : lockSt.badgeText
-                                ? lockSt.badgeText
-                                : canOpen
-                                ? '터치하여 스코어 입력/조회'
-                                : '상대 팀 대기 중'}
-                            </Text>
-                          </TouchableOpacity>
-                        );
-                      })}
-                    </ScrollView>
-                  </View>
-                ))}
-              </ScrollView>
+              <View style={styles.koActionBar}>
+                <TouchableOpacity
+                  style={styles.koActionBtnSub}
+                  onPress={handleShareTeamBracketResults}
+                >
+                  <Text style={styles.koActionBtnSubTxt}>📤 결과 공유</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.koActionBtnPrimary}
+                  onPress={handleSaveTeamBracketImage}
+                >
+                  <Text style={styles.koActionBtnPrimaryTxt}>⬇️ 대진표 이미지 저장</Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.koActionBtnSub}
+                  onPress={handlePrintTeamBracket}
+                >
+                  <Text style={styles.koActionBtnSubTxt}>🖨️ 결과 인쇄</Text>
+                </TouchableOpacity>
+              </View>
             </>
           )}
         </View>
@@ -1258,14 +1428,31 @@ export default function TeamTournamentBoardScreen({
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F5F7FA' },
   centerBox: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
-  header: { backgroundColor: '#1E3A8A', paddingTop: 12, paddingHorizontal: 14, paddingBottom: 10 },
+  header: { backgroundColor: '#1E3A8A', paddingTop: 10, paddingHorizontal: 14, paddingBottom: 9 },
+  headerTopRow: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 },
+  headerTitleBlock: { flexShrink: 1, minWidth: 180 },
+  compactHeader: { backgroundColor: '#1E3A8A', paddingVertical: 7, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' },
+  compactLeft: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 },
+  compactTitle: { color: '#FFFFFF', fontSize: 14, fontWeight: '800', flexShrink: 1 },
+  compactTabGroup: { flexDirection: 'row', gap: 4, backgroundColor: 'rgba(255,255,255,0.14)', padding: 3, borderRadius: 8 },
+  compactTabBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6 },
+  compactTabBtnOn: { backgroundColor: '#FFFFFF' },
+  compactTabTxt: { fontSize: 12, fontWeight: '700', color: '#DBEAFE' },
+  compactTabTxtOn: { color: '#1E3A8A' },
+  menuCollapseBtn: { backgroundColor: 'rgba(255,255,255,0.18)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.34)', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 },
+  menuCollapseTxt: { color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' },
+  menuExpandBtn: { backgroundColor: '#FDE047', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 7 },
+  menuExpandTxt: { color: '#1E293B', fontSize: 11.5, fontWeight: '800' },
+  structLockChip: { backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 },
+  structLockChipOpen: { backgroundColor: '#DCFCE7', borderColor: '#22C55E' },
+  structLockTxt: { color: '#1E293B', fontSize: 11.5, fontWeight: '800' },
   titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   modeTagTeam: { backgroundColor: 'rgba(255,255,255,0.2)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.32)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
   modeTagTeamTxt: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
   title: { color: '#FFF', fontSize: 18, fontWeight: '700', flexShrink: 1 },
   subtitle: { color: '#BFDBFE', fontSize: 12, marginTop: 2 },
 
-  quickActionBar: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8, marginBottom: 8 },
+  quickActionBar: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 },
   autoLockChip: { backgroundColor: '#FEF3C7', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 },
   autoLockChipTxt: { color: '#92400E', fontWeight: '800', fontSize: 12 },
   exceptionBtn: { backgroundColor: '#DC2626', paddingHorizontal: 10, paddingVertical: 6, borderRadius: 6 },
@@ -1379,4 +1566,9 @@ const styles = StyleSheet.create({
   groupTabAllBtnActive: { backgroundColor: '#1E3A8A', borderColor: '#1E3A8A' },
   groupTabAllTxt: { fontSize: 12, fontWeight: '700', color: '#1E3A8A' },
   groupTabAllTxtActive: { color: '#FFFFFF' },
+  koActionBar: { flexDirection: 'row', paddingHorizontal: 14, paddingVertical: 10, backgroundColor: '#FFFFFF', borderTopWidth: 1, borderColor: '#E2E8F0', gap: 8 },
+  koActionBtnSub: { flex: 1, paddingVertical: 11, borderRadius: 10, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#CBD5E1', alignItems: 'center', justifyContent: 'center' },
+  koActionBtnSubTxt: { fontSize: 12.5, fontWeight: '700', color: '#0F172A' },
+  koActionBtnPrimary: { flex: 1.4, paddingVertical: 11, borderRadius: 10, backgroundColor: '#1E3A8A', alignItems: 'center', justifyContent: 'center' },
+  koActionBtnPrimaryTxt: { fontSize: 12.5, fontWeight: '700', color: '#FFFFFF' },
 });

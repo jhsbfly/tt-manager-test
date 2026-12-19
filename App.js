@@ -163,6 +163,7 @@ export default function App() {
 
   // '대회보기(play)' 내부 화면: 'hub' | 'teamDivision' | 'league' | 'tournament' | 'playerDb' | 'manual'
   const [playSubView, setPlaySubView] = useState('hub');
+  const [playMenuCollapsed, setPlayMenuCollapsed] = useState(false); // 기본: 펼침, 대회보기 원터치 감추기/펼치기
 
   // v10-1 단체전 · 다중부서 상태 및 지연 구독 데이터
   const [operationStep, setOperationStep] = useState('structure'); // 'structure' | 'assignment'
@@ -1988,6 +1989,8 @@ export default function App() {
       toggleSelfScorePermission: handleToggleSelfScorePermission,
       updateSelfScoreLockMinutes: handleUpdateSelfScoreLockMinutes,
       updateRegistrationControls: handleUpdateRegistrationControls,
+      playMenuCollapsed,
+      togglePlayMenuCollapsed: () => setPlayMenuCollapsed((v) => !v),
       syncStatus,
       isEnhancedTournament,
       shouldUseLiveSync,
@@ -2021,6 +2024,7 @@ export default function App() {
       handleToggleSelfScorePermission,
       handleUpdateSelfScoreLockMinutes,
       handleUpdateRegistrationControls,
+      playMenuCollapsed,
       syncStatus,
       isEnhancedTournament,
       shouldUseLiveSync,
@@ -2662,6 +2666,9 @@ export default function App() {
     // ---------------------------------------------------------
     const handleSelectTopTab = (nextTab) => {
       setActiveTourneyTab(nextTab);
+      if (nextTab !== 'play') {
+        setPlayMenuCollapsed(false);
+      }
       if (nextTab === 'play') {
         // v10-3: 단체전·오픈 대회는 대회보기 클릭 시 편성된 부서 통합 화면으로 바로 직행
         setPlaySubView(isEnhancedTournament ? 'teamDivision' : 'hub');
@@ -2672,6 +2679,7 @@ export default function App() {
       setSelectedTournamentId(null);
       setActiveTourneyTab('overview');
       setPlaySubView('hub');
+      setPlayMenuCollapsed(false);
     };
 
     // 메뉴 1: 메인 (대회 현황 페이지)
@@ -2853,14 +2861,16 @@ export default function App() {
     if (playSubView === 'teamDivision' && isEnhancedTournament) {
       return (
         <View style={styles.screenContainer}>
-          <TournamentTopNavBar
-            activeTab="play"
-            onSelectTab={handleSelectTopTab}
-            onBackToList={handleBackToTournamentList}
-            tournamentName={activeTournament.name}
-            pendingCount={isAdmin ? pendingCount : 0}
-            isEnhancedTournament={isEnhancedTournament}
-          />
+          {!playMenuCollapsed && (
+            <TournamentTopNavBar
+              activeTab="play"
+              onSelectTab={handleSelectTopTab}
+              onBackToList={handleBackToTournamentList}
+              tournamentName={activeTournament.name}
+              pendingCount={isAdmin ? pendingCount : 0}
+              isEnhancedTournament={isEnhancedTournament}
+            />
+          )}
           <DivisionPlayRouter
             db={db}
             tournament={activeTournament}
@@ -2874,8 +2884,11 @@ export default function App() {
             setPinSession={handleSetTeamPinSession}
             LegacyIndividualLeagueScreen={LeagueScreen}
             LegacyIndividualBracketScreen={TournamentScreen}
+            menuCollapsed={playMenuCollapsed}
+            onToggleMenuCollapsed={() => setPlayMenuCollapsed((v) => !v)}
             onBackToHub={() => setPlaySubView('hub')}
             onGoToMatching={() => {
+              setPlayMenuCollapsed(false);
               setActiveTourneyTab('operation');
               setOperationStep('assignment');
             }}
@@ -2887,13 +2900,15 @@ export default function App() {
     if (playSubView === 'league') {
       return (
         <View style={styles.screenContainer}>
-          <TournamentTopNavBar
-            activeTab="play"
-            onSelectTab={handleSelectTopTab}
-            onBackToList={handleBackToTournamentList}
-            tournamentName={activeTournament.name}
-            pendingCount={isAdmin ? pendingCount : 0}
-          />
+          {!playMenuCollapsed && (
+            <TournamentTopNavBar
+              activeTab="play"
+              onSelectTab={handleSelectTopTab}
+              onBackToList={handleBackToTournamentList}
+              tournamentName={activeTournament.name}
+              pendingCount={isAdmin ? pendingCount : 0}
+            />
+          )}
           <LeagueScreen onBack={() => setPlaySubView('hub')} />
         </View>
       );
@@ -2902,13 +2917,15 @@ export default function App() {
     if (playSubView === 'tournament') {
       return (
         <View style={styles.screenContainer}>
-          <TournamentTopNavBar
-            activeTab="play"
-            onSelectTab={handleSelectTopTab}
-            onBackToList={handleBackToTournamentList}
-            tournamentName={activeTournament.name}
-            pendingCount={isAdmin ? pendingCount : 0}
-          />
+          {!playMenuCollapsed && (
+            <TournamentTopNavBar
+              activeTab="play"
+              onSelectTab={handleSelectTopTab}
+              onBackToList={handleBackToTournamentList}
+              tournamentName={activeTournament.name}
+              pendingCount={isAdmin ? pendingCount : 0}
+            />
+          )}
           <TournamentScreen onBack={() => setPlaySubView('hub')} />
         </View>
       );
