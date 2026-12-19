@@ -3,6 +3,7 @@
 // - 공용 선수 DB(playerDB) 양방향 연동 (신청자 및 단체전 팀원 검색 자동완성 + 승인 시 DB 자동 등록)
 // - 성명 / 부수(선수부~15부 선택 또는 직접 입력) 분리, DB 표기 박상일(6부) / 대진표 짧은 표기 박상일(6)
 // - 전화번호 입력 제거 -> 4자리 PIN 단일화
+
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   View,
@@ -39,6 +40,7 @@ import {
   parseDeadlineMs,
   getRegistrationCloseState,
 } from '../../appUtils';
+
 const showMsg = (title, msg) => {
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
     window.alert(`${title}\n\n${msg}`);
@@ -46,6 +48,7 @@ const showMsg = (title, msg) => {
     Alert.alert(title, msg);
   }
 };
+
 const askConfirm = (title, msg, onYes) => {
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
     if (window.confirm(`${title}\n\n${msg}`)) onYes();
@@ -56,6 +59,7 @@ const askConfirm = (title, msg, onYes) => {
     ]);
   }
 };
+
 const normPure = (s) =>
   String(s || '')
     .replace(/\((선수부|선|\d+부?|\d+[+-]?)\)\s*$/g, '')
@@ -63,6 +67,7 @@ const normPure = (s) =>
     .replace(/\s+/g, '')
     .trim()
     .toLowerCase();
+
 const parseGradeInput = (raw, fallback = 6) => {
   const s = String(raw ?? '').trim();
   if (!s) return fallback;
@@ -71,6 +76,7 @@ const parseGradeInput = (raw, fallback = 6) => {
   if (Number.isNaN(num)) return fallback;
   return Math.max(0, Math.min(MAX_GRADE, num));
 };
+
 export default function TournamentRegistrationScreen({
   db,
   tournament,
@@ -84,27 +90,32 @@ export default function TournamentRegistrationScreen({
 }) {
   const isClosed = Boolean(tournament?.isClosed);
   const canApprove = Boolean(isAdmin && !isClosed);
+
   // 자동 마감 일시 실시간 반영 (추가 Firestore 읽기 0회)
   const [nowMs, setNowMs] = useState(() => Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNowMs(Date.now()), 30000);
     return () => clearInterval(timer);
   }, []);
+
   const closeState = useMemo(
     () => getRegistrationCloseState(tournament, nowMs),
     [tournament, nowMs]
   );
   const isRegClosed = closeState.isRegClosed;
   const isEditClosed = closeState.isEditClosed;
+
   // 운영자 마감 설정 패널 상태
   const [showDeadlineForm, setShowDeadlineForm] = useState(false);
   const [draftRegDeadline, setDraftRegDeadline] = useState(closeState.regDeadline || '');
   const [draftEditDeadline, setDraftEditDeadline] = useState(closeState.editDeadline || '');
   const [savingControls, setSavingControls] = useState(false);
+
   useEffect(() => {
     setDraftRegDeadline(closeState.regDeadline || '');
     setDraftEditDeadline(closeState.editDeadline || '');
   }, [closeState.regDeadline, closeState.editDeadline]);
+
   const applyRegistrationControls = async (patch) => {
     if (!canApprove || !tournament?.id || savingControls) return false;
     setSavingControls(true);
@@ -131,6 +142,7 @@ export default function TournamentRegistrationScreen({
           : closeState.editDeadline;
       const nextRegDlMs = parseDeadlineMs(nextRegDl);
       const nextEditDlMs = parseDeadlineMs(nextEditDl);
+
       await updateDoc(doc(db, 'tournaments', tournament.id), {
         registrationClosed: nextRegClosed,
         registrationEditClosed: nextEditClosed,
@@ -158,6 +170,7 @@ export default function TournamentRegistrationScreen({
       setSavingControls(false);
     }
   };
+
   const handleToggleRegClosed = () => {
     if (!canApprove) return;
     if (isRegClosed) {
@@ -165,8 +178,7 @@ export default function TournamentRegistrationScreen({
       if (closeState.autoRegExpired && !closeState.manualRegClosed) {
         askConfirm(
           '참가신청 마감 해제',
-          `설정된 자동 마감 일시(${closeState.regDeadline})가 이미 지났습니다.
-자동 마감 일시를 지우고 참가신청을 다시 열까요?`,
+          `설정된 자동 마감 일시(${closeState.regDeadline})가 이미 지났습니다.\n자동 마감 일시를 지우고 참가신청을 다시 열까요?`,
           () => applyRegistrationControls({ registrationClosed: false, registrationDeadline: '' })
         );
         return;
@@ -174,8 +186,7 @@ export default function TournamentRegistrationScreen({
       if (closeState.autoRegExpired) {
         askConfirm(
           '참가신청 마감 해제',
-          `수동 마감과 자동 마감 일시(${closeState.regDeadline})가 모두 적용되어 있습니다.
-둘 다 해제하고 참가신청을 다시 열까요?`,
+          `수동 마감과 자동 마감 일시(${closeState.regDeadline})가 모두 적용되어 있습니다.\n둘 다 해제하고 참가신청을 다시 열까요?`,
           () => applyRegistrationControls({ registrationClosed: false, registrationDeadline: '' })
         );
         return;
@@ -185,14 +196,14 @@ export default function TournamentRegistrationScreen({
       applyRegistrationControls({ registrationClosed: true });
     }
   };
+
   const handleToggleEditClosed = () => {
     if (!canApprove) return;
     if (isEditClosed) {
       if (closeState.autoEditExpired) {
         askConfirm(
           '신청 조회·수정 마감 해제',
-          `설정된 자동 마감 일시(${closeState.editDeadline})가 이미 지났습니다.
-자동 마감 일시를 지우고 신청 조회·수정을 다시 열까요?`,
+          `설정된 자동 마감 일시(${closeState.editDeadline})가 이미 지났습니다.\n자동 마감 일시를 지우고 신청 조회·수정을 다시 열까요?`,
           () => applyRegistrationControls({ registrationEditClosed: false, registrationEditDeadline: '' })
         );
         return;
@@ -202,17 +213,16 @@ export default function TournamentRegistrationScreen({
       applyRegistrationControls({ registrationEditClosed: true });
     }
   };
+
   const handleSaveDeadlines = async () => {
     const rStr = draftRegDeadline.trim();
     const eStr = draftEditDeadline.trim();
     if (rStr && parseDeadlineMs(rStr) === null) {
-      showMsg('입력 확인', '참가신청 자동 마감 일시 형식을 확인해 주세요.
-(예: 2026-12-25 또는 2026-12-25 18:00)');
+      showMsg('입력 확인', '참가신청 자동 마감 일시 형식을 확인해 주세요.\n(예: 2026-12-25 또는 2026-12-25 18:00)');
       return;
     }
     if (eStr && parseDeadlineMs(eStr) === null) {
-      showMsg('입력 확인', '조회·수정 자동 마감 일시 형식을 확인해 주세요.
-(예: 2026-12-26 또는 2026-12-26 23:59)');
+      showMsg('입력 확인', '조회·수정 자동 마감 일시 형식을 확인해 주세요.\n(예: 2026-12-26 또는 2026-12-26 23:59)');
       return;
     }
     const ok = await applyRegistrationControls({
@@ -223,6 +233,7 @@ export default function TournamentRegistrationScreen({
       setShowDeadlineForm(false);
     }
   };
+
   const pendingInd = useMemo(
     () => (individualEntries || []).filter((e) => e.status === 'pending'),
     [individualEntries]
@@ -232,6 +243,7 @@ export default function TournamentRegistrationScreen({
     [teamEntries]
   );
   const totalPendingCount = pendingInd.length + pendingTeam.length;
+
   const approvedInd = useMemo(
     () => (individualEntries || []).filter((e) => !e.status || e.status === 'approved'),
     [individualEntries]
@@ -240,6 +252,7 @@ export default function TournamentRegistrationScreen({
     () => (teamEntries || []).filter((e) => !e.status || e.status === 'approved'),
     [teamEntries]
   );
+
   // 내부 통합 서브탭: 'apply' | 'lookup' | 'manage'
   const [subTab, setSubTab] = useState(
     isClosed
@@ -252,16 +265,19 @@ export default function TournamentRegistrationScreen({
       ? 'lookup'
       : 'apply'
   );
+
   useEffect(() => {
     if (!canApprove && subTab === 'manage') {
       setSubTab(isRegClosed ? 'lookup' : 'apply');
     }
   }, [canApprove, subTab, isRegClosed]);
+
   // 공용 선수 DB 정규화 목록 (자동완성 검색용)
   const normalizedDb = useMemo(
     () => (playerDB || []).map(normalizePlayerRecord).filter((p) => p.name),
     [playerDB]
   );
+
   // ===== 1. 참가 신청 폼 상태 =====
   const [realName, setRealName] = useState('');
   const [clubName, setClubName] = useState('');
@@ -271,20 +287,25 @@ export default function TournamentRegistrationScreen({
   const [gradePlus, setGradePlus] = useState(false);
   const [gradeText, setGradeText] = useState('6');
   const [showApplicantSuggest, setShowApplicantSuggest] = useState(false);
+
   const [joinIndividual, setJoinIndividual] = useState(tournament?.enableIndividual !== false);
   const [joinTeam, setJoinTeam] = useState(false);
+
   const [selectedIndDivId, setSelectedIndDivId] = useState(null);
   const [selectedTeamDivId, setSelectedTeamDivId] = useState(null);
+
   const [teamName, setTeamName] = useState('');
   const [teammates, setTeammates] = useState([
     { realName: '', gender: 'male', grade: 6, gradeText: '6', club: '', pin: '' },
     { realName: '', gender: 'male', grade: 7, gradeText: '7', club: '', pin: '' },
   ]);
   const [activeMemberSuggestIdx, setActiveMemberSuggestIdx] = useState(null);
+
   // ===== 2. 내 신청 조회 / 수정 상태 =====
   const [lookupName, setLookupName] = useState('');
   const [lookupPin, setLookupPin] = useState('');
   const [lookupResults, setLookupResults] = useState(null); // { ind: [], team: [] } | null
+
   // 신청자 성명 자동완성 추천 (공용 선수 DB 연동)
   const applicantSuggestions = useMemo(() => {
     const q = realName.trim().toLowerCase();
@@ -298,6 +319,7 @@ export default function TournamentRegistrationScreen({
       )
       .slice(0, 6);
   }, [realName, showApplicantSuggest, normalizedDb]);
+
   const handlePickApplicantFromDb = (dbPlayer) => {
     const parsed = splitPlayerNameAndGrade(dbPlayer.name, dbPlayer.grade);
     const resolvedGrade =
@@ -318,6 +340,7 @@ export default function TournamentRegistrationScreen({
     }
     setShowApplicantSuggest(false);
   };
+
   const getMemberSuggestions = (query) => {
     const q = String(query || '').trim().toLowerCase();
     if (!q) return [];
@@ -329,6 +352,7 @@ export default function TournamentRegistrationScreen({
       )
       .slice(0, 5);
   };
+
   const handlePickMemberFromDb = (idx, dbPlayer) => {
     const parsed = splitPlayerNameAndGrade(dbPlayer.name, dbPlayer.grade);
     const resolvedGrade =
@@ -347,22 +371,27 @@ export default function TournamentRegistrationScreen({
     });
     setActiveMemberSuggestIdx(null);
   };
+
   const eligibleIndDivisions = useMemo(
     () => getEligibleDivisions(tournament?.divisions, 'individual', gender, grade),
     [tournament?.divisions, gender, grade]
   );
+
   const eligibleTeamDivisions = useMemo(
     () => getEligibleDivisions(tournament?.divisions, 'team', gender, grade),
     [tournament?.divisions, gender, grade]
   );
+
   const activeTeamDivision = useMemo(
     () => eligibleTeamDivisions.find((d) => d.id === selectedTeamDivId) || eligibleTeamDivisions[0] || null,
     [eligibleTeamDivisions, selectedTeamDivId]
   );
+
   const applicantShortName = useMemo(
     () => formatPlayerShortName(realName.trim(), grade, gradePlus ? '+' : ''),
     [realName, grade, gradePlus]
   );
+
   const allTeamMembers = useMemo(
     () => [
       {
@@ -384,13 +413,16 @@ export default function TournamentRegistrationScreen({
     ],
     [applicantShortName, realName, gender, grade, clubName, pinCode, teammates]
   );
+
   const teamValidation = useMemo(() => {
     if (!joinTeam || !activeTeamDivision) return null;
     return validateTeamEntry(allTeamMembers, activeTeamDivision);
   }, [joinTeam, activeTeamDivision, allTeamMembers]);
+
   const updateTeammate = (idx, patch) => {
     setTeammates((prev) => prev.map((m, i) => (i === idx ? { ...m, ...patch } : m)));
   };
+
   const addTeammateSlot = () => {
     const maxExtra = (activeTeamDivision?.teamConfig?.maxPlayers || 4) - 1;
     if (teammates.length >= maxExtra) return;
@@ -399,15 +431,18 @@ export default function TournamentRegistrationScreen({
       { realName: '', gender, grade: 7, gradeText: '7', club: '', pin: '' },
     ]);
   };
+
   const removeTeammateSlot = (idx) => {
     if (teammates.length <= 2) return;
     setTeammates((prev) => prev.filter((_, i) => i !== idx));
   };
+
   // 공용 선수 DB에 신청자/팀원 일괄 동기화
   const syncEntriesToPlayerDb = async (playersToSync = []) => {
     if (typeof onSyncPlayersToDb !== 'function' || playersToSync.length === 0) return;
     await onSyncPlayersToDb(playersToSync);
   };
+
   // 로비 카드 확정 인원 요약 경량 동기화 (운영자 권한일 때만 조용히 갱신)
   const syncLobbyEntrySummary = (deltaInd = 0, deltaTeam = 0) => {
     if (!canApprove || !tournament?.id) return;
@@ -418,6 +453,7 @@ export default function TournamentRegistrationScreen({
       },
     }).catch(() => {});
   };
+
   // ===== 참가 신청 제출 =====
   const handleSubmit = async () => {
     if (isClosed) {
@@ -442,9 +478,11 @@ export default function TournamentRegistrationScreen({
       showMsg('종목 확인', '개인전 또는 단체전 중 하나 이상 체크해 주세요.');
       return;
     }
+
     const initialStatus = canApprove ? 'approved' : 'pending';
     const shortDisplayName = formatPlayerShortName(cleanRealName, grade, gradePlus ? '+' : '');
     const playersForDbSync = [];
+
     try {
       if (joinIndividual && tournament?.enableIndividual !== false) {
         const indDiv =
@@ -478,6 +516,7 @@ export default function TournamentRegistrationScreen({
           pin: cleanPin,
         });
       }
+
       if (joinTeam && tournament?.enableTeam) {
         if (!activeTeamDivision) {
           showMsg('신청 불가', '출전 가능한 단체전 부서가 없습니다.');
@@ -495,6 +534,7 @@ export default function TournamentRegistrationScreen({
           showMsg('단체전 조건 미충족', teamValidation.errors.join('\n'));
           return;
         }
+
         const formattedMembers = allTeamMembers.map((m) => ({
           name: formatShortPlayerName(m.realName, m.grade),
           realName: m.realName,
@@ -503,6 +543,7 @@ export default function TournamentRegistrationScreen({
           club: m.club || clubName.trim(),
           pin: m.pin || null,
         }));
+
         await addDoc(collection(db, 'tournaments', tournament.id, 'entries_team'), {
           divisionId: activeTeamDivision.id,
           divisionName: activeTeamDivision.name,
@@ -516,6 +557,7 @@ export default function TournamentRegistrationScreen({
           status: initialStatus,
           createdAt: serverTimestamp(),
         });
+
         formattedMembers.forEach((m) => {
           playersForDbSync.push({
             realName: m.realName,
@@ -527,6 +569,7 @@ export default function TournamentRegistrationScreen({
           });
         });
       }
+
       // 운영자 직접 등록 시 즉시 공용 선수 DB 및 로비 카운트 동기화
       if (initialStatus === 'approved') {
         if (playersForDbSync.length > 0) await syncEntriesToPlayerDb(playersForDbSync);
@@ -535,6 +578,7 @@ export default function TournamentRegistrationScreen({
           joinTeam && tournament?.enableTeam ? 1 : 0
         );
       }
+
       setRealName('');
       setClubName('');
       setPinCode('');
@@ -543,6 +587,7 @@ export default function TournamentRegistrationScreen({
         { realName: '', gender: 'male', grade: 6, gradeText: '6', club: '', pin: '' },
         { realName: '', gender: 'male', grade: 7, gradeText: '7', club: '', pin: '' },
       ]);
+
       showMsg(
         '신청 완료',
         initialStatus === 'approved'
@@ -554,6 +599,7 @@ export default function TournamentRegistrationScreen({
       showMsg('신청 오류', err.message);
     }
   };
+
   // ===== 내 신청 조회 =====
   const handleLookup = () => {
     if (!canApprove && getRegistrationCloseState(tournament, Date.now()).isEditClosed) {
@@ -570,24 +616,29 @@ export default function TournamentRegistrationScreen({
       showMsg('PIN 확인', '신청 시 등록한 4자리 PIN 번호를 입력해 주세요.');
       return;
     }
+
     const matchedInd = (individualEntries || []).filter((e) => {
       const nameOk = normPure(e.realName || e.name) === qName;
       if (!nameOk) return false;
       return canApprove || String(e.pin || '') === qPin;
     });
+
     const matchedTeam = (teamEntries || []).filter((e) => {
       const captainOk = normPure(e.captainRealName || e.captainName) === qName;
       const memberOk = (e.members || []).some((m) => normPure(m.realName || m.name) === qName);
       if (!captainOk && !memberOk) return false;
       return canApprove || String(e.captainPin || '') === qPin;
     });
+
     if (matchedInd.length === 0 && matchedTeam.length === 0) {
       setLookupResults(null);
       showMsg('조회 결과 없음', '일치하는 신청 내역을 찾을 수 없습니다. 성명과 4자리 PIN을 확인해 주세요.');
       return;
     }
+
     setLookupResults({ ind: matchedInd, team: matchedTeam });
   };
+
   const handleCancelEntry = (colName, entryId, label) => {
     if (isClosed) return;
     if (!canApprove && getRegistrationCloseState(tournament, Date.now()).isEditClosed) {
@@ -607,6 +658,7 @@ export default function TournamentRegistrationScreen({
       showMsg('취소 완료', '신청이 취소되었습니다.');
     });
   };
+
   // ===== 운영자 승인 / 일괄 승인 / 반려 =====
   const handleApproveSingle = async (type, item) => {
     if (!canApprove) return;
@@ -615,6 +667,7 @@ export default function TournamentRegistrationScreen({
       status: 'approved',
       approvedAt: Date.now(),
     });
+
     const syncList =
       type === 'team'
         ? (item.members || []).map((m) => ({
@@ -634,10 +687,12 @@ export default function TournamentRegistrationScreen({
               pin: item.pin || '',
             },
           ];
+
     await syncEntriesToPlayerDb(syncList);
     syncLobbyEntrySummary(type === 'team' ? 0 : 1, type === 'team' ? 1 : 0);
     showMsg('승인 완료', '승인 처리 및 공용 선수 DB 자동 등록이 완료되었습니다.');
   };
+
   const handleRejectSingle = async (type, item) => {
     if (!canApprove) return;
     const colName = type === 'team' ? 'entries_team' : 'entries_individual';
@@ -645,6 +700,7 @@ export default function TournamentRegistrationScreen({
       status: 'rejected',
     });
   };
+
   const handleApproveAll = () => {
     if (!canApprove || totalPendingCount === 0) return;
     askConfirm(
@@ -687,11 +743,13 @@ export default function TournamentRegistrationScreen({
       }
     );
   };
+
   const renderStatusPill = (st) => {
     if (st === 'rejected') return <Text style={styles.pillRejected}>반려</Text>;
     if (st === 'pending') return <Text style={styles.pillPending}>승인대기</Text>;
     return <Text style={styles.pillApproved}>승인완료</Text>;
   };
+
   return (
     <View style={{ flex: 1, backgroundColor: '#F5F7FA' }}>
       {/* 통합 3대 서브탭 바 (참가 신청 / 조회·수정 / 운영자 승인 관리) */}
@@ -725,6 +783,7 @@ export default function TournamentRegistrationScreen({
           )}
         </View>
       </View>
+
       <ScrollView style={styles.container} contentContainerStyle={styles.contentWrap} keyboardShouldPersistTaps="handled">
         {/* 운영자 전용: 참가신청 마감 & 신청조회·수정 마감 즉시 제어 */}
         {canApprove && (
@@ -740,6 +799,7 @@ export default function TournamentRegistrationScreen({
                 </Text>
               </TouchableOpacity>
             </View>
+
             <View style={styles.closeBtnGrid}>
               <TouchableOpacity
                 disabled={savingControls}
@@ -764,6 +824,7 @@ export default function TournamentRegistrationScreen({
                   {isRegClosed ? '마감 해제' : '마감하기'}
                 </Text>
               </TouchableOpacity>
+
               <TouchableOpacity
                 disabled={savingControls}
                 style={[styles.closeControlBtn, isEditClosed ? styles.closeControlBtnClosedAmber : styles.closeControlBtnOpen]}
@@ -788,6 +849,7 @@ export default function TournamentRegistrationScreen({
                 </Text>
               </TouchableOpacity>
             </View>
+
             {showDeadlineForm && (
               <View style={styles.deadlineFormBox}>
                 <Text style={styles.smallLabel}>참가신청 자동 마감 일시 (예: 2026-12-25 18:00)</Text>
@@ -829,11 +891,13 @@ export default function TournamentRegistrationScreen({
             )}
           </View>
         )}
+
         {isClosed && (
           <View style={styles.closedNotice}>
             <Text style={styles.closedNoticeTxt}>🔒 대회가 최종 종료되어 신규 신청 및 수정이 마감되었습니다.</Text>
           </View>
         )}
+
         {/* ==================== SUB-TAB 1: 통합 참가 신청 ==================== */}
         {subTab === 'apply' && !isClosed && isRegClosed && !canApprove && (
           <View style={styles.closedBlockCard}>
@@ -853,6 +917,7 @@ export default function TournamentRegistrationScreen({
             )}
           </View>
         )}
+
         {subTab === 'apply' && !isClosed && (!isRegClosed || canApprove) && (
           <>
             {isRegClosed && canApprove && (
@@ -863,6 +928,7 @@ export default function TournamentRegistrationScreen({
               </View>
             )}
             <Text style={styles.heading}>{tournament.name || tournament.title} 참가 신청</Text>
+
             {/* 1. 신청자 정보 (공용 선수 DB 자동완성 연동 + PIN 단일화) */}
             <View style={styles.card}>
               <View style={styles.rowBetween}>
@@ -873,6 +939,7 @@ export default function TournamentRegistrationScreen({
                   </Text>
                 )}
               </View>
+
               <Text style={styles.smallLabel}>성명 * (기존 DB 등록 선수는 입력 시 자동 검색)</Text>
               <TextInput
                 style={styles.input}
@@ -883,6 +950,7 @@ export default function TournamentRegistrationScreen({
                   setShowApplicantSuggest(true);
                 }}
               />
+
               {/* 공용 선수 DB 실시간 추천 드롭다운 */}
               {applicantSuggestions.length > 0 && (
                 <View style={styles.suggestBox}>
@@ -902,6 +970,7 @@ export default function TournamentRegistrationScreen({
                   ))}
                 </View>
               )}
+
               <Text style={styles.smallLabel}>소속 동호회명</Text>
               <TextInput
                 style={styles.input}
@@ -909,6 +978,7 @@ export default function TournamentRegistrationScreen({
                 value={clubName}
                 onChangeText={setClubName}
               />
+
               <Text style={styles.smallLabel}>간편인증 4자리 PIN 번호 * (조회·수정 및 본인 경기 점수 입력용)</Text>
               <TextInput
                 style={styles.input}
@@ -919,6 +989,7 @@ export default function TournamentRegistrationScreen({
                 value={pinCode}
                 onChangeText={(v) => setPinCode(v.replace(/[^0-9]/g, '').slice(0, 4))}
               />
+
               <Text style={styles.smallLabel}>성별</Text>
               <View style={styles.row}>
                 {[
@@ -934,6 +1005,7 @@ export default function TournamentRegistrationScreen({
                   </TouchableOpacity>
                 ))}
               </View>
+
               <View style={styles.rowBetween}>
                 <Text style={styles.smallLabel}>부수 선택 (선수부 ~ 15부) 또는 직접 입력</Text>
                 <TextInput
@@ -984,9 +1056,11 @@ export default function TournamentRegistrationScreen({
                 </TouchableOpacity>
               </View>
             </View>
+
             {/* 2. 종목 체크박스 */}
             <View style={styles.card}>
               <Text style={styles.sectionTitle}>2. 참가 종목 선택</Text>
+
               {tournament.enableIndividual !== false && (
                 <TouchableOpacity style={styles.checkRow} onPress={() => setJoinIndividual((v) => !v)}>
                   <View style={[styles.checkbox, joinIndividual && styles.checkboxChecked]}>
@@ -995,6 +1069,7 @@ export default function TournamentRegistrationScreen({
                   <Text style={styles.checkLabel}>개인전 참가 신청</Text>
                 </TouchableOpacity>
               )}
+
               {tournament.enableTeam && (
                 <TouchableOpacity style={styles.checkRow} onPress={() => setJoinTeam((v) => !v)}>
                   <View style={[styles.checkbox, joinTeam && styles.checkboxChecked]}>
@@ -1004,6 +1079,7 @@ export default function TournamentRegistrationScreen({
                 </TouchableOpacity>
               )}
             </View>
+
             {/* 3. 개인전 출전 부서 */}
             {joinIndividual && tournament.enableIndividual !== false && (
               <View style={styles.card}>
@@ -1029,10 +1105,12 @@ export default function TournamentRegistrationScreen({
                 )}
               </View>
             )}
+
             {/* 4. 단체전 팀 신청 (팀원별 공용 DB 검색 자동완성 + 부수 합산 실시간 검증) */}
             {joinTeam && tournament.enableTeam && (
               <View style={styles.card}>
                 <Text style={styles.sectionTitle}>4. 단체전 팀 신청 (팀원 DB 검색 연동)</Text>
+
                 {eligibleTeamDivisions.map((div) => {
                   const selected = activeTeamDivision?.id === div.id;
                   return (
@@ -1051,15 +1129,18 @@ export default function TournamentRegistrationScreen({
                     </TouchableOpacity>
                   );
                 })}
+
                 <TextInput
                   style={[styles.input, { marginTop: 10 }]}
                   placeholder="팀명 (예: 규암탁구 A팀)"
                   value={teamName}
                   onChangeText={setTeamName}
                 />
+
                 <Text style={styles.smallLabel}>
                   1번 선수(본인/대표): {applicantShortName || '미입력'} / {gender === 'male' ? '남' : '여'}
                 </Text>
+
                 {teammates.map((m, idx) => {
                   const mSuggests = activeMemberSuggestIdx === idx ? getMemberSuggestions(m.realName) : [];
                   return (
@@ -1083,6 +1164,7 @@ export default function TournamentRegistrationScreen({
                           setActiveMemberSuggestIdx(idx);
                         }}
                       />
+
                       {mSuggests.length > 0 && (
                         <View style={styles.suggestBox}>
                           {mSuggests.map((p, sIdx) => (
@@ -1099,6 +1181,7 @@ export default function TournamentRegistrationScreen({
                           ))}
                         </View>
                       )}
+
                       <View style={styles.row}>
                         <TouchableOpacity
                           style={[styles.smallBtn, m.gender === 'male' && styles.chipActive]}
@@ -1135,9 +1218,11 @@ export default function TournamentRegistrationScreen({
                     </View>
                   );
                 })}
+
                 <TouchableOpacity style={styles.addMemberBtn} onPress={addTeammateSlot}>
                   <Text style={styles.addMemberText}>+ 후보/4번째 팀원 추가</Text>
                 </TouchableOpacity>
+
                 {teamValidation && (
                   <View
                     style={[
@@ -1156,6 +1241,7 @@ export default function TournamentRegistrationScreen({
                 )}
               </View>
             )}
+
             <TouchableOpacity style={styles.submitBtn} onPress={handleSubmit}>
               <Text style={styles.submitBtnText}>
                 {canApprove ? '참가 등록 및 즉시 승인 (선수 DB 자동 반영)' : '참가 신청 제출하기'}
@@ -1163,6 +1249,7 @@ export default function TournamentRegistrationScreen({
             </TouchableOpacity>
           </>
         )}
+
         {/* ==================== SUB-TAB 2: 내 신청 조회·수정 및 승인 공개 명단 ==================== */}
         {subTab === 'lookup' && (
           <>
@@ -1173,8 +1260,7 @@ export default function TournamentRegistrationScreen({
                   {closeState.editCloseReason === 'deadline'
                     ? `마감 일시(${closeState.editDeadline})가 지나 개별 신청 조회 및 수정·취소가 제한됩니다.`
                     : '운영자에 의해 신청 조회 및 수정·취소가 마감되었습니다.'}
-                  {'
-'}변경이 필요한 경우 대회 운영자에게 문의해 주세요.
+                  {'\n'}변경이 필요한 경우 대회 운영자에게 문의해 주세요.
                 </Text>
               </View>
             ) : (
@@ -1211,6 +1297,7 @@ export default function TournamentRegistrationScreen({
                 </View>
               </>
             )}
+
             {lookupResults && (!isEditClosed || canApprove) && (
               <View style={styles.card}>
                 <Text style={styles.sectionTitle}>📋 조회된 신청 내역</Text>
@@ -1256,6 +1343,7 @@ export default function TournamentRegistrationScreen({
                 ))}
               </View>
             )}
+
             {/* 승인 완료 공개 명단 */}
             <View style={styles.card}>
               <Text style={styles.sectionTitle}>
@@ -1297,6 +1385,7 @@ export default function TournamentRegistrationScreen({
             </View>
           </>
         )}
+
         {/* ==================== SUB-TAB 3: 운영자 승인 관리 ==================== */}
         {canApprove && subTab === 'manage' && (
           <>
@@ -1309,6 +1398,7 @@ export default function TournamentRegistrationScreen({
                   </TouchableOpacity>
                 )}
               </View>
+
               {totalPendingCount === 0 ? (
                 <Text style={styles.divMeta}>승인 대기 중인 신청 건이 없습니다.</Text>
               ) : (
@@ -1339,6 +1429,7 @@ export default function TournamentRegistrationScreen({
                       </View>
                     </View>
                   ))}
+
                   {pendingTeam.map((item) => (
                     <View key={item.id} style={styles.entryItemRow}>
                       <View style={{ flex: 1 }}>
@@ -1371,6 +1462,7 @@ export default function TournamentRegistrationScreen({
                 </>
               )}
             </View>
+
             <View style={styles.card}>
               <Text style={styles.sectionTitle}>
                 ✅ 승인 완료 목록 (개인 {approvedInd.length} · 단체 {approvedTeam.length})
@@ -1411,6 +1503,7 @@ export default function TournamentRegistrationScreen({
     </View>
   );
 }
+
 const styles = StyleSheet.create({
   subTabWrap: { backgroundColor: '#FFF', borderBottomWidth: 1, borderColor: '#E2E8F0', paddingHorizontal: 14, paddingVertical: 8 },
   subTabBar: { flexDirection: 'row', width: '100%', maxWidth: 960, alignSelf: 'center', backgroundColor: '#F1F5F9', borderRadius: 10, padding: 3, gap: 4 },
