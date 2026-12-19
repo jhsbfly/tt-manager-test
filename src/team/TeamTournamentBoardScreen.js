@@ -124,6 +124,7 @@ export default function TeamTournamentBoardScreen({
   const [activeTab, setActiveTab] = useState(
     structure?.stageMode === 'knockout_only' ? 'knockout' : 'league'
   );
+  const [selectedGroupId, setSelectedGroupId] = useState(groups[0]?.groupId || 'ALL');
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState(Date.now());
@@ -170,6 +171,32 @@ export default function TeamTournamentBoardScreen({
       }),
     [authUser, userRoleDoc, pinSession, groups, tournament]
   );
+
+  // 조 목록 변경 시 유효한 조 유지 (기본 1조 선택)
+  useEffect(() => {
+    if (!Array.isArray(groups) || groups.length === 0) return;
+    if (selectedGroupId === 'ALL') return;
+    if (!groups.some((g) => g.groupId === selectedGroupId)) {
+      setSelectedGroupId(groups[0].groupId);
+    }
+  }, [groups, selectedGroupId]);
+
+  // PIN 셀프 로그인 참가자는 본인 소속 조로 자동 이동
+  useEffect(() => {
+    if (userScope.role === ROLES.PIN_PLAYER && userScope.myGroupIds.length > 0) {
+      setSelectedGroupId(userScope.myGroupIds[0]);
+    }
+  }, [userScope.role, userScope.myGroupIds]);
+
+  const activeSelectedGroup = useMemo(() => {
+    if (selectedGroupId === 'ALL') return null;
+    return groups.find((g) => g.groupId === selectedGroupId) || groups[0] || null;
+  }, [groups, selectedGroupId]);
+
+  const visibleLeagueGroups = useMemo(() => {
+    if (selectedGroupId === 'ALL') return groups;
+    return activeSelectedGroup ? [activeSelectedGroup] : groups;
+  }, [groups, selectedGroupId, activeSelectedGroup]);
 
   // 운영자·진행자·PIN 인증 참가자는 실시간 구독, 일반 관전자는 기본 getDoc(수동 새로고침)
   const shouldUseLiveSync = userScope.role !== ROLES.VIEWER || viewerLiveSync;
@@ -613,9 +640,14 @@ export default function TeamTournamentBoardScreen({
   return (
     <View style={styles.container}>
       <View style={styles.header}>
-        <Text style={styles.title}>{structure.name}</Text>
+        <View style={styles.titleRow}>
+          <View style={styles.modeTagTeam}>
+            <Text style={styles.modeTagTeamTxt}>단체전</Text>
+          </View>
+          <Text style={styles.title} numberOfLines={1}>{structure.name}</Text>
+        </View>
         <Text style={styles.subtitle}>
-          {formatMeta.label} · 예선 완료 {leagueProgress.finished}/{leagueProgress.total}경기
+          {formatMeta.label} · 예선 {groups.length}개 조 · 완료 {leagueProgress.finished}/{leagueProgress.total}경기
         </Text>
 
         {/* 운영자 컨트롤 바 & 참가자 PIN / 관전자 새로고침 바 */}
@@ -716,10 +748,72 @@ export default function TeamTournamentBoardScreen({
         </View>
       )}
 
+      {/* ==================== 예선 리그 조 선택 탭 바 (개인전과 동일한 가로 선택 방식) ==================== */}
+      {activeTab === 'league' && groups.length > 0 && (
+        <View style={styles.groupTabContainer}>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerStyle={{ alignItems: 'center', paddingHorizontal: 14 }}
+          >
+            {groups.map((group) => {
+              const isSelected = selectedGroupId === group.groupId;
+              const isMyPin =
+                userScope.role === ROLES.PIN_PLAYER &&
+                userScope.myGroupIds.includes(group.groupId);
+              const gMatches = leagueMatches.filter((m) => m.groupId === group.groupId && !m.isVoid);
+              const isGroupDone =
+                gMatches.length > 0 && gMatches.every((m) => m.status === 'finished');
+              const label = getGroupDisplayName(group);
+              return (
+                <TouchableOpacity
+                  key={`gtab-${group.groupId}`}
+                  style={[styles.groupTabPill, isSelected && styles.groupTabPillActive]}
+                  onPress={() => setSelectedGroupId(group.groupId)}
+                >
+                  <Text style={[styles.groupTabText, isSelected && styles.groupTabTextActive]}>
+                    {isMyPin ? `🎯 ${label}` : label}
+                    {isGroupDone ? ' ✓' : ''}
+                  </Text>
+                </TouchableOpacity>
+              );
+            })}
+
+            {userScope.canManageExceptions && activeSelectedGroup && (
+              <TouchableOpacity
+                style={styles.groupTabRenameBtn}
+                onPress={() => openRenameTeamGroupModal(activeSelectedGroup)}
+              >
+                <Text style={styles.groupTabRenameTxt}>✏️ 이름수정</Text>
+              </TouchableOpacity>
+            )}
+
+            {groups.length > 1 && (
+              <TouchableOpacity
+                style={[
+                  styles.groupTabAllBtn,
+                  selectedGroupId === 'ALL' && styles.groupTabAllBtnActive,
+                ]}
+                onPress={() => setSelectedGroupId(selectedGroupId === 'ALL' ? groups[0].groupId : 'ALL')}
+              >
+                <Text
+                  style={[
+                    styles.groupTabAllTxt,
+                    selectedGroupId === 'ALL' && styles.groupTabAllTxtActive,
+                  ]}
+                >
+                  📋 전체 조 ({groups.length})
+                </Text>
+              </TouchableOpacity>
+            )}
+          </ScrollView>
+        </View>
+      )}
+
       {/* ==================== 예선 리그 현황판 ==================== */}
       {activeTab === 'league' && (
         <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 100 }}>
-          {groups.map((group) => {
+          {visibleLeagueGroups.map((group) => {
             const groupMatches = leagueMatches.filter((m) => m.groupId === group.groupId);
             const standings = standingsByGroup[group.groupId] || [];
             const isMyPinGroup =
@@ -1165,7 +1259,10 @@ const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#F5F7FA' },
   centerBox: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 20 },
   header: { backgroundColor: '#1E3A8A', paddingTop: 12, paddingHorizontal: 14, paddingBottom: 10 },
-  title: { color: '#FFF', fontSize: 18, fontWeight: '700' },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  modeTagTeam: { backgroundColor: 'rgba(255,255,255,0.2)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.32)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
+  modeTagTeamTxt: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
+  title: { color: '#FFF', fontSize: 18, fontWeight: '700', flexShrink: 1 },
   subtitle: { color: '#BFDBFE', fontSize: 12, marginTop: 2 },
 
   quickActionBar: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8, marginBottom: 8 },
@@ -1271,4 +1368,15 @@ const styles = StyleSheet.create({
   renameCancelTxt: { fontSize: 13.5, fontWeight: '700', color: '#334155' },
   renameSaveBtn: { flex: 1, paddingVertical: 11, borderRadius: 8, backgroundColor: '#2563EB', alignItems: 'center' },
   renameSaveTxt: { fontSize: 13.5, fontWeight: '700', color: '#FFF' },
+  groupTabContainer: { backgroundColor: '#FFFFFF', paddingVertical: 9, borderBottomWidth: 1, borderColor: '#E2E8F0' },
+  groupTabPill: { paddingVertical: 7, paddingHorizontal: 15, borderRadius: 999, backgroundColor: '#F1F5F9', marginRight: 8, borderWidth: 1, borderColor: '#E2E8F0' },
+  groupTabPillActive: { backgroundColor: '#1E3A8A', borderColor: '#1E3A8A' },
+  groupTabText: { fontSize: 13, fontWeight: '600', color: '#475569' },
+  groupTabTextActive: { color: '#FFFFFF', fontWeight: '700' },
+  groupTabRenameBtn: { paddingVertical: 7, paddingHorizontal: 12, borderRadius: 999, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FCD34D', marginRight: 8 },
+  groupTabRenameTxt: { fontSize: 12, fontWeight: '700', color: '#B45309' },
+  groupTabAllBtn: { paddingVertical: 7, paddingHorizontal: 12, borderRadius: 999, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#BFDBFE' },
+  groupTabAllBtnActive: { backgroundColor: '#1E3A8A', borderColor: '#1E3A8A' },
+  groupTabAllTxt: { fontSize: 12, fontWeight: '700', color: '#1E3A8A' },
+  groupTabAllTxtActive: { color: '#FFFFFF' },
 });

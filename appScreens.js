@@ -2654,6 +2654,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     activeTournament,
     indDivisionId = null,
     indDivisionName = '',
+    divisionThemeColor = null,
     globalPlayers,
     leagueSessions,
     tourneySessions,
@@ -3954,7 +3955,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
         <View style={[styles.header, { flexWrap: 'wrap', gap: 6 }]}>
           {canEditTourney ? (
             <TouchableOpacity onPress={() => setViewMode('setup')}>
-              <Text style={styles.backBtn}>{t('backToSetup')}</Text>
+              <Text style={[styles.backBtn, divisionThemeColor && { color: divisionThemeColor }]}>{t('backToSetup')}</Text>
             </TouchableOpacity>
           ) : (
             <TouchableOpacity onPress={handleBack}>
@@ -4014,7 +4015,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
             {sessions.map((s) => (
               <TouchableOpacity
                 key={s.id}
-                style={[styles.sessionTab, activeSession?.id === s.id && styles.sessionTabActive]}
+                style={[styles.sessionTab, activeSession?.id === s.id && (divisionThemeColor ? { backgroundColor: divisionThemeColor, borderColor: divisionThemeColor } : styles.sessionTabActive)]}
                 onPress={() => {
                   setActiveSessionId(s.id);
                   setViewMode('auto');
@@ -4733,7 +4734,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
           {sessions.map((s) => (
             <TouchableOpacity
               key={s.id}
-              style={[styles.sessionTab, activeSession?.id === s.id && styles.sessionTabActive]}
+              style={[styles.sessionTab, activeSession?.id === s.id && (divisionThemeColor ? { backgroundColor: divisionThemeColor, borderColor: divisionThemeColor } : styles.sessionTabActive)]}
               onPress={() => {
                 setActiveSessionId(s.id);
                 setViewMode('auto');
@@ -6543,6 +6544,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
     activeTournament,
     indDivisionId = null,
     indDivisionName = '',
+    divisionThemeColor = null,
     globalPlayers,
     showSaveToast,
     leagueSessions: sessions,
@@ -7434,7 +7436,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
         <View style={styles.header}>
           {canEditLeague ? (
             <TouchableOpacity onPress={() => setViewMode('setup')}>
-              <Text style={styles.backBtn}>{t('backToSetup')}</Text>
+              <Text style={[styles.backBtn, divisionThemeColor && { color: divisionThemeColor }]}>{t('backToSetup')}</Text>
             </TouchableOpacity>
           ) : (
             <TouchableOpacity onPress={handleBack}>
@@ -7506,7 +7508,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
               return (
                 <TouchableOpacity
                   key={s.id}
-                  style={[styles.sessionTab, activeSession?.id === s.id && styles.sessionTabActive]}
+                  style={[styles.sessionTab, activeSession?.id === s.id && (divisionThemeColor ? { backgroundColor: divisionThemeColor, borderColor: divisionThemeColor } : styles.sessionTabActive)]}
                   onPress={() => {
                     setActiveSessionId(s.id);
                     setViewMode('auto');
@@ -8141,7 +8143,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
           {sessions.map((s) => (
             <TouchableOpacity
               key={s.id}
-              style={[styles.sessionTab, activeSession?.id === s.id && styles.sessionTabActive]}
+              style={[styles.sessionTab, activeSession?.id === s.id && (divisionThemeColor ? { backgroundColor: divisionThemeColor, borderColor: divisionThemeColor } : styles.sessionTabActive)]}
               onPress={() => {
                 setActiveSessionId(s.id);
                 setViewMode('auto');

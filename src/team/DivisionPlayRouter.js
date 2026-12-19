@@ -61,6 +61,7 @@ function IndividualDivisionBridge({
   structure,
   assignedGroups = [],
   indStageTab,
+  onSelectIndStageTab,
   LegacyIndividualLeagueScreen,
   LegacyIndividualBracketScreen,
   onBackToHub,
@@ -405,6 +406,7 @@ function IndividualDivisionBridge({
       ...parentCtx,
       indDivisionId: structureId,
       indDivisionName: structure?.name || '',
+      divisionThemeColor: '#115E59',
       leagueSessions,
       setLeagueSessions: handleUpdateLeagueSessions,
       updateLeagueSessions: handleUpdateLeagueSessions,
@@ -442,27 +444,86 @@ function IndividualDivisionBridge({
     ]
   );
 
-  if (loading) {
-    return (
-      <View style={styles.empty}>
-        <ActivityIndicator size="large" color="#2563EB" />
-        <Text style={[styles.emptyText, { marginTop: 8 }]}>부서 편성 현황을 불러오는 중...</Text>
-      </View>
-    );
-  }
+  const indProgress = useMemo(() => {
+    let totalMatches = 0;
+    let doneMatches = 0;
+    let totalPlayers = 0;
+    (leagueSessions || []).forEach((g) => {
+      totalPlayers += Array.isArray(g.players) ? g.players.length : 0;
+      const ms = Array.isArray(g.matches) ? g.matches : [];
+      totalMatches += ms.length;
+      doneMatches += ms.filter((m) => m.completed).length;
+    });
+    const activeBrackets = (tourneySessions || []).filter(
+      (s) => Array.isArray(s.rounds) && s.rounds.length > 0
+    ).length;
+    return {
+      groupCount: (leagueSessions || []).length,
+      totalPlayers,
+      totalMatches,
+      doneMatches,
+      activeBrackets,
+    };
+  }, [leagueSessions, tourneySessions]);
 
   return (
-    <TournamentContext.Provider value={scopedContextValue}>
-      {indStageTab === 'league' && LegacyIndividualLeagueScreen ? (
-        <LegacyIndividualLeagueScreen key={`ind-l-${structureId}`} onBack={onBackToHub} />
-      ) : LegacyIndividualBracketScreen ? (
-        <LegacyIndividualBracketScreen key={`ind-t-${structureId}`} onBack={onBackToHub} />
-      ) : (
-        <View style={styles.empty}>
-          <Text style={styles.emptyText}>개인전 화면을 불러올 수 없습니다.</Text>
+    <View style={{ flex: 1 }}>
+      {/* 개인전 히어로 헤더 (단체전 곤색 #1E3A8A와 통일된 레이아웃 · 딥 청록 #115E59 구분 테마) */}
+      <View style={styles.indHeroHeader}>
+        <View style={styles.indHeroTitleRow}>
+          <View style={styles.modeTagInd}>
+            <Text style={styles.modeTagIndTxt}>개인전</Text>
+          </View>
+          <Text style={styles.indHeroTitle} numberOfLines={1}>
+            {structure?.name || '개인전'}
+          </Text>
         </View>
+        <Text style={styles.indHeroSubtitle}>
+          개인 단식 · 예선 {indProgress.groupCount}개 조 ({indProgress.totalPlayers}명)
+          {indProgress.totalMatches > 0
+            ? ` · 예선 완료 ${indProgress.doneMatches}/${indProgress.totalMatches}경기`
+            : ' · 조 편성 대기/진행'}
+        </Text>
+
+        <View style={styles.indTabRow}>
+          <TouchableOpacity
+            style={[styles.indTabBtn, indStageTab === 'league' && styles.indTabBtnActive]}
+            onPress={() => onSelectIndStageTab?.('league')}
+          >
+            <Text style={[styles.indTabText, indStageTab === 'league' && styles.indTabTextActive]}>
+              🔄 예선 리그 (조 편성 수정 · 진행)
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.indTabBtn, indStageTab === 'tournament' && styles.indTabBtnActive]}
+            onPress={() => onSelectIndStageTab?.('tournament')}
+          >
+            <Text style={[styles.indTabText, indStageTab === 'tournament' && styles.indTabTextActive]}>
+              🏆 본선 토너먼트{indProgress.activeBrackets > 0 ? ` (${indProgress.activeBrackets}개 진행)` : ''}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      </View>
+
+      {loading ? (
+        <View style={styles.empty}>
+          <ActivityIndicator size="large" color="#115E59" />
+          <Text style={[styles.emptyText, { marginTop: 8 }]}>부서 편성 현황을 불러오는 중...</Text>
+        </View>
+      ) : (
+        <TournamentContext.Provider value={scopedContextValue}>
+          {indStageTab === 'league' && LegacyIndividualLeagueScreen ? (
+            <LegacyIndividualLeagueScreen key={`ind-l-${structureId}`} onBack={onBackToHub} />
+          ) : LegacyIndividualBracketScreen ? (
+            <LegacyIndividualBracketScreen key={`ind-t-${structureId}`} onBack={onBackToHub} />
+          ) : (
+            <View style={styles.empty}>
+              <Text style={styles.emptyText}>개인전 화면을 불러올 수 없습니다.</Text>
+            </View>
+          )}
+        </TournamentContext.Provider>
       )}
-    </TournamentContext.Provider>
+    </View>
   );
 }
 
@@ -637,38 +698,17 @@ export default function DivisionPlayRouter({
           onPrintMatchOrder={handlePrintTeamOrder}
         />
       ) : (
-        <View style={{ flex: 1 }}>
-          {/* 개인전 부서: 예선 리그 ↔ 본선 토너먼트 전환 바 */}
-          <View style={styles.indSubBar}>
-            <TouchableOpacity
-              style={[styles.indSubBtn, indStageTab === 'league' && styles.indSubBtnOn]}
-              onPress={() => setIndStageTab('league')}
-            >
-              <Text style={[styles.indSubTxt, indStageTab === 'league' && styles.indSubTxtOn]}>
-                🔄 예선 리그 (조 편성 수정 · 진행)
-              </Text>
-            </TouchableOpacity>
-            <TouchableOpacity
-              style={[styles.indSubBtn, indStageTab === 'tournament' && styles.indSubBtnOn]}
-              onPress={() => setIndStageTab('tournament')}
-            >
-              <Text style={[styles.indSubTxt, indStageTab === 'tournament' && styles.indSubTxtOn]}>
-                🏆 본선 토너먼트
-              </Text>
-            </TouchableOpacity>
-          </View>
-
-          <IndividualDivisionBridge
-            db={db}
-            tournament={tournament}
-            structure={currentStructure}
-            assignedGroups={groups}
-            indStageTab={indStageTab}
-            LegacyIndividualLeagueScreen={LegacyIndividualLeagueScreen}
-            LegacyIndividualBracketScreen={LegacyIndividualBracketScreen}
-            onBackToHub={onBackToHub}
-          />
-        </View>
+        <IndividualDivisionBridge
+          db={db}
+          tournament={tournament}
+          structure={currentStructure}
+          assignedGroups={groups}
+          indStageTab={indStageTab}
+          onSelectIndStageTab={setIndStageTab}
+          LegacyIndividualLeagueScreen={LegacyIndividualLeagueScreen}
+          LegacyIndividualBracketScreen={LegacyIndividualBracketScreen}
+          onBackToHub={onBackToHub}
+        />
       )}
     </View>
   );
@@ -687,15 +727,21 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
   },
   divChip: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16, borderWidth: 1, borderColor: '#CBD5E0', backgroundColor: '#FFF' },
-  divChipIndOn: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
-  divChipTeamOn: { backgroundColor: '#7C3AED', borderColor: '#7C3AED' },
+  divChipIndOn: { backgroundColor: '#115E59', borderColor: '#115E59' },
+  divChipTeamOn: { backgroundColor: '#1E3A8A', borderColor: '#1E3A8A' },
   divChipText: { fontSize: 12, fontWeight: '600', color: '#475569' },
   divChipTextOn: { color: '#FFF', fontWeight: '700' },
-  indSubBar: { flexDirection: 'row', backgroundColor: '#EFF6FF', padding: 6, gap: 6, borderBottomWidth: 1, borderColor: '#DBEAFE' },
-  indSubBtn: { flex: 1, paddingVertical: 8, borderRadius: 8, backgroundColor: '#FFF', alignItems: 'center' },
-  indSubBtnOn: { backgroundColor: '#2563EB' },
-  indSubTxt: { fontSize: 12, fontWeight: '700', color: '#334155' },
-  indSubTxtOn: { color: '#FFF' },
+  indHeroHeader: { backgroundColor: '#115E59', paddingTop: 12, paddingHorizontal: 14, paddingBottom: 10 },
+  indHeroTitleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  modeTagInd: { backgroundColor: 'rgba(255,255,255,0.2)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.32)', paddingHorizontal: 8, paddingVertical: 2, borderRadius: 999 },
+  modeTagIndTxt: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
+  indHeroTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '700', flexShrink: 1 },
+  indHeroSubtitle: { color: '#CCFBF1', fontSize: 12, marginTop: 2, marginBottom: 10 },
+  indTabRow: { flexDirection: 'row', gap: 8 },
+  indTabBtn: { flex: 1, paddingVertical: 8, borderRadius: 8, backgroundColor: 'rgba(255,255,255,0.16)', alignItems: 'center' },
+  indTabBtnActive: { backgroundColor: '#FFFFFF' },
+  indTabText: { color: '#CCFBF1', fontWeight: '700', fontSize: 13 },
+  indTabTextActive: { color: '#115E59' },
   empty: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 },
   emptyText: { fontSize: 13, color: '#64748B', textAlign: 'center', lineHeight: 20 },
 });
