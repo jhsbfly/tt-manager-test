@@ -2576,6 +2576,14 @@ export function TournamentBracketOverviewScreen({
   const [teamLeaguesMap, setTeamLeaguesMap] = useState({});
   const [indDivisionsMap, setIndDivisionsMap] = useState({});
   const [loadingEnhanced, setLoadingEnhanced] = useState(false);
+  const [selectedDivisionId, setSelectedDivisionId] = useState(null);
+  const [legacyStageTab, setLegacyStageTab] = useState('league');
+  const overviewScrollRef = useRef(null);
+
+  useEffect(() => {
+    setSelectedDivisionId(null);
+    setLegacyStageTab('league');
+  }, [tournament?.id]);
 
   useEffect(() => {
     if (!isEnhanced || !tournament?.id) {
@@ -3048,6 +3056,33 @@ export function TournamentBracketOverviewScreen({
     return { totalGroups, totalInd, totalTeams, totalBrackets, doneMatches, totalMatches };
   }, [isEnhanced, enhancedOverviewItems]);
 
+  // 경기(부서)별 선택 탭: 기본값은 대진이 있는 첫 번째 경기 (없으면 첫 번째 부서)
+  const activeDivisionId = useMemo(() => {
+    if (!isEnhanced || enhancedOverviewItems.length === 0) return null;
+    if (selectedDivisionId === '__ALL__' && enhancedOverviewItems.length > 1) return '__ALL__';
+    if (
+      selectedDivisionId &&
+      enhancedOverviewItems.some((item) => item.str.structureId === selectedDivisionId)
+    ) {
+      return selectedDivisionId;
+    }
+    const firstWithData = enhancedOverviewItems.find(
+      (item) => item.leagueGroups.length > 0 || item.knockouts.length > 0
+    );
+    return (firstWithData || enhancedOverviewItems[0])?.str?.structureId || null;
+  }, [isEnhanced, enhancedOverviewItems, selectedDivisionId]);
+
+  const visibleEnhancedItems = useMemo(() => {
+    if (!isEnhanced || enhancedOverviewItems.length === 0) return [];
+    if (activeDivisionId === '__ALL__') return enhancedOverviewItems;
+    return enhancedOverviewItems.filter((item) => item.str.structureId === activeDivisionId);
+  }, [isEnhanced, enhancedOverviewItems, activeDivisionId]);
+
+  const handleSelectDivisionTab = (nextId) => {
+    setSelectedDivisionId(nextId);
+    overviewScrollRef.current?.scrollTo?.({ y: 0, animated: false });
+  };
+
   const renderLeagueStatusBadge = (status) => {
     if (status === 'finalized') {
       return (
@@ -3098,7 +3133,7 @@ export function TournamentBracketOverviewScreen({
         pendingCount={isAdmin ? pendingCount : 0}
       />
 
-      <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.pageContentWrap}>
+      <ScrollView ref={overviewScrollRef} style={{ flex: 1 }} contentContainerStyle={styles.pageContentWrap}>
         {/* 상단 요약 헤더 */}
         <View style={styles.infoSectionCard}>
           <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#222', marginBottom: 4 }}>
@@ -3130,11 +3165,11 @@ export function TournamentBracketOverviewScreen({
           </View>
         )}
 
-        {/* 오픈·단체전 부서별 최종 확정 예선 리그 + 본선 토너먼트 현황 */}
+        {/* 오픈·단체전 경기(부서)별 탭 전환 + 최종 확정 예선 리그·본선 토너먼트 현황 */}
         {isEnhanced && !loadingEnhanced && (
           <View style={{ marginBottom: 16 }}>
             <Text style={styles.sectionTitle}>
-              🤝 부서별 확정 대진표 현황 ({enhancedOverviewItems.length}개 부서)
+              🤝 경기별 확정 대진표 현황 ({enhancedOverviewItems.length}개 경기)
             </Text>
             {enhancedOverviewItems.length === 0 ? (
               <View style={styles.cardBox}>
@@ -3143,7 +3178,79 @@ export function TournamentBracketOverviewScreen({
                 </Text>
               </View>
             ) : (
-              enhancedOverviewItems.map(({ str, isTeam, leagueStatus, leagueGroups, knockouts }) => (
+              <>
+                {/* 경기별 선택 탭 바 (2개 이상 경기일 때 표시) */}
+                {enhancedOverviewItems.length > 1 && (
+                  <View
+                    style={{
+                      backgroundColor: '#FFFFFF',
+                      borderRadius: 14,
+                      borderWidth: 1,
+                      borderColor: '#E2E8F0',
+                      padding: 10,
+                      marginBottom: 12,
+                      flexDirection: 'row',
+                      flexWrap: 'wrap',
+                      gap: 6
+                    }}
+                  >
+                    {enhancedOverviewItems.map(({ str, isTeam, leagueStatus, leagueGroups, knockouts }) => {
+                      const active = activeDivisionId === str.structureId;
+                      const hasData = leagueGroups.length > 0 || knockouts.length > 0;
+                      const activeBg = isTeam ? '#1E3A8A' : '#115E59';
+                      return (
+                        <TouchableOpacity
+                          key={str.structureId}
+                          onPress={() => handleSelectDivisionTab(str.structureId)}
+                          style={{
+                            paddingHorizontal: 12,
+                            paddingVertical: 8,
+                            borderRadius: 16,
+                            borderWidth: 1,
+                            borderColor: active ? activeBg : '#CBD5E1',
+                            backgroundColor: active ? activeBg : '#F8FAFC',
+                            opacity: !hasData && !active ? 0.65 : 1
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 12.5,
+                              fontWeight: active ? '700' : '600',
+                              color: active ? '#FFFFFF' : '#334155'
+                            }}
+                          >
+                            [{isTeam ? '단체' : '개인'}] {str.name}
+                            {leagueGroups.length > 0 ? ` (${leagueGroups.length}조)` : ''}
+                            {leagueStatus === 'finalized' ? ' ✓' : ''}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                    <TouchableOpacity
+                      onPress={() => handleSelectDivisionTab('__ALL__')}
+                      style={{
+                        paddingHorizontal: 12,
+                        paddingVertical: 8,
+                        borderRadius: 16,
+                        borderWidth: 1,
+                        borderColor: activeDivisionId === '__ALL__' ? '#0F172A' : '#CBD5E1',
+                        backgroundColor: activeDivisionId === '__ALL__' ? '#0F172A' : '#FFFFFF'
+                      }}
+                    >
+                      <Text
+                        style={{
+                          fontSize: 12.5,
+                          fontWeight: activeDivisionId === '__ALL__' ? '700' : '600',
+                          color: activeDivisionId === '__ALL__' ? '#FFFFFF' : '#475569'
+                        }}
+                      >
+                        📋 전체 보기
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                )}
+
+                {visibleEnhancedItems.map(({ str, isTeam, leagueStatus, leagueGroups, knockouts }) => (
                 <View key={str.structureId} style={styles.cardBox}>
                   <View
                     style={{
@@ -3278,13 +3385,76 @@ export function TournamentBracketOverviewScreen({
                     )
                   )}
                 </View>
-              ))
+              ))}
+              </>
             )}
           </View>
         )}
 
-        {/* 구형 단일대회 하위 호환 */}
+        {/* 구형 단일대회 하위 호환 (예선 리그 / 본선 토너먼트 탭 전환) */}
         {!isEnhanced && (
+        <>
+        <View
+          style={{
+            backgroundColor: '#FFFFFF',
+            borderRadius: 14,
+            borderWidth: 1,
+            borderColor: '#E2E8F0',
+            padding: 8,
+            marginBottom: 12,
+            flexDirection: 'row',
+            gap: 6
+          }}
+        >
+          <TouchableOpacity
+            onPress={() => setLegacyStageTab('league')}
+            style={{
+              flex: 1,
+              paddingVertical: 9,
+              paddingHorizontal: 10,
+              borderRadius: 10,
+              backgroundColor: legacyStageTab === 'league' ? '#115E59' : '#F8FAFC',
+              borderWidth: 1,
+              borderColor: legacyStageTab === 'league' ? '#115E59' : '#CBD5E1',
+              alignItems: 'center'
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 13,
+                fontWeight: '700',
+                color: legacyStageTab === 'league' ? '#FFFFFF' : '#334155'
+              }}
+            >
+              🔄 {t('bracketOvLeagueTitle')} ({leagueSessions.length})
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => setLegacyStageTab('tournament')}
+            style={{
+              flex: 1,
+              paddingVertical: 9,
+              paddingHorizontal: 10,
+              borderRadius: 10,
+              backgroundColor: legacyStageTab === 'tournament' ? '#1E3A8A' : '#F8FAFC',
+              borderWidth: 1,
+              borderColor: legacyStageTab === 'tournament' ? '#1E3A8A' : '#CBD5E1',
+              alignItems: 'center'
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 13,
+                fontWeight: '700',
+                color: legacyStageTab === 'tournament' ? '#FFFFFF' : '#334155'
+              }}
+            >
+              🏆 {t('bracketOvTourneyTitle')} ({tourneySessions.length})
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {legacyStageTab === 'league' && (
         <>
         <Text style={styles.sectionTitle}>{t('bracketOvLeagueTitle')}</Text>
         {leagueSessions.length === 0 ? (
@@ -3338,7 +3508,12 @@ export function TournamentBracketOverviewScreen({
           </View>
         )}
 
-        <Text style={[styles.sectionTitle, { marginTop: 8 }]}>{t('bracketOvTourneyTitle')}</Text>
+        </>
+        )}
+
+        {legacyStageTab === 'tournament' && (
+        <>
+        <Text style={styles.sectionTitle}>{t('bracketOvTourneyTitle')}</Text>
         <View style={styles.groupTableContainer}>
           {tourneySessions.map((ts, idx) => {
             const roundsArr = deserializeRoundsFromFirestore(ts.rounds, ts.roundsMap);
@@ -3380,6 +3555,8 @@ export function TournamentBracketOverviewScreen({
             );
           })}
         </View>
+        </>
+        )}
         </>
         )}
 
