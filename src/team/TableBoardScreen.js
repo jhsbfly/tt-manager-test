@@ -2897,8 +2897,7 @@ export default function TableBoardScreen({
               </View>
               <Text style={[styles.modalSub, { marginBottom: 10 }]}>
                 층 구분을 포함하거나 제외하여 운영자와 참가자가 이해하기 쉬운 구장명을 자유롭게 입력하세요.
-                {'
-'}(예: 주경기장, 보조구장, 1층 체육관, 본관, 신관, A구장)
+                {'\n'}(예: 주경기장, 보조구장, 1층 체육관, 본관, 신관, A구장)
               </Text>
               <TextInput
                 style={[styles.textInput, { marginBottom: 14 }]}
