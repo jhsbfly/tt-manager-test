@@ -77,12 +77,485 @@ import {
 } from './src/team/tableBoardUtils';
 
 // ==========================================
-// 📖 화면 1: 앱 사용 설명서
+// 📖 화면 1: 앱 사용 설명서 (v12 통합 가이드 · 한/영 자동 전환 · 검색/필터)
 // ==========================================
+const MANUAL_FLOW_STEPS = {
+  ko: ['① 개설·요강', '② 신청·승인', '③ 구조화·매칭', '④ 예선·본선·테이블', '⑤ 결과·종료잠금'],
+  en: ['① Create', '② Register', '③ Setup·Match', '④ Play·Tables', '⑤ Results·Lock']
+};
+
+const MANUAL_SECTIONS_DATA = {
+  ko: [
+    {
+      id: 'create',
+      chip: '개설·신청',
+      title: '🏠 1. 대회 개설 · 요강 · 온라인 참가 신청',
+      accent: '#1E40AF',
+      bg: '#F8FAFF',
+      border: '#DBEAFE',
+      items: [
+        {
+          head: '3종 빠른 프리셋 개설:',
+          body: '로비의 [+ 새 대회 개설]에서 ⚡ 약식 개인 리그전, 🤝 약식 단체 리그전, 🏆 정식 오픈대회(개인+단체 다중부서) 중 선택해 개설합니다. 약식대회는 개설 즉시 2단계 매칭 화면으로 바로 이동합니다.'
+        },
+        {
+          head: '대회 요강 18개 항목 및 포스터 등록:',
+          body: '일시·접수기간·장소·계좌번호(원터치 복사)·시상·경기방식·포스터 이미지(자동 용량 최적화)를 접이식 항목에서 한 번에 등록·수정합니다.'
+        },
+        {
+          head: '부서 자동 필터링 신청 & 4자리 PIN:',
+          body: '참가자는 별도 로그인 없이 성명·성별·부수(선수부~15부, + 상위 표시)·동호회·4자리 PIN으로 개인전과 단체전(3~4인 팀)을 신청·조회·수정할 수 있으며, 본인 조건에 맞는 부서만 자동 노출됩니다.'
+        },
+        {
+          head: '독립 마감 제어 & 일괄 승인 연동:',
+          body: '운영자는 [참가신청 마감]과 [신청 조회·수정 마감]을 수동 토글 또는 지정 일시로 각각 독립 제어할 수 있으며, 신청 승인(단건/일괄) 시 공용 선수 DB에 자동 등록됩니다.'
+        }
+      ]
+    },
+    {
+      id: 'playerDb',
+      chip: '선수 DB',
+      title: '👥 2. 전체 대회 공용 선수 관리 DB',
+      accent: '#0F766E',
+      bg: '#F0FDFA',
+      border: '#CCFBF1',
+      items: [
+        {
+          head: '전체 대회 공용 DB & 동호회 통합:',
+          body: '한 번 등록한 동호회와 선수 명단은 개설되는 모든 대회에서 공통으로 불러와 사용하며, 실시간 검색·동호회별 필터·텍스트 일괄 붙여넣기·명단 복사 내보내기를 지원합니다.'
+        },
+        {
+          head: '성명·성별·부수(+ 상위) 자동 정렬:',
+          body: '선수부(0)~15부(15) 부수와 성별을 분리 관리해 부수순·가나다순으로 자동 정렬합니다. 부수 끝 빨간색 + 토글(예: 6+부)을 켜면 해당 부수 최상위(.0) 실력으로 자동 반영되며, DB에는 이름(부수), 대진표·기록지에는 이름(부)으로 표기됩니다.'
+        },
+        {
+          head: '운영자 전용 세부 부수 및 PIN·진행자 지정:',
+          body: '운영자 이상만 열람·편집할 수 있는 세부 부수(.0~.9)로 정밀 조 편성을 지원하며, 선수별 4자리 PIN과 지정 진행자 권한(전체 경기 / 본인 출전 경기)을 설정합니다.'
+        },
+        {
+          head: '오타 수정 실시간 일괄 반영:',
+          body: '공용 선수 DB에서 이름·부수·동호회 오타를 수정하면 진행 중인 대회의 대진표·참가 명단·기록지에도 즉시 반영됩니다(최종 종료 잠금 대회 제외).'
+        }
+      ]
+    },
+    {
+      id: 'matching',
+      chip: '구조화·매칭',
+      title: '🧩 3. 경기 구조화 · 선수·팀 매칭',
+      accent: '#6D28D9',
+      bg: '#FAF5FF',
+      border: '#E9D5FF',
+      items: [
+        {
+          head: '1단계 경기 구조화:',
+          body: '원본 신청 데이터를 훼손하지 않고 마감 직전 부서 병합(남녀 병합 시 자동 통합 전환), 진행 방식 변경(예선+본선 / 단일 풀리그 / 바로 토너먼트), 예선 조 개수·본선 진출 수·단체전 방식(3전/5전)을 조정합니다.'
+        },
+        {
+          head: '2단계 선수·팀 매칭 & DB 직접 불러오기:',
+          body: '신청자가 0명인 부서도 활성화해 공용 선수 DB에서 동호회·부수·성별·전체선택 필터로 바로 불러오거나 단체전 팀을 즉석 편성·수정할 수 있습니다.'
+        },
+        {
+          head: '🪄 자동 팀편성 & 자동 조 편성 마법사:',
+          body: '단체전은 스네이크+2-opt 알고리즘으로 팀 부수 합산 편차를 최소화하고(단체1팀·단체2팀 자동 명명), 예선 조 편성은 세부 부수 균등 배정과 같은 동호회 분산을 자동 최적화하며 원터치 맞교환·다시 추첨을 지원합니다.'
+        },
+        {
+          head: '진행 중 조 이름 수정 (✏️ 이름수정):',
+          body: '[구조화·매칭]과 [대회보기] 어디서나 경기·점수 기록을 유지한 채 조 이름을 변경할 수 있습니다.'
+        }
+      ]
+    },
+    {
+      id: 'individual',
+      chip: '개인전',
+      title: '🔄 4. 개인전 예선 리그 & 본선 토너먼트',
+      accent: '#115E59',
+      bg: '#F8FAFC',
+      border: '#CBD5E1',
+      items: [
+        {
+          head: '공정 풀리그 & 실시간 순위 계산:',
+          body: '조당 3~20명 풀리그 대진을 연속 경기 최소화·공평한 심판 배정으로 생성하며, 교차표·상세 순위표·승점제/승패제 전환·득실차·승자승·3자 이상 동률 미니리그 및 수동 동률 결정을 지원합니다. 전 경기 완료 시 조 탭에 ✓ 표시가 나타납니다.'
+        },
+        {
+          head: '리그 연동 정밀 토너먼트 브래킷:',
+          body: '예선 순위(상위부/하위부/통합부)를 불러와 2~256강 스네이크 시드·자동 부전승 대진표를 생성합니다. 직각 합류 연결선, 75%·100%·125% 배율 전환, 라운드 빠른 이동, 세트 점수 배지 및 승자 번복 안전 초기화를 지원합니다.'
+        },
+        {
+          head: '개인전 당일 현장 예외 · 기권 처리:',
+          body: '상단 [당일 예외·기권] 메뉴에서 기권·부전승(3:0 패 또는 전 경기 무효), 지각 도착 기권 복구, 현장 추가(미출전 기권자 1:1 대체·조 후미 추가 편입)를 기존 대진 손상 없이 처리합니다.'
+        },
+        {
+          head: '집중 보기 & 관전자 절약 모드:',
+          body: '[▲ 메뉴 감추기]로 상단 메뉴를 1줄로 접어 경기 화면을 넓게 볼 수 있으며, 관전자는 기본 절약 모드(수동 새로고침)와 [● 실시간 ON/OFF] 토글을 선택해 쾌적하게 관전합니다.'
+        }
+      ]
+    },
+    {
+      id: 'team',
+      chip: '단체전',
+      title: '🤝 5. 단체전 예선 리그 & 본선 토너먼트',
+      accent: '#1E3A8A',
+      bg: '#F8FAFC',
+      border: '#CBD5E1',
+      items: [
+        {
+          head: '3~4인 팀대항(3전/5전) & 부수 합산 제한:',
+          body: '3전 2선승(단-단-단 / 단-복-단 / 단-단-복)과 5전 3선승 방식을 지원하며, 팀 부수 합산 제한(상위 3명 / 등록 전원) 및 승부 확정 시 잔여 경기 자동 생략 옵션을 제공합니다.'
+        },
+        {
+          head: '2단계 팀 매치 세부 점수 입력:',
+          body: '팀 매치 카드를 터치하면 내부 세부 경기 모달이 열리고(A팀 좌측 · B팀 우측 정렬), 출전 오더 선택과 - / 숫자 / + 세트 점수 입력만으로 팀 스코어·승패·예선 순위(승점→승자승→매치율·세트율→수동 조정)가 자동 집계됩니다.'
+        },
+        {
+          head: '동일 조 분산 본선 브래킷:',
+          body: '예선 상위 진출 팀을 같은 조 팀끼리 초반에 만나지 않도록 반대편 브래킷에 자동 시드 배정하며, 개인전과 동일한 정밀 토너먼트 보드로 진행합니다.'
+        },
+        {
+          head: '단체전 당일 예외 & 팀원 대타 교체:',
+          body: '대진표와 매치 번호를 유지한 채 기권/부전승·복구, 현장 팀 추가(대체·조 편입·본선 BYE 투입), 팀원 당일 대타 교체(부수 합산 실시간 재검증)를 처리하며 감사 로그가 자동 기록됩니다.'
+        }
+      ]
+    },
+    {
+      id: 'tableBoard',
+      chip: '테이블 현황',
+      title: '🏓 6. 경기 진행 테이블 현황 관리 (선택 옵션)',
+      accent: '#C2410C',
+      bg: '#FFF7ED',
+      border: '#FED7AA',
+      items: [
+        {
+          head: '대회별 ON/OFF & 자유 구장 구조도 편집:',
+          body: '대회 개설·수정에서 사용 여부를 선택하며, 주경기장·보조구장 등 구장 이름을 자유롭게 변경(✏️ 이름변경)할 수 있습니다. [📐 구조도 편집]에서 가로·세로 칸(탁구대·통로·본부석·출입구)·자동 넘버링·구장 프리셋 저장을 지원합니다.'
+        },
+        {
+          head: '전 종목 통합 & 조별 테이블 배정 (📌 조별 테이블 배정):',
+          body: '개인전·단체전 예선·본선을 한 현황판에서 통합 관리합니다. 개인전은 1조→1테이블, 단체전은 1조→2테이블(🤝 인접·자유 2면 연동) 일괄 배정이 가능합니다.'
+        },
+        {
+          head: '1클릭 시작 & 결과 저장 시 자동 다음 호출:',
+          body: '호출 중(주황) 카드에서 [▶ 경기 시작] 1클릭 시 진행 중 타이머가 작동하며, 어떤 화면에서든 경기 결과가 저장되면 대기 중인 다음 경기가 자동 호출됩니다. 직전 종료 복구와 [🧹 전체 테이블 비우기]를 지원합니다.'
+        },
+        {
+          head: '관람자 검색 · 전광판 · 기록지 자동 연동:',
+          body: '선수·팀명 검색 시 배정 탁구대와 대기 순번이 강조 표시되며, [📺 전광판] 전체화면 모드를 제공합니다. 배정 탁구대 번호는 대진 카드 배지·심판 기록지·A4 PDF·단체전 오더지에도 자동 출력됩니다.'
+        }
+      ]
+    },
+    {
+      id: 'printResult',
+      chip: '출력·결과',
+      title: '🖨️ 7. 기록지 · A4 PDF · 전체 현황 · 대회 결과',
+      accent: '#0369A1',
+      bg: '#F0F9FF',
+      border: '#BAE6FD',
+      items: [
+        {
+          head: '원클릭 A4 4분할(2×2) 심판 기록지 PDF:',
+          body: 'PC·모바일 모두에서 A4 1장당 4경기(중앙 점선 절취선 포함) 심판 기록지를 현재 조 또는 전체 조 일괄 PDF로 즉시 저장합니다.'
+        },
+        {
+          head: '단체전 공식 기록지 & 코트 진행표 인쇄:',
+          body: '단체전은 상단 비밀 출전 오더지 + 하단 사선 분할 5세트 공식 기록지를 A4 1장에 최적화해 인쇄하며, 테이블 현황판의 [🖨️ 진행표 인쇄]로 탁구대 부착용 진행표를 출력합니다.'
+        },
+        {
+          head: '전체 대진표 현황 & 대회 결과 집계:',
+          body: '[전체 대진표 현황]에서 확정된 전 부서 조 편성과 본선 진출 현황을 한눈에 보고 공유하며, [대회 결과]에서 부서별 🥇1위(우승)·🥈2위(준우승)·🥉공동 3위 입상 카드를 텍스트·이미지·인쇄로 공유합니다.'
+        }
+      ]
+    },
+    {
+      id: 'roles',
+      chip: '권한·잠금',
+      title: '👑 8. 등급별 권한 · 4자리 PIN · 잠금 보호',
+      accent: '#B91C1C',
+      bg: '#FFFCFB',
+      border: '#FECACA',
+      items: [
+        {
+          head: '최고 관리자:',
+          headColor: '#0F172A',
+          body: '전체 운영 권한 + 운영자·스태프 계정 발급(이름·전화번호·이메일) 및 권한 부여/해제, 최종 종료된 대회의 잠금 해제 및 삭제를 수행합니다.'
+        },
+        {
+          head: '운영자:',
+          headColor: '#EA4335',
+          body: '대회 개설·요강 수정, 신청 마감 제어·승인, 공용 선수 DB 관리, 구조화·매칭, 테이블 배정, 참가자 셀프 입력 ON/OFF, 당일 예외 처리 및 최종 대회 종료 잠금을 수행합니다.'
+        },
+        {
+          head: '진행자 (스태프 · 선수 DB 지정):',
+          headColor: '#00695C',
+          body: '대진 설정 화면 없이 리그 점수, 단체전 세부 점수, 토너먼트 승자 입력 및 테이블 [▶ 경기 시작]을 안전하게 처리합니다(DB 지정 진행자는 전체 경기 또는 본인 출전 경기 선택 부여).'
+        },
+        {
+          head: '참가 선수 (🎯 참가선수 로그인):',
+          headColor: '#1A73E8',
+          body: '신청 시 등록한 4자리 PIN(또는 등록 휴대폰 뒷 4자리)으로 간편 로그인하며, 운영자가 셀프 입력을 허용한 경우 본인이 출전한 경기만 직접 입력합니다(내 경기만 필터·소속 조 자동 이동).'
+        },
+        {
+          head: '일반 관전자:',
+          headColor: '#475569',
+          body: '별도 로그인 없이 대회 요강 열람, 참가 신청/조회/수정, 전체 대진표·실시간 현황판·테이블 현황·최종 결과를 관전합니다.'
+        },
+        {
+          head: '[동시 입력 병합 · 하이브리드 자동 잠금 · 최종 종료 보호]',
+          headColor: '#B91C1C',
+          body: '다중 기기 동시 입력 시 경기별 트랜잭션으로 덮어쓰기를 막고, 단체전 입력 중 통신 끊김 시 기기에 임시 보관 후 복구합니다. 참가자 점수 입력 후 설정 시간(기본 5분 · 끄기/3/5/10분)이 지나면 자동 잠금되며 운영자는 수동 잠금·해제가 가능합니다. 조별·부서별 대진 잠금 및 [🔒 대회 최종 종료 및 잠금]으로 기록을 영구 보존합니다.'
+        }
+      ]
+    }
+  ],
+  en: [
+    {
+      id: 'create',
+      chip: 'Create·Reg',
+      title: '🏠 1. Tournament Creation · Details · Registration',
+      accent: '#1E40AF',
+      bg: '#F8FAFF',
+      border: '#DBEAFE',
+      items: [
+        {
+          head: '3 Quick Presets:',
+          body: 'Create Quick Singles League, Quick Team League, or Full Open Tournament (Multi-Division Singles + Teams) from [+ Create Tournament]. Quick presets jump straight into Step 2 Matching.'
+        },
+        {
+          head: '18-Field Info & Poster:',
+          body: 'Configure schedule, venue, bank account (one-tap copy), prizes, rules, and auto-optimized poster image inside a collapsible form.'
+        },
+        {
+          head: 'Auto-Filtered Registration & 4-Digit PIN:',
+          body: 'Players register, check, or edit Singles & Team (3–4 players) entries without logging in using name, gender, division (Pro–Div 15, + top-tier toggle), club, and a 4-digit PIN.'
+        },
+        {
+          head: 'Independent Deadlines & Batch Approval:',
+          body: 'Operators independently toggle or schedule Registration Close and Check/Edit Close, and approved entries sync automatically to the Global Player DB.'
+        }
+      ]
+    },
+    {
+      id: 'playerDb',
+      chip: 'Player DB',
+      title: '👥 2. Global Player Management DB',
+      accent: '#0F766E',
+      bg: '#F0FDFA',
+      border: '#CCFBF1',
+      items: [
+        {
+          head: 'Shared Across Tournaments:',
+          body: 'Clubs and players are shared across all tournaments with live search, club filters, bulk text import, and clipboard export.'
+        },
+        {
+          head: 'Structured Division (+ Top-Tier) & Auto Sort:',
+          body: 'Stores name, gender, and division (Pro 0 to Div 15). Enabling the red + toggle applies top-of-division (.0) skill automatically.'
+        },
+        {
+          head: 'Operator-Only Sub-Rating & PIN/Scorer Setup:',
+          body: 'Fine-grained .0–.9 sub-ratings (visible only to operators) power balanced seeding alongside per-player 4-digit PINs and designated scorer scopes.'
+        },
+        {
+          head: 'Live Typo Sync:',
+          body: 'Editing a player name, division, or club in the Global DB immediately updates active brackets, rosters, and scorecards (except closed tournaments).'
+        }
+      ]
+    },
+    {
+      id: 'matching',
+      chip: 'Setup·Match',
+      title: '🧩 3. Match Structure · Player & Team Matching',
+      accent: '#6D28D9',
+      bg: '#FAF5FF',
+      border: '#E9D5FF',
+      items: [
+        {
+          head: 'Step 1 — Match Structure:',
+          body: 'Safely merge small divisions, switch formats (Groups+KO / Full League / Direct KO), and adjust group counts, qualifiers, or Best-of-3/5 team formats without altering raw applications.'
+        },
+        {
+          head: 'Step 2 — Direct DB Import & Quick Team Setup:',
+          body: 'Even divisions with 0 online entries can be activated to import players directly from Global DB (club/division/gender filters) or assemble teams on the spot.'
+        },
+        {
+          head: '🪄 Auto Team & Group Wizards:',
+          body: 'Team Wizard balances team division sums via Snake + 2-opt optimization; Group Wizard balances sub-ratings and spreads same-club players with one-tap swaps.'
+        },
+        {
+          head: 'In-Progress Group Renaming (✏️):',
+          body: 'Rename groups anytime in Setup·Match or Live Play without losing match scores or bracket links.'
+        }
+      ]
+    },
+    {
+      id: 'individual',
+      chip: 'Singles',
+      title: '🔄 4. Singles League & Knockout Bracket',
+      accent: '#115E59',
+      bg: '#F8FAFC',
+      border: '#CBD5E1',
+      items: [
+        {
+          head: 'Fair Full-League & Live Standings:',
+          body: 'Generates 3–20 player schedules minimizing back-to-back games with fair referee assignments, points/wins sorting, head-to-head, 3-way mini-leagues, manual tie-breakers, and ✓ completion badges.'
+        },
+        {
+          head: 'Precision Knockout Bracket (2–256):',
+          body: 'Imports league qualifiers with Snake seeding & auto-BYEs, right-angle connector lines, 75%/100%/125% zoom, round quick-jump, set-score badges, and safe winner reversal.'
+        },
+        {
+          head: 'Day-of Exceptions & Walkovers:',
+          body: 'Handle withdrawals (3:0 walkover or void all), late-arrival restoration, and walk-in replacements/appends without breaking existing match numbers.'
+        },
+        {
+          head: 'Focus View & Spectator Economy Mode:',
+          body: 'Collapse top menus into one slim bar with [▲ Hide Menu], while spectators use battery/quota-saving manual refresh or toggle [● Live ON/OFF].'
+        }
+      ]
+    },
+    {
+      id: 'team',
+      chip: 'Teams',
+      title: '🤝 5. Team League & Knockout Bracket',
+      accent: '#1E3A8A',
+      bg: '#F8FAFC',
+      border: '#CBD5E1',
+      items: [
+        {
+          head: '3–4 Player Teams (Bo3 / Bo5) & Sum Cap:',
+          body: 'Supports Best-of-3 (S-S-S / S-D-S / S-S-D) and Best-of-5 formats, team division sum caps, and auto-skipping dead rubbers once decided.'
+        },
+        {
+          head: '2-Level Match Modal Scoring:',
+          body: 'Tap any team match to enter individual rubbers (Team A left / Team B right) with order selection and - / number / + set inputs; standings calculate automatically.'
+        },
+        {
+          head: 'Same-Group Separation in Knockouts:',
+          body: 'Qualifiers from the same preliminary group are placed on opposite bracket halves automatically using the unified Precision Bracket Board.'
+        },
+        {
+          head: 'Day-of Team Exceptions & Substitutes:',
+          body: 'Process walkovers, walk-in team entries (replace, append, or KO BYE slot), and same-day player substitutions with live division-sum checks and immutable audit logs.'
+        }
+      ]
+    },
+    {
+      id: 'tableBoard',
+      chip: 'Tables',
+      title: '🏓 6. Live Table Board Management (Optional)',
+      accent: '#C2410C',
+      bg: '#FFF7ED',
+      border: '#FED7AA',
+      items: [
+        {
+          head: 'Per-Tournament ON/OFF & Venue Layout Editor:',
+          body: 'Toggle Table Board in creation/edit settings, freely rename halls, customize grid cells (table/aisle/desk/exit), auto-number, and save reusable venue presets.'
+        },
+        {
+          head: 'Unified Events & Per-Group Table Assignment:',
+          body: 'Manage Singles & Team matches in one board with 1-group-to-1-table (Singles) and linked 2-table pairing (Teams) batch assignment.'
+        },
+        {
+          head: '1-Click Start & Auto Next-Match Calling:',
+          body: 'Tap [▶ Start Match] on called cards to begin live timing. Saving a match result anywhere automatically calls the next queued match, with undo & [🧹 Clear All Tables].'
+        },
+        {
+          head: 'Spectator Search · Scoreboard TV · Scorecard Sync:',
+          body: 'Highlight assigned tables by player/team search, switch to full-screen [📺 Display] mode, and auto-print table numbers on match cards, A4 PDFs, and team order sheets.'
+        }
+      ]
+    },
+    {
+      id: 'printResult',
+      chip: 'Print·Results',
+      title: '🖨️ 7. Scorecards · A4 PDF · Overview · Results',
+      accent: '#0369A1',
+      bg: '#F0F9FF',
+      border: '#BAE6FD',
+      items: [
+        {
+          head: '1-Click 4-Up A4 PDF Scorecards:',
+          body: 'Export 4 referee scorecards per A4 sheet (with dashed cut lines) for the current group or all groups on both PC and mobile.'
+        },
+        {
+          head: 'Official Team Sheets & Table Schedules:',
+          body: 'Print combined secret line-up slips + diagonal-split 5-set team scorecards on single A4 pages, plus court-side schedules via [🖨️ Print Schedule].'
+        },
+        {
+          head: 'All Brackets & Final Podium Results:',
+          body: 'Review finalized division rosters in [All Brackets] and share/save/print 🥇1st, 🥈2nd, and 🥉Joint 3rd podium cards in [Results].'
+        }
+      ]
+    },
+    {
+      id: 'roles',
+      chip: 'Roles·Lock',
+      title: '👑 8. Roles · 4-Digit PIN · Lock Protection',
+      accent: '#B91C1C',
+      bg: '#FFFCFB',
+      border: '#FECACA',
+      items: [
+        {
+          head: 'Super Admin:',
+          headColor: '#0F172A',
+          body: 'Full control including operator/staff account management and unlocking or deleting finalized tournaments.'
+        },
+        {
+          head: 'Operator (Admin):',
+          headColor: '#EA4335',
+          body: 'Creates/edits tournaments, controls deadlines, approves entries, manages Global DB, matching, tables, self-scoring ON/OFF, day-of exceptions, and tournament finalization.'
+        },
+        {
+          head: 'Scorer (Staff · DB Designated):',
+          headColor: '#00695C',
+          body: 'Safely enters league/team/knockout scores and starts called table matches without access to bracket setup screens.'
+        },
+        {
+          head: 'Participant (🎯 Player Login):',
+          headColor: '#1A73E8',
+          body: 'Logs in with a 4-digit PIN (or last 4 phone digits) to self-score own matches when enabled by an operator (with My Matches filter & auto group jump).'
+        },
+        {
+          head: 'Spectator (Guest):',
+          headColor: '#475569',
+          body: 'Views tournament info, registers/checks entries, and watches live boards, tables, and final results without logging in.'
+        },
+        {
+          head: '[Concurrent Merge · Hybrid Auto-Lock · Final Close]',
+          headColor: '#B91C1C',
+          body: 'Per-match transactions prevent concurrent overwrites and local drafts recover offline edits. Player self-scores auto-lock after the configured timer (default 5 min: OFF/3/5/10 min) with operator override, and [🔒 Finalize & Lock] permanently preserves all tournament records.'
+        }
+      ]
+    }
+  ]
+};
+
 export function ManualScreen({ setScreen, onBack, goBack }) {
   const handleBack = onBack || goBack || (() => setScreen?.('Home'));
   const { t, lang, locale } = useContext(TranslationContext);
-  const currentLocale = locale || lang || 'ko';
+  const currentLocale = (locale || lang) === 'en' ? 'en' : 'ko';
+
+  const [selectedSec, setSelectedSec] = useState('all');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  const sections = MANUAL_SECTIONS_DATA[currentLocale] || MANUAL_SECTIONS_DATA.ko;
+  const flowSteps = MANUAL_FLOW_STEPS[currentLocale] || MANUAL_FLOW_STEPS.ko;
+
+  const filteredSections = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return sections
+      .filter((sec) => selectedSec === 'all' || sec.id === selectedSec)
+      .map((sec) => {
+        if (!q) return sec;
+        const secMatch =
+          sec.title.toLowerCase().includes(q) || sec.chip.toLowerCase().includes(q);
+        const matchedItems = secMatch
+          ? sec.items
+          : sec.items.filter(
+              (it) =>
+                it.head.toLowerCase().includes(q) || it.body.toLowerCase().includes(q)
+            );
+        return { ...sec, items: matchedItems };
+      })
+      .filter((sec) => sec.items.length > 0);
+  }, [sections, selectedSec, searchQuery]);
 
   return (
     <View style={styles.screenContainer}>
@@ -93,94 +566,188 @@ export function ManualScreen({ setScreen, onBack, goBack }) {
         <Text style={styles.headerTitle}>{t('manualTitle')}</Text>
         <View style={{ width: 50 }} />
       </View>
+
       <ScrollView contentContainerStyle={styles.manualContent} showsVerticalScrollIndicator={false}>
-        <View style={styles.manualSection}>
-          <Text style={styles.manualSectionTitle}>{t('manualSec1Title')}</Text>
-          <View style={styles.manualBox}>
-            <Text style={styles.manualText}>
-              - <Text style={styles.boldText}>{t('manualS1B1Title')}</Text> {t('manualS1B1Desc')}
-            </Text>
-            <Text style={styles.manualText}>
-              - <Text style={styles.boldText}>{t('manualS1B2Title')}</Text> {t('manualS1B2Desc')}
-            </Text>
-            <Text style={styles.manualText}>
-              - <Text style={styles.boldText}>{t('manualS1B3Title')}</Text> {t('manualS1B3Desc')}
-            </Text>
-          </View>
-        </View>
-        <View style={styles.manualSection}>
-          <Text style={styles.manualSectionTitle}>{t('manualSec2Title')}</Text>
-          <View style={styles.manualBox}>
-            <Text style={styles.manualText}>
-              - <Text style={styles.boldText}>{t('manualS2B0Title')}</Text> {t('manualS2B0Desc')}
-            </Text>
-            <Text style={styles.manualText}>
-              - <Text style={styles.boldText}>{t('manualS2B1Title')}</Text> {t('manualS2B1Desc')}
-            </Text>
-            <Text style={styles.manualText}>
-              - <Text style={styles.boldText}>{t('manualS2B2Title')}</Text> {t('manualS2B2Desc')}
-            </Text>
-            <Text style={styles.manualText}>
-              - <Text style={styles.boldText}>{t('manualS2B3Title')}</Text> {t('manualS2B3Desc')}
-            </Text>
-          </View>
-        </View>
-        <View style={styles.manualSection}>
-          <Text style={styles.manualSectionTitle}>{t('manualSec3Title')}</Text>
-          <View style={styles.manualBox}>
-            <Text style={styles.manualText}>
-              - <Text style={styles.boldText}>{t('manualS3B1Title')}</Text> {t('manualS3B1Desc')}
-            </Text>
-            <Text style={styles.manualText}>
-              - <Text style={styles.boldText}>{t('manualS3B2Title')}</Text> {t('manualS3B2Desc')}
-            </Text>
-            <Text style={styles.manualText}>
-              - <Text style={styles.boldText}>{t('manualS3B3Title')}</Text> {t('manualS3B3Desc')}
-            </Text>
-            <Text style={styles.manualText}>
-              - <Text style={styles.boldText}>{t('manualS3B4Title')}</Text> {t('manualS3B4Desc')}
-            </Text>
-          </View>
-        </View>
-
-        <View style={styles.manualSection}>
-          <Text style={[styles.manualSectionTitle, { color: '#EA4335', borderColor: '#EA4335' }]}>
-            {t('manualSec4Title')}
+        {/* 상단 요약 배너 및 대회 진행 흐름 */}
+        <View
+          style={{
+            backgroundColor: '#0F172A',
+            borderRadius: 16,
+            padding: 16,
+            marginBottom: 14
+          }}
+        >
+          <Text style={{ color: '#38BDF8', fontSize: 11, fontWeight: '800', marginBottom: 4 }}>
+            TT-MANAGER v12 GUIDE
           </Text>
-          <View style={[styles.manualBox, { borderColor: '#fdeeea', backgroundColor: '#fffcfb' }]}>
-            <Text style={styles.manualText}>
-              - <Text style={styles.boldText}>{t('manualS4B1Title')}</Text> {t('manualS4B1Desc')}
-            </Text>
-            <Text style={styles.manualText}>
-              - <Text style={[styles.boldText, { color: '#EA4335' }]}>{t('manualS4B2Title')}</Text>{' '}
-              {t('manualS4B2Desc')}
-            </Text>
-            <Text style={styles.manualText}>
-              - <Text style={[styles.boldText, { color: '#00695C' }]}>{t('manualS4ScorerTitle')}</Text>{' '}
-              {t('manualS4ScorerDesc')}
-            </Text>
-            <Text style={styles.manualText}>
-              - <Text style={[styles.boldText, { color: '#1A73E8' }]}>{t('manualS4PlayerTitle')}</Text>{' '}
-              {t('manualS4PlayerDesc')}
-            </Text>
-            <Text style={styles.manualText}>
-              - <Text style={styles.boldText}>{t('manualS4B3Title')}</Text> {t('manualS4B3Desc')}
-            </Text>
-            <Text style={styles.manualText}>
-              -{' '}
-              <Text style={[styles.boldText, { color: '#B91C1C' }]}>
-                {currentLocale === 'en'
-                  ? '[Bracket Lock & Permanent Preservation]'
-                  : '[대진표 잠금 보호 및 영구 보존]'}
-              </Text>{' '}
-              {currentLocale === 'en'
-                ? 'Admins can lock completed League or Tournament brackets to prevent accidental score changes, resets, or seed edits, saving a permanent snapshot.'
-                : '운영자는 리그전(조별) 및 토너먼트(부서별) 대진표를 잠금 설정하여 실수로 인한 점수 수정·초기화·재편성을 원천 차단하고 대진 기록을 영구 보존할 수 있습니다.'}
-            </Text>
+          <Text style={{ color: '#FFFFFF', fontSize: 16, fontWeight: '800', marginBottom: 6 }}>
+            {currentLocale === 'en'
+              ? 'All-in-One Table Tennis Tournament Manager'
+              : '개설부터 단체전·테이블 배정·최종 시상까지 한 번에'}
+          </Text>
+          <Text style={{ color: '#CBD5E1', fontSize: 12.5, lineHeight: 19, marginBottom: 12 }}>
+            {currentLocale === 'en'
+              ? 'Supports Quick Leagues, Multi-Division Open Events, Team Matches, Live Table Calling, 4-Up A4 PDF Scorecards, and 4-Digit PIN Self-Scoring.'
+              : '약식 리그전·정식 오픈대회(개인전+단체전)·테이블 현황 관리·A4 4분할 PDF 기록지·4자리 PIN 셀프 점수 입력을 통합 지원합니다.'}
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+            {flowSteps.map((step, idx) => (
+              <View
+                key={idx}
+                style={{
+                  backgroundColor: 'rgba(255,255,255,0.12)',
+                  paddingVertical: 4,
+                  paddingHorizontal: 9,
+                  borderRadius: 999
+                }}
+              >
+                <Text style={{ color: '#F8FAFC', fontSize: 11, fontWeight: '700' }}>{step}</Text>
+              </View>
+            ))}
           </View>
         </View>
 
-        <View style={{ marginTop: 20, alignItems: 'center', paddingBottom: 20 }}>
+        {/* 키워드 검색 입력창 */}
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            backgroundColor: '#FFFFFF',
+            borderRadius: 12,
+            borderWidth: 1,
+            borderColor: '#CBD5E1',
+            paddingHorizontal: 12,
+            marginBottom: 10
+          }}
+        >
+          <Text style={{ fontSize: 14, marginRight: 6 }}>🔍</Text>
+          <TextInput
+            value={searchQuery}
+            onChangeText={setSearchQuery}
+            placeholder={
+              currentLocale === 'en'
+                ? 'Search features (e.g., PIN, Team, Table, PDF, Lock)...'
+                : '기능 검색 (예: 단체전, 테이블, PIN, PDF, 기권, 잠금)...'
+            }
+            placeholderTextColor="#94A3B8"
+            style={{
+              flex: 1,
+              paddingVertical: 10,
+              fontSize: 13.5,
+              color: '#0F172A'
+            }}
+          />
+          {searchQuery.length > 0 && (
+            <TouchableOpacity onPress={() => setSearchQuery('')} style={{ padding: 4 }}>
+              <Text style={{ color: '#64748B', fontWeight: '700', fontSize: 13 }}>✕</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+
+        {/* 카테고리 빠른 필터 칩 */}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 16 }}>
+          <TouchableOpacity
+            onPress={() => setSelectedSec('all')}
+            style={{
+              paddingVertical: 6,
+              paddingHorizontal: 11,
+              borderRadius: 999,
+              backgroundColor: selectedSec === 'all' ? '#0F172A' : '#FFFFFF',
+              borderWidth: 1,
+              borderColor: selectedSec === 'all' ? '#0F172A' : '#CBD5E1'
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: '700',
+                color: selectedSec === 'all' ? '#FFFFFF' : '#334155'
+              }}
+            >
+              {currentLocale === 'en' ? 'All (8)' : '전체 보기 (8)'}
+            </Text>
+          </TouchableOpacity>
+          {sections.map((sec) => {
+            const active = selectedSec === sec.id;
+            return (
+              <TouchableOpacity
+                key={sec.id}
+                onPress={() => setSelectedSec(active ? 'all' : sec.id)}
+                style={{
+                  paddingVertical: 6,
+                  paddingHorizontal: 11,
+                  borderRadius: 999,
+                  backgroundColor: active ? sec.accent : '#FFFFFF',
+                  borderWidth: 1,
+                  borderColor: active ? sec.accent : '#CBD5E1'
+                }}
+              >
+                <Text
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '700',
+                    color: active ? '#FFFFFF' : '#334155'
+                  }}
+                >
+                  {sec.chip}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        {/* 섹션 카드 목록 */}
+        {filteredSections.length === 0 ? (
+          <View style={[styles.manualBox, { alignItems: 'center', paddingVertical: 28 }]}>
+            <Text style={{ fontSize: 14, color: '#64748B', fontWeight: '600' }}>
+              {currentLocale === 'en'
+                ? 'No matching manual items found.'
+                : '검색어와 일치하는 설명서 항목이 없습니다.'}
+            </Text>
+          </View>
+        ) : (
+          filteredSections.map((sec) => (
+            <View key={sec.id} style={styles.manualSection}>
+              <Text
+                style={[
+                  styles.manualSectionTitle,
+                  { color: sec.accent, borderColor: sec.accent }
+                ]}
+              >
+                {sec.title}
+              </Text>
+              <View
+                style={[
+                  styles.manualBox,
+                  { borderColor: sec.border, backgroundColor: sec.bg }
+                ]}
+              >
+                {sec.items.map((item, idx) => (
+                  <Text
+                    key={idx}
+                    style={[
+                      styles.manualText,
+                      idx === sec.items.length - 1 && { marginBottom: 0 }
+                    ]}
+                  >
+                    •{' '}
+                    <Text
+                      style={[
+                        styles.boldText,
+                        item.headColor ? { color: item.headColor } : null
+                      ]}
+                    >
+                      {item.head}
+                    </Text>{' '}
+                    {item.body}
+                  </Text>
+                ))}
+              </View>
+            </View>
+          ))
+        )}
+
+        <View style={{ marginTop: 18, alignItems: 'center', paddingBottom: 24 }}>
           <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#1A73E8', textAlign: 'center' }}>
             {t('manualCreator')}
           </Text>
