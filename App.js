@@ -83,6 +83,12 @@ import TeamRegistrationScreen from './src/team/TournamentRegistrationScreen';
 import MatchStructureScreen from './src/team/MatchStructureScreen';
 import MatchAssignmentScreen from './src/team/MatchAssignmentScreen';
 import DivisionPlayRouter from './src/team/DivisionPlayRouter';
+import TableBoardScreen from './src/team/TableBoardScreen';
+import {
+  notifyTableBoardMatchFinished,
+  makeLegacyIndLeagueMatchKey,
+  buildTableLookupMap
+} from './src/team/tableBoardUtils';
 
 export default function App() {
 // 1. 다국어 설정
@@ -164,6 +170,8 @@ export default function App() {
   // '대회보기(play)' 내부 화면: 'hub' | 'teamDivision' | 'league' | 'tournament' | 'playerDb' | 'manual'
   const [playSubView, setPlaySubView] = useState('hub');
   const [playMenuCollapsed, setPlayMenuCollapsed] = useState(false); // 기본: 펼침, 대회보기 원터치 감추기/펼치기
+  const [tableBoardScoreboardMode, setTableBoardScoreboardMode] = useState(false);
+  const [tableBoardData, setTableBoardData] = useState(null);
 
   // v10-1 단체전 · 다중부서 상태 및 지연 구독 데이터
   const [operationStep, setOperationStep] = useState('structure'); // 'structure' | 'assignment'
@@ -599,6 +607,44 @@ export default function App() {
     [activeTournament]
   );
 
+  const isTableBoardEnabled = Boolean(
+    activeTournament?.enableTableBoard || activeTournament?.details?.enableTableBoard
+  );
+
+  // v11.2: 테이블 현황 관리가 ON인 대회는 단일 문서(table_board/main) 1회 구독으로 전 화면·기록지·대진 카드 공유
+  useEffect(() => {
+    if (!selectedTournamentId || !isTableBoardEnabled) {
+      setTableBoardData(null);
+      return;
+    }
+    const tbRef = doc(db, 'tournaments', selectedTournamentId, 'table_board', 'main');
+    if (!shouldUseLiveSync) {
+      let cancelled = false;
+      getDoc(tbRef)
+        .then((snap) => {
+          if (!cancelled) setTableBoardData(snap.exists() ? snap.data() : null);
+        })
+        .catch(() => {
+          if (!cancelled) setTableBoardData(null);
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    const unsub = onSnapshot(
+      tbRef,
+      (snap) => setTableBoardData(snap.exists() ? snap.data() : null),
+      () => {}
+    );
+    return () => unsub();
+  }, [selectedTournamentId, isTableBoardEnabled, shouldUseLiveSync, lastTourneySyncAt]);
+
+  const tableLookupMap = useMemo(
+    () => (isTableBoardEnabled && tableBoardData ? buildTableLookupMap(tableBoardData) : {}),
+    [isTableBoardEnabled, tableBoardData]
+  );
+  const tableBoardHasTwoFloors = Boolean((tableBoardData?.floors || []).length > 1);
+
   // v10-1 지연 구독 1: 참가 신청 원본(entries_individual / entries_team)은 신청·구조화·매칭 탭에서만 구독
   useEffect(() => {
     if (!selectedTournamentId || !isEnhancedTournament) {
@@ -634,6 +680,7 @@ export default function App() {
     const needsAssign =
       activeTourneyTab === 'operation' ||
       activeTourneyTab === 'play' ||
+      activeTourneyTab === 'tableBoard' ||
       activeTourneyTab === 'bracketOverview' ||
       activeTourneyTab === 'results';
     if (!needsAssign) return;
@@ -883,6 +930,7 @@ export default function App() {
       registrationEditDeadline: String(details?.registrationEditDeadline || '').trim(),
       registrationDeadlineMs: parseDeadlineMs(details?.registrationDeadline),
       registrationEditDeadlineMs: parseDeadlineMs(details?.registrationEditDeadline),
+      enableTableBoard: Boolean(details?.enableTableBoard),
       rankingSystem: 'wins',
       savedBrackets: [],
       createdAt: Date.now(),
@@ -922,7 +970,8 @@ export default function App() {
             'entries_team',
             'group_assignments',
             'team_leagues',
-            'ind_divisions'
+            'ind_divisions',
+            'table_board'
           ];
           await Promise.allSettled(
             subCols.map(async (subName) => {
@@ -967,8 +1016,10 @@ export default function App() {
       const editDl = String(details?.registrationEditDeadline || '').trim();
       const regDlMs = parseDeadlineMs(regDl);
       const editDlMs = parseDeadlineMs(editDl);
+      const nextEnableTableBoard = Boolean(details?.enableTableBoard);
       await updateDoc(doc(db, 'tournaments', activeTournament.id), {
         name,
+        enableTableBoard: nextEnableTableBoard,
         registrationClosed: regClosed,
         registrationEditClosed: editClosed,
         registrationDeadline: regDl,
@@ -983,7 +1034,8 @@ export default function App() {
           registrationDeadline: regDl,
           registrationEditDeadline: editDl,
           registrationDeadlineMs: regDlMs,
-          registrationEditDeadlineMs: editDlMs
+          registrationEditDeadlineMs: editDlMs,
+          enableTableBoard: nextEnableTableBoard
         },
         updatedAt: Date.now()
       });
@@ -1466,6 +1518,20 @@ export default function App() {
         setSyncStatus('saved');
         if (!deniedReason) {
           showSaveToast(t('savedToastMsg'));
+          const isCompletedScore = String(s1 ?? '') !== '' || String(s2 ?? '') !== '';
+          if (
+            isCompletedScore &&
+            (activeTournament?.enableTableBoard || activeTournament?.details?.enableTableBoard)
+          ) {
+            notifyTableBoardMatchFinished({
+              db,
+              tournamentId: tourneyId,
+              matchKey: makeLegacyIndLeagueMatchKey(sessionId, matchId),
+              scoreA: String(s1 ?? ''),
+              scoreB: String(s2 ?? ''),
+              actorName: scorerDisplayName || '시스템'
+            }).catch(() => {});
+          }
         } else if (deniedReason === 'auto') {
           showNotice(
             t('matchScoreLockedTitle'),
@@ -1999,7 +2065,11 @@ export default function App() {
       refreshActiveTournament,
       tourneyRefreshing,
       lastTourneySyncAt,
-      showSaveToast
+      showSaveToast,
+      isTableBoardEnabled,
+      tableBoardData,
+      tableLookupMap,
+      tableBoardHasTwoFloors
     }),
     [
       activeTournament,
@@ -2032,7 +2102,11 @@ export default function App() {
       refreshActiveTournament,
       tourneyRefreshing,
       lastTourneySyncAt,
-      showSaveToast
+      showSaveToast,
+      isTableBoardEnabled,
+      tableBoardData,
+      tableLookupMap,
+      tableBoardHasTwoFloors
     ]
   );
 
@@ -2669,6 +2743,9 @@ export default function App() {
       if (nextTab !== 'play') {
         setPlayMenuCollapsed(false);
       }
+      if (nextTab !== 'tableBoard') {
+        setTableBoardScoreboardMode(false);
+      }
       if (nextTab === 'play') {
         // v10-3: 단체전·오픈 대회는 대회보기 클릭 시 편성된 부서 통합 화면으로 바로 직행
         setPlaySubView(isEnhancedTournament ? 'teamDivision' : 'hub');
@@ -2680,6 +2757,7 @@ export default function App() {
       setActiveTourneyTab('overview');
       setPlaySubView('hub');
       setPlayMenuCollapsed(false);
+      setTableBoardScoreboardMode(false);
     };
 
     // 메뉴 1: 메인 (대회 현황 페이지)
@@ -2840,6 +2918,40 @@ export default function App() {
           onSelectTab={handleSelectTopTab}
           onBackToList={handleBackToTournamentList}
         />
+      );
+    }
+
+    // 메뉴 4-B: 테이블 현황 관리 (코트 배정판 · 전광판 · 자동 호출)
+    if (
+      activeTourneyTab === 'tableBoard' &&
+      Boolean(activeTournament?.enableTableBoard || activeTournament?.details?.enableTableBoard)
+    ) {
+      return (
+        <View style={styles.screenContainer}>
+          {!tableBoardScoreboardMode && (
+            <TournamentTopNavBar
+              activeTab="tableBoard"
+              onSelectTab={handleSelectTopTab}
+              onBackToList={handleBackToTournamentList}
+              tournamentName={activeTournament.name}
+              pendingCount={isAdmin ? pendingCount : 0}
+              isEnhancedTournament={isEnhancedTournament}
+              enableTableBoard={true}
+            />
+          )}
+          <TableBoardScreen
+            db={db}
+            tournament={activeTournament}
+            groupAssignmentsMap={groupAssignmentsMap}
+            isAdmin={isAdmin}
+            isStaffScorer={isStaffScorer}
+            actorName={scorerDisplayName || userProfileName || '운영자'}
+            shouldUseLiveSync={shouldUseLiveSync}
+            lastTourneySyncAt={lastTourneySyncAt}
+            scoreboardMode={tableBoardScoreboardMode}
+            onToggleScoreboardMode={() => setTableBoardScoreboardMode((v) => !v)}
+          />
+        </View>
       );
     }
 

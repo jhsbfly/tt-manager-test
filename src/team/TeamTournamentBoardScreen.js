@@ -50,6 +50,12 @@ import {
   bulkLockGroupMatchesTransaction,
   updateTournamentAutoLockMinutes,
 } from './firestoreOptimizedUtils';
+import {
+  notifyTableBoardMatchFinished,
+  makeTeamLeagueMatchKey,
+  makeTeamKnockoutMatchKey,
+  formatTableBadgeText,
+} from './tableBoardUtils';
 
 const formatClock = (ms) => {
   const d = new Date(ms);
@@ -129,6 +135,8 @@ export default function TeamTournamentBoardScreen({
   setPinSession: setExternalPinSession = null,
   onPrintLeagueSheet = null,
   onPrintMatchOrder = null,
+  tableLookupMap = {},
+  tableBoardHasTwoFloors = false,
   menuCollapsed = false,
   onToggleMenuCollapsed = null,
 }) {
@@ -498,6 +506,29 @@ export default function TeamTournamentBoardScreen({
         formatId,
       });
     }
+    if (
+      (savedMatch?.status === 'finished' || Boolean(savedMatch?.winnerTeamId)) &&
+      (tournament?.enableTableBoard || tournament?.details?.enableTableBoard)
+    ) {
+      const mk =
+        modalTarget.mode === 'league'
+          ? makeTeamLeagueMatchKey(structureId, savedMatch.matchId)
+          : makeTeamKnockoutMatchKey(structureId, modalTarget.roundIdx, modalTarget.matchIdx);
+      const winName = savedMatch?.winnerTeamId
+        ? savedMatch.winnerTeamId === savedMatch.teamAId
+          ? savedMatch.teamAName
+          : savedMatch.teamBName
+        : '';
+      notifyTableBoardMatchFinished({
+        db,
+        tournamentId,
+        matchKey: mk,
+        scoreA: String(savedMatch.teamScoreA ?? 0),
+        scoreB: String(savedMatch.teamScoreB ?? 0),
+        winnerLabel: winName,
+        actorName: userScope?.displayName || '시스템',
+      }).catch(() => {});
+    }
     showToast('✓ 경기 점수가 안전하게 저장되었습니다.');
   };
 
@@ -658,9 +689,17 @@ export default function TeamTournamentBoardScreen({
           userScope.role === ROLES.PIN_PLAYER &&
           ((m.teamAId && userScope.myTeamIds?.includes?.(m.teamAId)) ||
             (m.teamBId && userScope.myTeamIds?.includes?.(m.teamBId)));
+        const koKey = structureId ? makeTeamKnockoutMatchKey(structureId, rIdx, mIdx) : '';
+        const koTblInfo = !m.isBye && koKey ? tableLookupMap[koKey] : null;
+        const koTblLabel = formatTableBadgeText(koTblInfo, tableBoardHasTwoFloors, {
+          includeQueue: true,
+          forPrint: false,
+        });
 
         return {
           id: m.matchId || `tko-${rIdx}-${mIdx}`,
+          tableLabel: koTblLabel,
+          tableStatus: koTblInfo?.status || '',
           p1Name: aParsed.main || (m.isBye ? '부전승' : '대기'),
           p1Sub: aParsed.sub,
           p2Name: bParsed.main || (m.isBye ? '부전승' : '대기'),
@@ -686,7 +725,7 @@ export default function TeamTournamentBoardScreen({
         };
       }),
     }));
-  }, [bracketRounds, autoLockMinutes, nowMs, userScope]);
+  }, [bracketRounds, autoLockMinutes, nowMs, userScope, structureId, tableLookupMap, tableBoardHasTwoFloors]);
 
   const teamChampionName = useMemo(() => {
     if (!Array.isArray(bracketRounds) || bracketRounds.length === 0) return '';
@@ -1153,6 +1192,12 @@ export default function TeamTournamentBoardScreen({
 
                 {groupMatches.map((m) => {
                   const lockSt = getMatchLockStatus(m, autoLockMinutes, nowMs);
+                  const teamMk = structureId ? makeTeamLeagueMatchKey(structureId, m.matchId) : '';
+                  const teamTblInfo = teamMk ? tableLookupMap[teamMk] : null;
+                  const teamTblLabel = formatTableBadgeText(teamTblInfo, tableBoardHasTwoFloors, {
+                    includeQueue: true,
+                    forPrint: false,
+                  });
                   return (
                     <View
                       key={m.matchId}
@@ -1162,21 +1207,37 @@ export default function TeamTournamentBoardScreen({
                         m.isVoid && { opacity: 0.5, backgroundColor: '#F3F4F6' },
                       ]}
                     >
-                      {/* v9-1: 카드 상단 실시간 잠금 상태 배지 + 운영자 개별 잠금/해제 버튼 */}
-                      {(lockSt.badgeText !== '' || userScope.canManageExceptions) && !m.isVoid && (
+                      {/* v9-1 + v11.2: 카드 상단 배정 테이블 뱃지 + 잠금 상태 + 운영자 개별 잠금/해제 버튼 */}
+                      {(lockSt.badgeText !== '' || userScope.canManageExceptions || Boolean(teamTblLabel)) && !m.isVoid && (
                         <View style={styles.matchTopMeta}>
-                          <Text
-                            style={[
-                              styles.lockBadgeTxt,
-                              lockSt.isLocked
-                                ? styles.lockBadgeRed
-                                : lockSt.mode === 'manual_unlocked'
-                                ? styles.lockBadgeGreen
-                                : styles.lockBadgeAmber,
-                            ]}
-                          >
-                            {lockSt.badgeText || '입력 대기'}
-                          </Text>
+                          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            {Boolean(teamTblLabel) && (
+                              <Text
+                                style={[
+                                  styles.tableAssignPill,
+                                  teamTblInfo?.status === 'calling'
+                                    ? styles.tableAssignCalling
+                                    : teamTblInfo?.status === 'playing'
+                                    ? styles.tableAssignPlaying
+                                    : styles.tableAssignQueued,
+                                ]}
+                              >
+                                🏓 {teamTblLabel}
+                              </Text>
+                            )}
+                            <Text
+                              style={[
+                                styles.lockBadgeTxt,
+                                lockSt.isLocked
+                                  ? styles.lockBadgeRed
+                                  : lockSt.mode === 'manual_unlocked'
+                                  ? styles.lockBadgeGreen
+                                  : styles.lockBadgeAmber,
+                              ]}
+                            >
+                              {lockSt.badgeText || '입력 대기'}
+                            </Text>
+                          </View>
 
                           {userScope.canManageExceptions && (
                             <TouchableOpacity
@@ -1342,13 +1403,24 @@ export default function TeamTournamentBoardScreen({
         }
         onPrintOrder={
           onPrintMatchOrder
-            ? (draftMatch) =>
+            ? (draftMatch) => {
+                const mk =
+                  modalTarget?.mode === 'knockout'
+                    ? makeTeamKnockoutMatchKey(structureId, modalTarget.roundIdx, modalTarget.matchIdx)
+                    : makeTeamLeagueMatchKey(structureId, draftMatch.matchId);
+                const tblTxt = formatTableBadgeText(
+                  mk ? tableLookupMap[mk] : null,
+                  tableBoardHasTwoFloors,
+                  { includeQueue: false, forPrint: true }
+                );
                 onPrintMatchOrder(
                   draftMatch,
                   modalTarget?.roundLabel || '단체전',
                   teamMap[draftMatch.teamAId]?.members || [],
-                  teamMap[draftMatch.teamBId]?.members || []
-                )
+                  teamMap[draftMatch.teamBId]?.members || [],
+                  tblTxt
+                );
+              }
             : null
         }
         onClose={() => setModalTarget(null)}
@@ -1504,6 +1576,10 @@ const styles = StyleSheet.create({
   matchCardWrap: { borderRadius: 8, backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', marginBottom: 8, overflow: 'hidden' },
   matchRowFinished: { backgroundColor: '#EFF6FF', borderColor: '#93C5FD' },
   matchTopMeta: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 10, paddingVertical: 5, borderBottomWidth: 1, borderColor: 'rgba(148,163,184,0.25)', backgroundColor: 'rgba(255,255,255,0.65)' },
+  tableAssignPill: { fontSize: 10.5, fontWeight: '800', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, overflow: 'hidden' },
+  tableAssignCalling: { backgroundColor: '#FFEDD5', color: '#C2410C' },
+  tableAssignPlaying: { backgroundColor: '#DBEAFE', color: '#1D4ED8' },
+  tableAssignQueued: { backgroundColor: '#E2E8F0', color: '#475569' },
   lockBadgeTxt: { fontSize: 11, fontWeight: '700' },
   lockBadgeRed: { color: '#DC2626' },
   lockBadgeGreen: { color: '#16A34A' },

@@ -2,6 +2,13 @@
 import { TEAM_MATCH_FORMATS, getGradeLabel } from './teamDivisionUtils';
 import { calculateStandingsWithExceptions } from './dayOfExceptionUtils';
 import { printHtmlDocument } from './printDriver';
+import {
+  CELL_TYPES,
+  PHASE_META,
+  makeTeamLeagueMatchKey,
+  formatTableBadgeText,
+  resolveGroupTableLabel,
+} from './tableBoardUtils';
 
 export { printHtmlDocument };
 
@@ -280,7 +287,7 @@ const renderSlashSetCellHtml = (isSkipped = false) => {
   `;
 };
 
-const renderLeagueMatchCardHtml = (match, seqNum, cardMeta = '') => {
+const renderLeagueMatchCardHtml = (match, seqNum, cardMeta = '', assignedTableLabel = '') => {
   const isFinished = match.status === 'finished' || match.isVoid;
   const headerClass = match.isVoid
     ? 'match-card-header void-bg'
@@ -343,8 +350,14 @@ const renderLeagueMatchCardHtml = (match, seqNum, cardMeta = '') => {
           &nbsp;<span class="score-box">${scoreLabel}</span>&nbsp;
           ${esc(match.teamBName)}
         </span>
-        <span style="font-size: 10px; font-weight: 500; color: #4B5563;">
-          ${isFinished ? '완료' : '탁구대: ( &nbsp;&nbsp;&nbsp; )'}
+        <span style="font-size: 10px; font-weight: 700; color: ${assignedTableLabel ? '#1D4ED8' : '#4B5563'};">
+          ${
+            assignedTableLabel
+              ? `🏓 탁구대: ${esc(assignedTableLabel)}${isFinished ? ' (완료)' : ''}`
+              : isFinished
+              ? '완료'
+              : '탁구대: ( &nbsp;&nbsp;&nbsp; )'
+          }
         </span>
       </div>
       <table>
@@ -380,6 +393,8 @@ export const buildGroupLeagueScorecardsHtml = ({
   groups = [],
   leagueMatches = [],
   targetGroupId = null,
+  tableLookupMap = {},
+  hasTwoFloors = false,
 }) => {
   const formatId = structure?.teamConfig?.formatId || 'BO3_SSS';
   const formatMeta = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
@@ -418,9 +433,28 @@ export const buildGroupLeagueScorecardsHtml = ({
         })
         .join('');
 
-      const cardMeta = `${esc(tournamentTitle)} · ${esc(structure?.name || '단체전')} · ${esc(group.groupName)}`;
+      const sid = structure?.structureId || '';
+      const groupMatchKeys = groupMatches.map((m) =>
+        sid ? makeTeamLeagueMatchKey(sid, m.matchId) : ''
+      );
+      const groupTableLabel = resolveGroupTableLabel(
+        groupMatchKeys,
+        tableLookupMap,
+        hasTwoFloors
+      );
+      const cardMeta = `${esc(tournamentTitle)} · ${esc(structure?.name || '단체전')} · ${esc(group.groupName)}${
+        groupTableLabel ? ` · 🏓 ${esc(groupTableLabel)}` : ''
+      }`;
       const matchesHtml = groupMatches
-        .map((m, idx) => renderLeagueMatchCardHtml(m, idx + 1, cardMeta))
+        .map((m, idx) => {
+          const mk = groupMatchKeys[idx];
+          const tblTxt = formatTableBadgeText(
+            mk ? tableLookupMap[mk] : null,
+            hasTwoFloors,
+            { includeQueue: true, forPrint: true }
+          );
+          return renderLeagueMatchCardHtml(m, idx + 1, cardMeta, tblTxt);
+        })
         .join('');
 
       return `
@@ -435,7 +469,9 @@ export const buildGroupLeagueScorecardsHtml = ({
                 ${tournamentDate ? ` · 일자: ${esc(tournamentDate)}` : ''}
               </div>
             </div>
-            <div class="group-badge">${esc(group.groupName)} (${entries.length}팀)</div>
+            <div class="group-badge">${esc(group.groupName)} (${entries.length}팀)${
+              groupTableLabel ? ` · ${esc(groupTableLabel)}` : ''
+            }</div>
           </div>
 
           <table>
@@ -481,6 +517,7 @@ export const buildMatchOrderAndScorecardHtml = ({
   roundLabel = '예선 리그',
   teamAMembers = [],
   teamBMembers = [],
+  assignedTableLabel = '',
 }) => {
   const formatId = match?.formatId || structure?.teamConfig?.formatId || 'BO3_SSS';
   const formatMeta = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
@@ -582,7 +619,11 @@ export const buildMatchOrderAndScorecardHtml = ({
         <h1 class="doc-title" style="font-size: 14px;">${esc(tournamentTitle)} · ${esc(structure?.name)} · ${esc(roundLabel)}</h1>
         <div class="doc-sub">${esc(formatMeta.label)} (경기 시작 전 작성 후 절취 제출)</div>
       </div>
-      <div class="group-badge" style="font-size: 12px;">탁구대 No. ( &nbsp;&nbsp; )</div>
+      <div class="group-badge" style="font-size: 12px;">${
+        assignedTableLabel
+          ? `🏓 탁구대: ${esc(assignedTableLabel)}`
+          : '탁구대 No. ( &nbsp;&nbsp; )'
+      }</div>
     </div>
 
     <div class="order-grid">
@@ -596,7 +637,9 @@ export const buildMatchOrderAndScorecardHtml = ({
       <div>
         <div style="font-size: 10.5px; font-weight: 700; color: #475569; margin-bottom: 2px;">🏆 ${esc(tournamentTitle)}</div>
         <h2 class="doc-title">공식 단체전 경기 기록지 ${renderMatchStatusBadge(match)}</h2>
-        <div class="doc-sub">경기: <strong>${esc(structure?.name)}</strong> · 조/라운드: <strong>${esc(roundLabel)}</strong> · ${esc(formatMeta.label)} · 탁구대: ( &nbsp;&nbsp; )</div>
+        <div class="doc-sub">경기: <strong>${esc(structure?.name)}</strong> · 조/라운드: <strong>${esc(roundLabel)}</strong> · ${esc(formatMeta.label)} · 탁구대: <strong>${
+          assignedTableLabel ? esc(assignedTableLabel) : '( &nbsp;&nbsp; )'
+        }</strong></div>
       </div>
       <div style="font-size: 13px; font-weight: 800; color: #1E3A8A;">
         ${esc(match?.teamAName)} &nbsp;[&nbsp;${match?.status === 'pending' ? '&nbsp;&nbsp;' : match?.teamScoreA}&nbsp;]&nbsp; : &nbsp;[&nbsp;${match?.status === 'pending' ? '&nbsp;&nbsp;' : match?.teamScoreB}&nbsp;]&nbsp; ${esc(match?.teamBName)}
@@ -665,5 +708,134 @@ export const buildMatchOrderAndScorecardHtml = ({
     </div>
   </div>
 </body>
+</html>`;
+};
+
+// =========================================================
+// 본부석 및 코트 부착용 '테이블별 경기 진행 순서표' A4 인쇄 HTML
+// =========================================================
+export const buildTableSchedulePrintHtml = ({
+  tournamentTitle = '탁구대회',
+  tournamentDate = '',
+  boardData = null,
+  liveMatchByKey = {},
+}) => {
+  const floors = Array.isArray(boardData?.floors) ? boardData.floors : [];
+  const hasTwoFloors = floors.length > 1;
+  const activeTables = [];
+
+  floors.forEach((fl) => {
+    (fl.cells || []).forEach((cell) => {
+      if (cell.type !== CELL_TYPES.TABLE || cell.status === 'disabled') return;
+      activeTables.push({
+        floor: fl.floor,
+        floorName: fl.name || `${fl.floor}층`,
+        cell,
+      });
+    });
+  });
+
+  const chunks = [];
+  for (let i = 0; i < activeTables.length; i += 4) {
+    chunks.push(activeTables.slice(i, i + 4));
+  }
+  if (chunks.length === 0) chunks.push([]);
+
+  const printedAt = new Date().toLocaleTimeString('ko-KR', {
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+
+  const renderMatchLine = (m, orderBadge, isCurrent = false) => {
+    const live = liveMatchByKey?.[m.matchKey];
+    const phaseLbl = PHASE_META[m.phase]?.label || '';
+    const sA = live ? live.scoreA : m.scoreA || '';
+    const sB = live ? live.scoreB : m.scoreB || '';
+    const scoreTxt = sA !== '' || sB !== '' ? `${sA || '0'} : ${sB || '0'}` : '   :   ';
+    return `
+      <tr style="${isCurrent ? 'background:#EFF6FF; font-weight:700;' : ''}">
+        <td style="width:15%; font-weight:800; color:${isCurrent ? '#1D4ED8' : '#475569'};">${esc(orderBadge)}</td>
+        <td style="width:23%; font-size:9.5px; color:#334155;">${esc(phaseLbl)}<br/>${esc(m.groupName || '')}</td>
+        <td style="width:44%; text-align:left; font-size:11px; font-weight:700;">${esc(m.sideA)} <span style="color:#64748B; font-weight:500;">vs</span> ${esc(m.sideB)}</td>
+        <td style="width:18%; font-weight:800; color:#1E3A8A;">${esc(scoreTxt)}</td>
+      </tr>
+    `;
+  };
+
+  const pagesHtml = chunks
+    .map((pageItems, pIdx) => {
+      const cardsHtml = pageItems
+        .map(({ floorName, cell }) => {
+          const tblLabel = `${hasTwoFloors ? `${floorName} · ` : ''}${cell.label || `${cell.tableNo}번`}`;
+          const rows = [];
+          if (cell.currentMatch) {
+            const stTxt =
+              cell.status === 'calling'
+                ? '호출'
+                : cell.status === 'playing'
+                ? '진행'
+                : '완료';
+            rows.push(renderMatchLine(cell.currentMatch, stTxt, true));
+          }
+          (cell.queue || []).forEach((qm, qIdx) => {
+            rows.push(renderMatchLine(qm, `대기${qIdx + 1}`, false));
+          });
+          if (rows.length === 0) {
+            rows.push(
+              `<tr><td colspan="4" style="padding:18px; color:#94A3B8;">배정된 경기 없음 (대기 테이블)</td></tr>`
+            );
+          }
+
+          return `
+            <div class="avoid-break" style="border:1.5px solid #1E3A8A; border-radius:8px; overflow:hidden; background:#FFF;">
+              <div style="background:#1E3A8A; color:#FFF; padding:6px 10px; display:flex; justify-content:space-between; align-items:center;">
+                <span style="font-size:13px; font-weight:800;">🏓 ${esc(tblLabel)}</span>
+                <span style="font-size:10px; color:#BFDBFE;">${
+                  cell.zoneTag ? `전담: ${esc(PHASE_META[cell.zoneTag]?.label || cell.zoneTag)}` : `예정 ${rows.length}경기`
+                }</span>
+              </div>
+              <table style="margin-bottom:0;">
+                <thead>
+                  <tr>
+                    <th>순서</th>
+                    <th>종목 · 조</th>
+                    <th>대진 (선수 / 팀)</th>
+                    <th>점수</th>
+                  </tr>
+                </thead>
+                <tbody>${rows.join('')}</tbody>
+              </table>
+            </div>
+          `;
+        })
+        .join('');
+
+      return `
+        <div class="page">
+          <div class="doc-header">
+            <div>
+              <h1 class="doc-title">🏓 ${esc(tournamentTitle)} — 테이블별 경기 진행 순서표</h1>
+              <div class="doc-sub">
+                ${tournamentDate ? `대회일자: ${esc(tournamentDate)} · ` : ''}출력시각: ${esc(printedAt)} · 활성 테이블 총 ${activeTables.length}대
+              </div>
+            </div>
+            <div class="group-badge">${pIdx + 1} / ${chunks.length}</div>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px;">
+            ${cardsHtml || '<div style="grid-column:1/-1; text-align:center; padding:30px; color:#64748B;">출력할 활성 테이블이 없습니다.</div>'}
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+
+  return `<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <title>${esc(tournamentTitle)} 테이블별 진행 순서표</title>
+  <style>${COMMON_PRINT_CSS}</style>
+</head>
+<body>${pagesHtml}</body>
 </html>`;
 };

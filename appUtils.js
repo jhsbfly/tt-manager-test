@@ -1123,7 +1123,8 @@ export function createDefaultTourneyDetails() {
     registrationDeadline: '',   // 참가신청 자동 마감 일시 ('YYYY-MM-DD HH:mm')
     registrationEditDeadline: '', // 신청조회·수정 자동 마감 일시 ('YYYY-MM-DD HH:mm')
     registrationDeadlineMs: null,
-    registrationEditDeadlineMs: null
+    registrationEditDeadlineMs: null,
+    enableTableBoard: false
   };
 }
 
@@ -1886,6 +1887,7 @@ export const translations = {
     navRegistrationPending: '신청/조회/수정 ({count})',
     navBracketOverview: '전체 대진표 현황',
     navPlay: '대회보기',
+    navTableBoard: '테이블 현황',
     navResults: '대회 결과',
     tourneyDetailDefault: '대회 상세',
     formEditTitle: '✏️ 대회 현황 정보 수정',
@@ -2210,6 +2212,9 @@ export const translations = {
     formAllowSelfScoreDesc: 'ON: 참가 선수가 이름 + 4자리 PIN(또는 휴대폰 뒷 4자리)으로 본인 출전 경기만 점수 입력 가능',
     overviewSelfScoreOn: '🎯 선수 본인 점수입력 허용',
     overviewSelfScoreOff: '🔒 운영진 전용 점수입력',
+    overviewTableBoardOn: '🏓 테이블 현황판 ON',
+    formEnableTableBoardTitle: '🏓 테이블 현황 관리(코트 배정판) 사용',
+    formEnableTableBoardDesc: 'ON: 경기장 테이블 구조도, 경기 매칭·자동 호출, 전광판 현황판 탭을 활성화합니다.',
     regPinLabelEnhanced: '간편인증 PIN (숫자 4자리 · 조회/수정 및 본인 경기 점수 입력용) *',
     regPinAutoHint: '※ 휴대폰 번호를 입력하면 [휴대폰 뒷 4자리 적용] 버튼으로 간편하게 설정할 수 있습니다.',
     leagueSelfScoreToggleTitle: '🎯 참가자 전체 본인 경기 진행자 권한 (리그전)',
@@ -2668,6 +2673,7 @@ export const translations = {
     navRegistrationPending: 'Register / Check ({count})',
     navBracketOverview: 'All Brackets',
     navPlay: 'Live Play',
+    navTableBoard: 'Tables',
     navResults: 'Results',
     tourneyDetailDefault: 'Tournament Details',
     formEditTitle: '✏️ Edit Tournament Info',
@@ -2992,6 +2998,9 @@ export const translations = {
     formAllowSelfScoreDesc: 'ON: Approved players can score their own matches using Name + 4-digit PIN',
     overviewSelfScoreOn: '🎯 Self-Scoring ON',
     overviewSelfScoreOff: '🔒 Staff Scoring Only',
+    overviewTableBoardOn: '🏓 Table Board ON',
+    formEnableTableBoardTitle: '🏓 Enable Table Board (Court Manager)',
+    formEnableTableBoardDesc: 'ON: Enables interactive venue table map, auto-queue calling, and scoreboard view.',
     regPinLabelEnhanced: '4-Digit PIN (For Lookup/Edit & Own Match Scoring) *',
     regPinAutoHint: '※ Enter your phone number and tap [Use Phone Last 4] for quick setup.',
     leagueSelfScoreToggleTitle: '🎯 All Players Own-Match Scorer Permission (League)',

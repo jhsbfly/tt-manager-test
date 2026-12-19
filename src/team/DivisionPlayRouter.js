@@ -17,6 +17,10 @@ import {
 import TeamTournamentBoardScreen from './TeamTournamentBoardScreen';
 import { formatShortPlayerName } from './teamDivisionUtils';
 import {
+  notifyTableBoardMatchFinished,
+  makeIndDivLeagueMatchKey,
+} from './tableBoardUtils';
+import {
   buildGroupLeagueScorecardsHtml,
   buildMatchOrderAndScorecardHtml,
   printHtmlDocument,
@@ -280,6 +284,20 @@ function IndividualDivisionBridge({
         setDivSyncStatus('saved');
         if (!deniedReason) {
           parentCtx.showSaveToast?.(t('savedToastMsg'));
+          const isCompletedScore = String(s1 ?? '') !== '' || String(s2 ?? '') !== '';
+          if (
+            isCompletedScore &&
+            (tournament?.enableTableBoard || tournament?.details?.enableTableBoard)
+          ) {
+            notifyTableBoardMatchFinished({
+              db,
+              tournamentId,
+              matchKey: makeIndDivLeagueMatchKey(structureId, sessionId, matchId),
+              scoreA: String(s1 ?? ''),
+              scoreB: String(s2 ?? ''),
+              actorName: authCtx.scorerDisplayName || '시스템',
+            }).catch(() => {});
+          }
         } else if (deniedReason === 'auto') {
           showNotice(t('matchScoreLockedTitle'), t('matchScoreLockedAlert', { mins: lockMins }));
         } else if (deniedReason === 'manual') {
@@ -600,6 +618,9 @@ export default function DivisionPlayRouter({
   menuCollapsed = false,
   onToggleMenuCollapsed = null,
 }) {
+  const tourneyCtx = useContext(TournamentContext) || {};
+  const tableLookupMap = tourneyCtx.tableLookupMap || {};
+  const tableBoardHasTwoFloors = Boolean(tourneyCtx.tableBoardHasTwoFloors);
   const [forceOpenEmptyInd, setForceOpenEmptyInd] = useState(false);
   const [indStageTab, setIndStageTab] = useState(
     initialViewMode === 'bracket' ? 'tournament' : 'league'
@@ -655,11 +676,19 @@ export default function DivisionPlayRouter({
       groups,
       leagueMatches,
       targetGroupId,
+      tableLookupMap,
+      hasTwoFloors: tableBoardHasTwoFloors,
     });
     await printHtmlDocument(html);
   };
 
-  const handlePrintTeamOrder = async (match, roundLabel, teamAMembers, teamBMembers) => {
+  const handlePrintTeamOrder = async (
+    match,
+    roundLabel,
+    teamAMembers,
+    teamBMembers,
+    assignedTableLabel = ''
+  ) => {
     const html = buildMatchOrderAndScorecardHtml({
       tournamentTitle: tourneyName,
       structure: currentStructure,
@@ -667,6 +696,7 @@ export default function DivisionPlayRouter({
       roundLabel,
       teamAMembers,
       teamBMembers,
+      assignedTableLabel,
     });
     await printHtmlDocument(html);
   };
@@ -753,6 +783,8 @@ export default function DivisionPlayRouter({
           setPinSession={setPinSession}
           onPrintLeagueSheet={handlePrintTeamLeague}
           onPrintMatchOrder={handlePrintTeamOrder}
+          tableLookupMap={tableLookupMap}
+          tableBoardHasTwoFloors={tableBoardHasTwoFloors}
           menuCollapsed={menuCollapsed}
           onToggleMenuCollapsed={onToggleMenuCollapsed}
         />

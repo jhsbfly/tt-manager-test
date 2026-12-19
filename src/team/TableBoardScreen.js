@@ -1,0 +1,2527 @@
+// src/team/TableBoardScreen.js
+// v11.1 경기 진행 테이블 현황 관리(코트 배정판) 화면
+// - 단일 구장(1층) 기본 + 보조구장(2층) 전체 보기(반응형 좌우/상하 분할) 및 층별 확대 탭
+// - 구조도 편집(탁구대/통로/본부석/출입구, 가로·세로·지그재그 넘버링, 구장 프리셋 저장/불러오기)
+// - 완전자동 기본: ① 운영자·진행자 1클릭 [▶ 경기 시작] + ④ 결과 저장 시 자동 다음 경기 호출 + 직전 경기 복구
+// - 개인전(예선/본선) + 단체전(예선/본선) 통합 관리 · 관람자 내 경기 검색 하이라이트 · 전광판 모드
+
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import {
+  View,
+  Text,
+  TextInput,
+  TouchableOpacity,
+  ScrollView,
+  Modal,
+  Switch,
+  ActivityIndicator,
+  Alert,
+  Platform,
+  useWindowDimensions,
+  StyleSheet,
+} from 'react-native';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  setDoc,
+  onSnapshot,
+  runTransaction,
+} from 'firebase/firestore';
+import {
+  CELL_TYPES,
+  TABLE_STATUS,
+  AUTO_ASSIGN_MODES,
+  NUMBERING_MODES,
+  DEFAULT_PHASE_PRIORITY,
+  PHASE_META,
+  TABLE_STATUS_META,
+  createDefaultTableBoardConfig,
+  buildInitialTableBoardData,
+  buildFloorObject,
+  resizeFloorGrid,
+  renumberAllFloors,
+  extractLayoutPreset,
+  applyLayoutPresetToBoard,
+  collectAllTournamentMatches,
+  getBusyPlayerSet,
+  getAssignedMatchKeySet,
+  hasPlayerConflict,
+  sortMatchesByPriority,
+  toMatchSnapshot,
+  appendRecentCall,
+  autoFillIdleTables,
+  sanitizeTableBoardForFirestore,
+} from './tableBoardUtils';
+import { buildTableSchedulePrintHtml, printHtmlDocument } from './teamPrintUtils';
+
+const notify = (title, msg) => {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    window.alert(`${title}\n\n${msg}`);
+  } else {
+    Alert.alert(title, msg);
+  }
+};
+
+const askConfirm = (title, msg, onYes) => {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    if (window.confirm(`${title}\n\n${msg}`)) onYes();
+  } else {
+    Alert.alert(title, msg, [
+      { text: '취소', style: 'cancel' },
+      { text: '확인', style: 'destructive', onPress: onYes },
+    ]);
+  }
+};
+
+const formatElapsed = (startMs, nowMs) => {
+  if (!startMs) return '';
+  const diffSec = Math.max(0, Math.floor((nowMs - startMs) / 1000));
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 1) return '방금';
+  if (mins < 60) return `${mins}분`;
+  const hrs = Math.floor(mins / 60);
+  const rem = mins % 60;
+  return `${hrs}시간 ${rem}분`;
+};
+
+const formatClockShort = (ms) => {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+const AUTO_MODE_LABELS = {
+  [AUTO_ASSIGN_MODES.FULL_AUTO]: '완전자동',
+  [AUTO_ASSIGN_MODES.SEMI_AUTO]: '반자동',
+  [AUTO_ASSIGN_MODES.MANUAL]: '수동',
+};
+
+const CELL_TYPE_CYCLE = [
+  CELL_TYPES.TABLE,
+  CELL_TYPES.AISLE,
+  CELL_TYPES.HQ,
+  CELL_TYPES.ENTRANCE,
+];
+
+const PRIORITY_PRESETS = [
+  {
+    id: 'ind_first',
+    label: '개인전 우선 (예선→본선→단체)',
+    order: ['ind_league', 'ind_knockout', 'team_league', 'team_knockout'],
+  },
+  {
+    id: 'team_first',
+    label: '단체전 우선 (예선→본선→개인)',
+    order: ['team_league', 'team_knockout', 'ind_league', 'ind_knockout'],
+  },
+  {
+    id: 'league_first',
+    label: '예선 리그 우선 (개인→단체→본선)',
+    order: ['ind_league', 'team_league', 'ind_knockout', 'team_knockout'],
+  },
+  {
+    id: 'ko_first',
+    label: '본선 토너먼트 우선 (개인→단체)',
+    order: ['ind_knockout', 'team_knockout', 'ind_league', 'team_league'],
+  },
+];
+
+export default function TableBoardScreen({
+  db,
+  tournament,
+  groupAssignmentsMap = {},
+  isAdmin = false,
+  isStaffScorer = false,
+  actorName = '운영자',
+  shouldUseLiveSync = true,
+  lastTourneySyncAt = 0,
+  scoreboardMode = false,
+  onToggleScoreboardMode = null,
+}) {
+  const { width: winWidth } = useWindowDimensions();
+  const isWide = winWidth >= 860;
+  const isClosed = Boolean(tournament?.isClosed);
+  const canManage = Boolean(isAdmin && !isClosed);
+  const canStartMatch = Boolean((isAdmin || isStaffScorer) && !isClosed);
+  const isEnhanced = Array.isArray(tournament?.divisions) && tournament.divisions.length > 0;
+  const tournamentId = tournament?.id;
+
+  // 실시간 데이터 상태
+  const [boardData, setBoardData] = useState(null);
+  const [loadingBoard, setLoadingBoard] = useState(true);
+  const [indDivisionsMap, setIndDivisionsMap] = useState({});
+  const [teamLeaguesMap, setTeamLeaguesMap] = useState({});
+  const [bracketsMap, setBracketsMap] = useState({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [saving, setSaving] = useState(false);
+
+  // 뷰 / 검색 / 필터 상태
+  const [floorViewTab, setFloorViewTab] = useState('all'); // 'all' (기본) | '1' | '2'
+  const [searchQuery, setSearchQuery] = useState('');
+  const [layoutEditMode, setLayoutEditMode] = useState(false);
+  const [editBrush, setEditBrush] = useState('cycle'); // 'cycle' | 'table' | 'aisle' | 'hq' | 'entrance'
+
+  // 테이블 상세 / 경기 배정 모달
+  const [selectedCellInfo, setSelectedCellInfo] = useState(null); // { floor, cellId }
+  const [assignPhaseFilter, setAssignPhaseFilter] = useState('all');
+  const [assignSearch, setAssignSearch] = useState('');
+  const [showGroupEnqueueBox, setShowGroupEnqueueBox] = useState(false);
+  const [showTableMetaEdit, setShowTableMetaEdit] = useState(false);
+  const [draftTableNo, setDraftTableNo] = useState('');
+  const [draftTableLabel, setDraftTableLabel] = useState('');
+  const [draftZoneTag, setDraftZoneTag] = useState('');
+
+  // 구장 프리셋 & 운영 설정 모달
+  const [showPresetModal, setShowPresetModal] = useState(false);
+  const [venuePresets, setVenuePresets] = useState([]);
+  const [newPresetName, setNewPresetName] = useState('');
+  const [showPriorityModal, setShowPriorityModal] = useState(false);
+  const [showWaitingDrawer, setShowWaitingDrawer] = useState(false);
+
+  // 15초마다 경과 시간 타이머 갱신
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // 1) table_board/main 구독 (미존재 시 운영자면 자동 초기화, 관전자면 초기 프리뷰 표시)
+  useEffect(() => {
+    if (!db || !tournamentId) {
+      setLoadingBoard(false);
+      return;
+    }
+    const boardRef = doc(db, 'tournaments', tournamentId, 'table_board', 'main');
+    const fallbackInit = () =>
+      buildInitialTableBoardData(tournament?.tableBoardConfig || createDefaultTableBoardConfig());
+
+    const handleSnap = (snap) => {
+      if (snap.exists()) {
+        setBoardData(snap.data());
+      } else {
+        const init = fallbackInit();
+        setBoardData(init);
+        if (canManage) {
+          setDoc(boardRef, sanitizeTableBoardForFirestore(init)).catch(() => {});
+        }
+      }
+      setLoadingBoard(false);
+    };
+
+    if (!shouldUseLiveSync) {
+      let cancelled = false;
+      setLoadingBoard(true);
+      getDoc(boardRef)
+        .then((snap) => {
+          if (!cancelled) handleSnap(snap);
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setBoardData(fallbackInit());
+            setLoadingBoard(false);
+          }
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const unsub = onSnapshot(
+      boardRef,
+      (snap) => handleSnap(snap),
+      () => {
+        setBoardData(fallbackInit());
+        setLoadingBoard(false);
+      }
+    );
+    return () => unsub();
+  }, [db, tournamentId, shouldUseLiveSync, lastTourneySyncAt, canManage]);
+
+  // 2) 전 종목 경기 데이터 구독 (오픈·다중부서·단체전 서브컬렉션)
+  useEffect(() => {
+    if (!db || !tournamentId || !isEnhanced) {
+      setIndDivisionsMap({});
+      setTeamLeaguesMap({});
+      setBracketsMap({});
+      return;
+    }
+
+    const indCol = collection(db, 'tournaments', tournamentId, 'ind_divisions');
+    const teamCol = collection(db, 'tournaments', tournamentId, 'team_leagues');
+    const brCol = collection(db, 'tournaments', tournamentId, 'brackets');
+
+    const toMap = (snap) => {
+      const m = {};
+      snap.docs.forEach((d) => {
+        m[d.id] = d.data();
+      });
+      return m;
+    };
+
+    if (!shouldUseLiveSync) {
+      let cancelled = false;
+      Promise.all([
+        getDocs(indCol).catch(() => null),
+        getDocs(teamCol).catch(() => null),
+        getDocs(brCol).catch(() => null),
+      ]).then(([iSnap, tSnap, bSnap]) => {
+        if (cancelled) return;
+        if (iSnap) setIndDivisionsMap(toMap(iSnap));
+        if (tSnap) setTeamLeaguesMap(toMap(tSnap));
+        if (bSnap) setBracketsMap(toMap(bSnap));
+      });
+      return () => {
+        cancelled = true;
+      };
+    }
+
+    const unsubI = onSnapshot(indCol, (s) => setIndDivisionsMap(toMap(s)), () => {});
+    const unsubT = onSnapshot(teamCol, (s) => setTeamLeaguesMap(toMap(s)), () => {});
+    const unsubB = onSnapshot(brCol, (s) => setBracketsMap(toMap(s)), () => {});
+    return () => {
+      unsubI();
+      unsubT();
+      unsubB();
+    };
+  }, [db, tournamentId, isEnhanced, shouldUseLiveSync, lastTourneySyncAt]);
+
+  // 3) 구장 프리셋 조회 (프리셋 모달 열릴 때)
+  useEffect(() => {
+    if (!showPresetModal || !db) return;
+    getDoc(doc(db, 'global', 'venuePresets'))
+      .then((snap) => {
+        if (snap.exists() && Array.isArray(snap.data()?.presets)) {
+          setVenuePresets(snap.data().presets);
+        } else {
+          setVenuePresets([]);
+        }
+      })
+      .catch(() => {});
+  }, [showPresetModal, db]);
+
+  // 전체 대회 통합 경기 목록 및 매치 맵
+  const allMatches = useMemo(
+    () =>
+      collectAllTournamentMatches({
+        tournament,
+        indDivisionsMap,
+        teamLeaguesMap,
+        bracketsMap,
+        groupAssignmentsMap,
+      }),
+    [tournament, indDivisionsMap, teamLeaguesMap, bracketsMap, groupAssignmentsMap]
+  );
+
+  const liveMatchByKey = useMemo(() => {
+    const map = {};
+    allMatches.forEach((m) => {
+      map[m.matchKey] = m;
+    });
+    return map;
+  }, [allMatches]);
+
+  // 보드 저장 헬퍼 (트랜잭션 기반 안전 업데이트)
+  const mutateBoard = useCallback(
+    async (mutatorFn) => {
+      if (!db || !tournamentId || isClosed) return false;
+      const boardRef = doc(db, 'tournaments', tournamentId, 'table_board', 'main');
+      setSaving(true);
+      try {
+        await runTransaction(db, async (tx) => {
+          const snap = await tx.get(boardRef);
+          const base = snap.exists()
+            ? snap.data()
+            : boardData ||
+              buildInitialTableBoardData(
+                tournament?.tableBoardConfig || createDefaultTableBoardConfig()
+              );
+          const next = mutatorFn(base);
+          if (!next) return;
+          tx.set(
+            boardRef,
+            sanitizeTableBoardForFirestore({
+              ...next,
+              updatedAt: Date.now(),
+              updatedBy: actorName || '운영자',
+            })
+          );
+        });
+        return true;
+      } catch (err) {
+        notify('저장 오류', err?.message || '테이블 현황 저장 중 오류가 발생했습니다.');
+        return false;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [db, tournamentId, isClosed, boardData, tournament?.tableBoardConfig, actorName]
+  );
+
+  // 파생 통계 및 중복 체크 맵
+  const busyPlayerSet = useMemo(() => getBusyPlayerSet(boardData), [boardData]);
+  const assignedKeySet = useMemo(() => getAssignedMatchKeySet(boardData), [boardData]);
+
+  const unassignedMatches = useMemo(() => {
+    const priority = boardData?.phasePriority || DEFAULT_PHASE_PRIORITY;
+    const raw = allMatches.filter(
+      (m) => m.isPlayable && m.status !== 'finished' && !assignedKeySet.has(m.matchKey)
+    );
+    return sortMatchesByPriority(raw, priority);
+  }, [allMatches, assignedKeySet, boardData?.phasePriority]);
+
+  // 예선 조별 일괄 예약 후보 목록
+  const enqueueableGroups = useMemo(() => {
+    const map = {};
+    unassignedMatches
+      .filter((m) => m.stage === 'league')
+      .forEach((m) => {
+        const key = `${m.phase}::${m.groupId || m.groupName}`;
+        if (!map[key]) {
+          map[key] = {
+            key,
+            phase: m.phase,
+            divisionName: m.divisionName,
+            groupName: m.groupName,
+            matches: [],
+          };
+        }
+        map[key].matches.push(m);
+      });
+    return Object.values(map);
+  }, [unassignedMatches]);
+
+  // 상단 요약 카운트
+  const summaryStats = useMemo(() => {
+    let totalTables = 0;
+    let playing = 0;
+    let calling = 0;
+    let idle = 0;
+    let finishedWait = 0;
+    (boardData?.floors || []).forEach((fl) => {
+      (fl.cells || []).forEach((c) => {
+        if (c.type !== CELL_TYPES.TABLE) return;
+        if (c.status === TABLE_STATUS.DISABLED) return;
+        totalTables += 1;
+        if (c.status === TABLE_STATUS.PLAYING) playing += 1;
+        else if (c.status === TABLE_STATUS.CALLING) calling += 1;
+        else if (c.status === TABLE_STATUS.FINISHED_WAIT) finishedWait += 1;
+        else idle += 1;
+      });
+    });
+    const totalMatches = allMatches.filter((m) => m.isPlayable).length;
+    const doneMatches = allMatches.filter((m) => m.isPlayable && m.status === 'finished').length;
+    return { totalTables, playing, calling, idle, finishedWait, totalMatches, doneMatches };
+  }, [boardData, allMatches]);
+
+  // 관람자·선수 내 경기 검색 결과
+  const searchMatchesSummary = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q || !boardData) return { matchedCellIds: new Set(), hits: [] };
+    const matchedCellIds = new Set();
+    const hits = [];
+
+    (boardData.floors || []).forEach((fl) => {
+      (fl.cells || []).forEach((c) => {
+        if (c.type !== CELL_TYPES.TABLE) return;
+        const tblName = c.label || `${c.tableNo}번`;
+        const floorPrefix = (boardData.floors || []).length > 1 ? `${fl.name} ` : '';
+
+        if (c.currentMatch) {
+          const live = liveMatchByKey[c.currentMatch.matchKey];
+          const text = `${c.currentMatch.sideA} ${c.currentMatch.sideB} ${c.currentMatch.divisionName} ${c.currentMatch.groupName} ${live?.searchText || ''}`.toLowerCase();
+          if (text.includes(q)) {
+            matchedCellIds.add(c.cellId);
+            hits.push({
+              cellId: c.cellId,
+              where: `${floorPrefix}${tblName}`,
+              stateLabel:
+                c.status === TABLE_STATUS.CALLING
+                  ? '🔔 지금 호출 중 (입장하세요)'
+                  : c.status === TABLE_STATUS.PLAYING
+                  ? '🏓 현재 경기 진행 중'
+                  : '✅ 경기 완료',
+              matchText: `${c.currentMatch.sideA} vs ${c.currentMatch.sideB}`,
+            });
+          }
+        }
+
+        (c.queue || []).forEach((qm, qIdx) => {
+          const live = liveMatchByKey[qm.matchKey];
+          const text = `${qm.sideA} ${qm.sideB} ${qm.divisionName} ${qm.groupName} ${live?.searchText || ''}`.toLowerCase();
+          if (text.includes(q)) {
+            matchedCellIds.add(c.cellId);
+            hits.push({
+              cellId: c.cellId,
+              where: `${floorPrefix}${tblName}`,
+              stateLabel: `⏳ 다음 순서 (대기 ${qIdx + 1}번)`,
+              matchText: `${qm.sideA} vs ${qm.sideB}`,
+            });
+          }
+        });
+      });
+    });
+
+    return { matchedCellIds, hits };
+  }, [searchQuery, boardData, liveMatchByKey]);
+
+  // 현재 선택된 셀 객체
+  const selectedCellObj = useMemo(() => {
+    if (!selectedCellInfo || !boardData) return null;
+    const fl = (boardData.floors || []).find((f) => f.floor === selectedCellInfo.floor);
+    if (!fl) return null;
+    const cell = (fl.cells || []).find((c) => c.cellId === selectedCellInfo.cellId);
+    return cell ? { floorObj: fl, cell } : null;
+  }, [selectedCellInfo, boardData]);
+
+  // =========================================================
+  // 핵심 액션 핸들러
+  // =========================================================
+
+  // ① 운영자·진행자 1클릭 [▶ 경기 시작] (호출 중 -> 진행 중)
+  const handleOneClickStartMatch = async (floorNum, cellId) => {
+    if (!canStartMatch) return;
+    await mutateBoard((base) => {
+      const now = Date.now();
+      return {
+        ...base,
+        floors: (base.floors || []).map((fl) => {
+          if (fl.floor !== floorNum) return fl;
+          return {
+            ...fl,
+            cells: (fl.cells || []).map((c) => {
+              if (c.cellId !== cellId) return c;
+              if (!c.currentMatch) return c;
+              return {
+                ...c,
+                status: TABLE_STATUS.PLAYING,
+                startedAt: now,
+              };
+            }),
+          };
+        }),
+      };
+    });
+  };
+
+  // 수동으로 현재 경기 종료 처리 & 다음 대기열 호출
+  const handleManualFinishAndNext = async (floorNum, cellId) => {
+    if (!canStartMatch) return;
+    await mutateBoard((base) => {
+      const now = Date.now();
+      let nextGlobalQueue = [...(base.globalQueue || [])];
+      let nextRecentCalls = [...(base.recentCalls || [])];
+      const busySet = getBusyPlayerSet(base, cellId);
+      const assignedKeys = getAssignedMatchKeySet(base);
+
+      const nextFloors = (base.floors || []).map((fl) => {
+        if (fl.floor !== floorNum) return fl;
+        return {
+          ...fl,
+          cells: (fl.cells || []).map((c) => {
+            if (c.cellId !== cellId) return c;
+            const lastFin = c.currentMatch
+              ? { ...c.currentMatch, finishedAt: now }
+              : c.lastFinishedMatch;
+            if (c.currentMatch?.matchKey) assignedKeys.delete(c.currentMatch.matchKey);
+
+            // 1순위: 테이블 전용 대기열
+            const cellQ = [...(c.queue || [])];
+            const qIdx = cellQ.findIndex((q) => {
+              const live = liveMatchByKey[q.matchKey];
+              if (live?.status === 'finished') return false;
+              return !hasPlayerConflict(q, busySet);
+            });
+            if (qIdx >= 0) {
+              const nextM = cellQ.splice(qIdx, 1)[0];
+              nextRecentCalls = appendRecentCall(nextRecentCalls, c, fl, nextM, now);
+              return {
+                ...c,
+                status: TABLE_STATUS.CALLING,
+                currentMatch: nextM,
+                calledAt: now,
+                startedAt: null,
+                queue: cellQ,
+                lastFinishedMatch: lastFin,
+              };
+            }
+
+            // 2순위: 공용 대기열(globalQueue)
+            if ((base.autoAssignMode || AUTO_ASSIGN_MODES.FULL_AUTO) !== AUTO_ASSIGN_MODES.MANUAL) {
+              const gIdx = nextGlobalQueue.findIndex((q) => {
+                if (!q || assignedKeys.has(q.matchKey)) return false;
+                const live = liveMatchByKey[q.matchKey];
+                if (live?.status === 'finished') return false;
+                if (hasPlayerConflict(q, busySet)) return false;
+                if (c.zoneTag) return q.phase === c.zoneTag || q.structureId === c.zoneTag;
+                return true;
+              });
+              if (gIdx >= 0) {
+                const nextM = nextGlobalQueue.splice(gIdx, 1)[0];
+                nextRecentCalls = appendRecentCall(nextRecentCalls, c, fl, nextM, now);
+                return {
+                  ...c,
+                  status: TABLE_STATUS.CALLING,
+                  currentMatch: nextM,
+                  calledAt: now,
+                  startedAt: null,
+                  lastFinishedMatch: lastFin,
+                };
+              }
+            }
+
+            return {
+              ...c,
+              status: TABLE_STATUS.IDLE,
+              currentMatch: null,
+              calledAt: null,
+              startedAt: null,
+              lastFinishedMatch: lastFin,
+            };
+          }),
+        };
+      });
+
+      return {
+        ...base,
+        floors: nextFloors,
+        globalQueue: nextGlobalQueue,
+        recentCalls: nextRecentCalls,
+      };
+    });
+  };
+
+  // 직전 경기 복구 안전장치 (오입력으로 조기 종료되었을 때 원상 복구)
+  const handleUndoLastFinished = async (floorNum, cellId) => {
+    if (!canManage) return;
+    await mutateBoard((base) => {
+      const now = Date.now();
+      return {
+        ...base,
+        floors: (base.floors || []).map((fl) => {
+          if (fl.floor !== floorNum) return fl;
+          return {
+            ...fl,
+            cells: (fl.cells || []).map((c) => {
+              if (c.cellId !== cellId || !c.lastFinishedMatch) return c;
+              const pushedBackQueue = c.currentMatch
+                ? [c.currentMatch, ...(c.queue || [])]
+                : [...(c.queue || [])];
+              return {
+                ...c,
+                status: TABLE_STATUS.PLAYING,
+                currentMatch: c.lastFinishedMatch,
+                startedAt: now,
+                queue: pushedBackQueue,
+                lastFinishedMatch: null,
+              };
+            }),
+          };
+        }),
+      };
+    });
+  };
+
+  // 테이블 비우기
+  const handleClearTable = async (floorNum, cellId) => {
+    if (!canManage) return;
+    await mutateBoard((base) => ({
+      ...base,
+      floors: (base.floors || []).map((fl) => {
+        if (fl.floor !== floorNum) return fl;
+        return {
+          ...fl,
+          cells: (fl.cells || []).map((c) => {
+            if (c.cellId !== cellId) return c;
+            return {
+              ...c,
+              status: TABLE_STATUS.IDLE,
+              currentMatch: null,
+              calledAt: null,
+              startedAt: null,
+            };
+          }),
+        };
+      }),
+    }));
+  };
+
+  // 특정 테이블에 경기 즉시 배정 또는 대기열 추가
+  const handleAssignMatchToTable = async (floorNum, cellId, matchObj, mode = 'now') => {
+    if (!canManage || !matchObj) return;
+    const snap = toMatchSnapshot(matchObj);
+    await mutateBoard((base) => {
+      const now = Date.now();
+      let nextRecentCalls = [...(base.recentCalls || [])];
+      const nextGlobalQueue = (base.globalQueue || []).filter((q) => q?.matchKey !== snap.matchKey);
+
+      const nextFloors = (base.floors || []).map((fl) => {
+        if (fl.floor !== floorNum) return fl;
+        return {
+          ...fl,
+          cells: (fl.cells || []).map((c) => {
+            if (c.cellId !== cellId) return c;
+            if (mode === 'now' || !c.currentMatch) {
+              nextRecentCalls = appendRecentCall(nextRecentCalls, c, fl, snap, now);
+              return {
+                ...c,
+                status: TABLE_STATUS.CALLING,
+                currentMatch: snap,
+                calledAt: now,
+                startedAt: null,
+              };
+            }
+            const nextQueue = [...(c.queue || []).filter((q) => q.matchKey !== snap.matchKey), snap];
+            return { ...c, queue: nextQueue };
+          }),
+        };
+      });
+
+      return {
+        ...base,
+        floors: nextFloors,
+        globalQueue: nextGlobalQueue,
+        recentCalls: nextRecentCalls,
+      };
+    });
+  };
+
+  // 조 전체 경기를 특정 테이블 대기열에 일괄 예약
+  const handleEnqueueGroupToTable = async (floorNum, cellId, groupMatches = []) => {
+    if (!canManage || groupMatches.length === 0) return;
+    const snaps = groupMatches.map(toMatchSnapshot);
+    const snapKeySet = new Set(snaps.map((s) => s.matchKey));
+
+    await mutateBoard((base) => {
+      const now = Date.now();
+      let nextRecentCalls = [...(base.recentCalls || [])];
+      const nextGlobalQueue = (base.globalQueue || []).filter((q) => !snapKeySet.has(q?.matchKey));
+
+      const nextFloors = (base.floors || []).map((fl) => {
+        if (fl.floor !== floorNum) return fl;
+        return {
+          ...fl,
+          cells: (fl.cells || []).map((c) => {
+            if (c.cellId !== cellId) return c;
+            const existingQ = (c.queue || []).filter((q) => !snapKeySet.has(q.matchKey));
+            if (!c.currentMatch && c.status === TABLE_STATUS.IDLE) {
+              const [first, ...rest] = snaps;
+              nextRecentCalls = appendRecentCall(nextRecentCalls, c, fl, first, now);
+              return {
+                ...c,
+                status: TABLE_STATUS.CALLING,
+                currentMatch: first,
+                calledAt: now,
+                startedAt: null,
+                queue: [...existingQ, ...rest],
+              };
+            }
+            return {
+              ...c,
+              queue: [...existingQ, ...snaps],
+            };
+          }),
+        };
+      });
+
+      return {
+        ...base,
+        floors: nextFloors,
+        globalQueue: nextGlobalQueue,
+        recentCalls: nextRecentCalls,
+      };
+    });
+    setShowGroupEnqueueBox(false);
+    notify('일괄 예약 완료', `${snaps.length}경기가 해당 테이블 순서에 배정되었습니다.`);
+  };
+
+  // 테이블 대기열 순서 이동 / 삭제
+  const handleUpdateTableQueue = async (floorNum, cellId, action, idx) => {
+    if (!canManage) return;
+    await mutateBoard((base) => ({
+      ...base,
+      floors: (base.floors || []).map((fl) => {
+        if (fl.floor !== floorNum) return fl;
+        return {
+          ...fl,
+          cells: (fl.cells || []).map((c) => {
+            if (c.cellId !== cellId) return c;
+            const q = [...(c.queue || [])];
+            if (action === 'remove') {
+              q.splice(idx, 1);
+            } else if (action === 'up' && idx > 0) {
+              [q[idx - 1], q[idx]] = [q[idx], q[idx - 1]];
+            } else if (action === 'down' && idx < q.length - 1) {
+              [q[idx], q[idx + 1]] = [q[idx + 1], q[idx]];
+            }
+            return { ...c, queue: q };
+          }),
+        };
+      }),
+    }));
+  };
+
+  // 빈 테이블 일괄 자동 배정 + 공용 대기열(globalQueue) 자동 동기화
+  const handleAutoFillAllIdle = async () => {
+    if (!canManage) return;
+    let countResult = 0;
+    await mutateBoard((base) => {
+      const { nextBoard, assignedCount } = autoFillIdleTables({
+        boardData: base,
+        allMatches,
+        phaseFilter: base.activePhaseFilter || 'all',
+        actorName,
+      });
+      countResult = assignedCount;
+      // 남은 미배정 경기도 공용 자동 대기열(globalQueue)에 우선순위대로 채워두어
+      // 경기 종료 시(④) 자동으로 다음 경기가 호출되도록 준비!
+      const assignedNow = getAssignedMatchKeySet(nextBoard);
+      const remainingQueue = sortMatchesByPriority(
+        allMatches.filter((m) => {
+          if (!m.isPlayable || m.status === 'finished') return false;
+          if (assignedNow.has(m.matchKey)) return false;
+          if (
+            nextBoard.activePhaseFilter &&
+            nextBoard.activePhaseFilter !== 'all' &&
+            m.phase !== nextBoard.activePhaseFilter
+          ) {
+            return false;
+          }
+          return true;
+        }),
+        nextBoard.phasePriority || DEFAULT_PHASE_PRIORITY
+      )
+        .slice(0, 60)
+        .map(toMatchSnapshot);
+
+      return {
+        ...nextBoard,
+        globalQueue: remainingQueue,
+      };
+    });
+    notify(
+      '자동 배정 완료',
+      countResult > 0
+        ? `빈 테이블 ${countResult}곳에 우선순위 경기를 자동 호출하고, 후속 자동 대기열도 동기화했습니다.`
+        : '새로 배정할 빈 테이블 또는 선수 중복 없는 대기 경기가 없습니다. (후속 자동 대기열은 최신화되었습니다.)'
+    );
+  };
+
+  // 자동 배정 모드 순환 (완전자동 -> 반자동 -> 수동)
+  const handleCycleAutoMode = async () => {
+    if (!canManage) return;
+    const seq = [AUTO_ASSIGN_MODES.FULL_AUTO, AUTO_ASSIGN_MODES.SEMI_AUTO, AUTO_ASSIGN_MODES.MANUAL];
+    await mutateBoard((base) => {
+      const cur = base.autoAssignMode || AUTO_ASSIGN_MODES.FULL_AUTO;
+      const next = seq[(seq.indexOf(cur) + 1) % seq.length];
+      return { ...base, autoAssignMode: next };
+    });
+  };
+
+  // 우선 진행 단계 변경
+  const handleSelectPriorityPreset = async (order) => {
+    if (!canManage) return;
+    await mutateBoard((base) => {
+      const assignedNow = getAssignedMatchKeySet(base);
+      const nextGlobalQ = sortMatchesByPriority(
+        allMatches.filter((m) => m.isPlayable && m.status !== 'finished' && !assignedNow.has(m.matchKey)),
+        order
+      )
+        .slice(0, 60)
+        .map(toMatchSnapshot);
+      return {
+        ...base,
+        phasePriority: order,
+        globalQueue: nextGlobalQ,
+      };
+    });
+    setShowPriorityModal(false);
+  };
+
+  // =========================================================
+  // 구조도 편집 핸들러 (운영자 전용)
+  // =========================================================
+  const handleToggleSecondFloor = async (nextVal) => {
+    if (!canManage) return;
+    await mutateBoard((base) => {
+      const floors = [...(base.floors || [])];
+      if (nextVal) {
+        if (floors.length < 2) {
+          const f1Tables = (floors[0]?.cells || []).filter((c) => c.type === CELL_TYPES.TABLE).length;
+          const f2 = buildFloorObject({
+            floor: 2,
+            name: '2층 보조구장',
+            rows: 2,
+            cols: 4,
+            numberingMode: base.numberingMode || NUMBERING_MODES.ROW_LR,
+            startNumber: f1Tables + 1,
+          });
+          floors.push(f2.floorObj);
+        }
+        return { ...base, hasSecondFloor: true, floors };
+      }
+      return { ...base, hasSecondFloor: false, floors: floors.slice(0, 1) };
+    });
+    if (!nextVal) setFloorViewTab('all');
+  };
+
+  const handleResizeFloor = async (floorNum, dRows, dCols) => {
+    if (!canManage) return;
+    await mutateBoard((base) => {
+      let seq = 1;
+      const nextFloors = (base.floors || []).map((fl) => {
+        const targetRows = fl.floor === floorNum ? Math.max(1, Math.min(10, (fl.rows || 4) + dRows)) : fl.rows;
+        const targetCols = fl.floor === floorNum ? Math.max(1, Math.min(10, (fl.cols || 4) + dCols)) : fl.cols;
+        const res = resizeFloorGrid(
+          fl,
+          targetRows,
+          targetCols,
+          base.numberingMode || NUMBERING_MODES.ROW_LR,
+          seq
+        );
+        seq = res.nextSeq;
+        return res.floorObj;
+      });
+      return { ...base, floors: nextFloors };
+    });
+  };
+
+  const handleTapCellInEditMode = async (floorNum, cell) => {
+    if (!canManage) return;
+    const nextType =
+      editBrush === 'cycle'
+        ? CELL_TYPE_CYCLE[(CELL_TYPE_CYCLE.indexOf(cell.type) + 1) % CELL_TYPE_CYCLE.length]
+        : editBrush;
+
+    await mutateBoard((base) => {
+      const updated = {
+        ...base,
+        floors: (base.floors || []).map((fl) => {
+          if (fl.floor !== floorNum) return fl;
+          return {
+            ...fl,
+            cells: (fl.cells || []).map((c) => {
+              if (c.cellId !== cell.cellId) return c;
+              return {
+                ...c,
+                type: nextType,
+                status: nextType === CELL_TYPES.TABLE ? TABLE_STATUS.IDLE : TABLE_STATUS.IDLE,
+                currentMatch: nextType === CELL_TYPES.TABLE ? c.currentMatch : null,
+                queue: nextType === CELL_TYPES.TABLE ? c.queue || [] : [],
+              };
+            }),
+          };
+        }),
+      };
+      return renumberAllFloors(updated, base.numberingMode || NUMBERING_MODES.ROW_LR);
+    });
+  };
+
+  const handleRenumberAll = async (mode) => {
+    if (!canManage) return;
+    await mutateBoard((base) => renumberAllFloors(base, mode));
+  };
+
+  const handleSaveTableMeta = async () => {
+    if (!canManage || !selectedCellObj) return;
+    const { floorObj, cell } = selectedCellObj;
+    await mutateBoard((base) => ({
+      ...base,
+      floors: (base.floors || []).map((fl) => {
+        if (fl.floor !== floorObj.floor) return fl;
+        return {
+          ...fl,
+          cells: (fl.cells || []).map((c) => {
+            if (c.cellId !== cell.cellId) return c;
+            const no = draftTableNo.trim() || c.tableNo;
+            return {
+              ...c,
+              tableNo: no,
+              label: draftTableLabel.trim() || `${no}번`,
+              zoneTag: draftZoneTag,
+            };
+          }),
+        };
+      }),
+    }));
+    setShowTableMetaEdit(false);
+  };
+
+  const handleToggleTableDisabled = async (floorNum, cell) => {
+    if (!canManage) return;
+    await mutateBoard((base) => ({
+      ...base,
+      floors: (base.floors || []).map((fl) => {
+        if (fl.floor !== floorNum) return fl;
+        return {
+          ...fl,
+          cells: (fl.cells || []).map((c) => {
+            if (c.cellId !== cell.cellId) return c;
+            const nextDisabled = c.status !== TABLE_STATUS.DISABLED;
+            return {
+              ...c,
+              status: nextDisabled ? TABLE_STATUS.DISABLED : TABLE_STATUS.IDLE,
+              currentMatch: nextDisabled ? null : c.currentMatch,
+              calledAt: nextDisabled ? null : c.calledAt,
+              startedAt: nextDisabled ? null : c.startedAt,
+            };
+          }),
+        };
+      }),
+    }));
+  };
+
+  // 구장 프리셋 저장 / 불러오기
+  const handleSavePreset = async () => {
+    if (!canManage || !boardData) return;
+    const name = newPresetName.trim() || `${tournament?.details?.venue || '우리 탁구장'} 배치`;
+    const preset = extractLayoutPreset(boardData, name);
+    try {
+      const nextList = [preset, ...venuePresets.filter((p) => p.name !== name)].slice(0, 12);
+      await setDoc(
+        doc(db, 'global', 'venuePresets'),
+        sanitizeTableBoardForFirestore({ presets: nextList, updatedAt: Date.now() }),
+        { merge: true }
+      );
+      setVenuePresets(nextList);
+      setNewPresetName('');
+      notify('프리셋 저장 완료', `[${name}] 구장 구조도가 저장되었습니다.`);
+    } catch (err) {
+      notify('저장 오류', err?.message || '프리셋 저장 실패');
+    }
+  };
+
+  const handleLoadPreset = (preset) => {
+    if (!canManage) return;
+    askConfirm(
+      '구장 프리셋 불러오기',
+      `[${preset.name}] 구조도를 적용할까요?\n(현재 테이블에 배정된 경기는 초기화됩니다.)`,
+      async () => {
+        await mutateBoard((base) => applyLayoutPresetToBoard(preset, base));
+        setShowPresetModal(false);
+      }
+    );
+  };
+
+  // =========================================================
+  // 테이블 카드 & 층별 그리드 렌더링
+  // =========================================================
+  const openTableModal = (floorObj, cell) => {
+    if (layoutEditMode && canManage) {
+      handleTapCellInEditMode(floorObj.floor, cell);
+      return;
+    }
+    if (cell.type !== CELL_TYPES.TABLE) return;
+    if (!canStartMatch && !canManage) return;
+
+    setSelectedCellInfo({ floor: floorObj.floor, cellId: cell.cellId });
+    setDraftTableNo(cell.tableNo || '');
+    setDraftTableLabel(cell.label || '');
+    setDraftZoneTag(cell.zoneTag || '');
+    setShowTableMetaEdit(false);
+    setShowGroupEnqueueBox(false);
+    setAssignSearch('');
+    setAssignPhaseFilter('all');
+  };
+
+  const renderFloorGrid = (floorObj, compactSplit = false) => {
+    const cols = Math.max(1, floorObj.cols || 4);
+    const rows = Math.max(1, floorObj.rows || 4);
+    const cellMap = {};
+    (floorObj.cells || []).forEach((c) => {
+      cellMap[`${c.row}_${c.col}`] = c;
+    });
+
+    const tableCount = (floorObj.cells || []).filter((c) => c.type === CELL_TYPES.TABLE).length;
+
+    return (
+      <View
+        key={`floor-${floorObj.floor}`}
+        style={[styles.floorPanel, compactSplit && { flex: 1, minWidth: 360 }]}
+      >
+        {/* 층 헤더 */}
+        <View style={styles.floorHeader}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <View style={[styles.floorNumPill, floorObj.floor === 2 && { backgroundColor: '#7C3AED' }]}>
+              <Text style={styles.floorNumTxt}>{floorObj.floor}F</Text>
+            </View>
+            <Text style={styles.floorTitle}>{floorObj.name || `${floorObj.floor}층`}</Text>
+            <Text style={styles.floorMeta}>
+              ({cols}×{rows} · 탁구대 {tableCount}대)
+            </Text>
+          </View>
+
+          {layoutEditMode && canManage && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+              <View style={styles.dimControl}>
+                <Text style={styles.dimLbl}>가로</Text>
+                <TouchableOpacity style={styles.dimBtn} onPress={() => handleResizeFloor(floorObj.floor, 0, -1)}>
+                  <Text style={styles.dimBtnTxt}>-</Text>
+                </TouchableOpacity>
+                <Text style={styles.dimVal}>{cols}</Text>
+                <TouchableOpacity style={styles.dimBtn} onPress={() => handleResizeFloor(floorObj.floor, 0, 1)}>
+                  <Text style={styles.dimBtnTxt}>+</Text>
+                </TouchableOpacity>
+              </View>
+              <View style={styles.dimControl}>
+                <Text style={styles.dimLbl}>세로</Text>
+                <TouchableOpacity style={styles.dimBtn} onPress={() => handleResizeFloor(floorObj.floor, -1, 0)}>
+                  <Text style={styles.dimBtnTxt}>-</Text>
+                </TouchableOpacity>
+                <Text style={styles.dimVal}>{rows}</Text>
+                <TouchableOpacity style={styles.dimBtn} onPress={() => handleResizeFloor(floorObj.floor, 1, 0)}>
+                  <Text style={styles.dimBtnTxt}>+</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          )}
+        </View>
+
+        {/* 격자 구조도 */}
+        <ScrollView horizontal showsHorizontalScrollIndicator={cols > 4} contentContainerStyle={{ flexGrow: 1 }}>
+          <View style={{ width: '100%', minWidth: cols * (scoreboardMode ? 148 : 132) }}>
+            {Array.from({ length: rows }).map((_, r) => (
+              <View key={`row-${floorObj.floor}-${r}`} style={styles.gridRow}>
+                {Array.from({ length: cols }).map((__, c) => {
+                  const cell = cellMap[`${r}_${c}`];
+                  if (!cell) {
+                    return <View key={`empty-${r}-${c}`} style={styles.gridCellWrap} />;
+                  }
+
+                  // 통로 / 본부석 / 출입구 셀
+                  if (cell.type !== CELL_TYPES.TABLE) {
+                    const icon =
+                      cell.type === CELL_TYPES.HQ
+                        ? '🏛️ 본부석'
+                        : cell.type === CELL_TYPES.ENTRANCE
+                        ? '🚪 출입구'
+                        : '통로';
+                    return (
+                      <TouchableOpacity
+                        key={cell.cellId}
+                        disabled={!layoutEditMode || !canManage}
+                        onPress={() => openTableModal(floorObj, cell)}
+                        style={[
+                          styles.gridCellWrap,
+                          styles.nonTableCell,
+                          cell.type === CELL_TYPES.HQ && styles.hqCell,
+                          cell.type === CELL_TYPES.ENTRANCE && styles.entranceCell,
+                          layoutEditMode && styles.editOutline,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.nonTableTxt,
+                            cell.type === CELL_TYPES.AISLE && { color: '#94A3B8', fontWeight: '500' },
+                          ]}
+                        >
+                          {icon}
+                        </Text>
+                        {layoutEditMode && (
+                          <Text style={styles.editTapHint}>탭하여 변경</Text>
+                        )}
+                      </TouchableOpacity>
+                    );
+                  }
+
+                  // 탁구대 카드
+                  const stMeta = TABLE_STATUS_META[cell.status] || TABLE_STATUS_META.idle;
+                  const curMatch = cell.currentMatch;
+                  const liveMatch = curMatch ? liveMatchByKey[curMatch.matchKey] : null;
+                  const phaseMeta = curMatch ? PHASE_META[curMatch.phase] || PHASE_META.ind_league : null;
+                  const isSearchHit = searchMatchesSummary.matchedCellIds.has(cell.cellId);
+                  const nextUp = (cell.queue || [])[0] || null;
+                  const scoreA = liveMatch ? liveMatch.scoreA : curMatch?.scoreA || '';
+                  const scoreB = liveMatch ? liveMatch.scoreB : curMatch?.scoreB || '';
+                  const hasScore = scoreA !== '' || scoreB !== '';
+                  const liveAlreadyDone = Boolean(liveMatch && liveMatch.status === 'finished');
+
+                  return (
+                    <TouchableOpacity
+                      key={cell.cellId}
+                      activeOpacity={layoutEditMode || canStartMatch ? 0.8 : 1}
+                      onPress={() => openTableModal(floorObj, cell)}
+                      style={[
+                        styles.gridCellWrap,
+                        styles.tableCard,
+                        {
+                          backgroundColor: stMeta.bg,
+                          borderColor: isSearchHit
+                            ? '#EAB308'
+                            : cell.status === TABLE_STATUS.PLAYING && phaseMeta
+                            ? phaseMeta.color
+                            : stMeta.border,
+                          borderWidth: isSearchHit ? 3 : cell.status === TABLE_STATUS.CALLING ? 2 : 1.5,
+                        },
+                        layoutEditMode && styles.editOutline,
+                      ]}
+                    >
+                      {/* 종목/단계 컬러 상단 바 */}
+                      <View
+                        style={[
+                          styles.tableColorBar,
+                          {
+                            backgroundColor:
+                              cell.status === TABLE_STATUS.DISABLED
+                                ? '#64748B'
+                                : cell.status === TABLE_STATUS.CALLING
+                                ? '#EA580C'
+                                : phaseMeta
+                                ? phaseMeta.color
+                                : '#CBD5E1',
+                          },
+                        ]}
+                      />
+
+                      {/* 카드 헤더: 테이블 번호 + 상태 배지 */}
+                      <View style={styles.tableCardHead}>
+                        <Text style={styles.tableNoTxt} numberOfLines={1}>
+                          {cell.label || `${cell.tableNo}번`}
+                        </Text>
+                        <View
+                          style={[
+                            styles.statusPill,
+                            {
+                              backgroundColor:
+                                cell.status === TABLE_STATUS.PLAYING && phaseMeta
+                                  ? phaseMeta.color
+                                  : stMeta.badgeBg,
+                            },
+                          ]}
+                        >
+                          <Text style={[styles.statusPillTxt, { color: stMeta.badgeTxt }]}>
+                            {liveAlreadyDone && cell.status === TABLE_STATUS.PLAYING
+                              ? '결과완료'
+                              : stMeta.shortLabel}
+                          </Text>
+                        </View>
+                      </View>
+
+                      {/* 본문: 경기 내용 */}
+                      {cell.status === TABLE_STATUS.DISABLED ? (
+                        <View style={styles.tableBodyEmpty}>
+                          <Text style={styles.disabledTxt}>사용 중지</Text>
+                        </View>
+                      ) : curMatch ? (
+                        <View style={styles.tableBodyMatch}>
+                          {/* 종목·조 태그 + 경과 시간 */}
+                          <View style={styles.matchSubHeader}>
+                            <Text
+                              numberOfLines={1}
+                              style={[
+                                styles.matchPhaseTag,
+                                { color: phaseMeta?.color || '#1D4ED8' },
+                              ]}
+                            >
+                              {phaseMeta?.label} · {curMatch.groupName}
+                            </Text>
+                            {cell.status === TABLE_STATUS.PLAYING && cell.startedAt && (
+                              <Text style={styles.timerTxt}>
+                                ⏱{formatElapsed(cell.startedAt, nowMs)}
+                              </Text>
+                            )}
+                          </View>
+
+                          {/* 출전 선수/팀 + 실시간 스코어 */}
+                          <View style={styles.vsBlock}>
+                            <Text numberOfLines={1} style={styles.playerLine}>
+                              {curMatch.sideA}
+                            </Text>
+                            <View style={styles.vsScoreRow}>
+                              <Text style={styles.vsSmall}>vs</Text>
+                              {hasScore && (
+                                <View style={styles.liveScorePill}>
+                                  <Text style={styles.liveScoreTxt}>
+                                    {scoreA || '0'} : {scoreB || '0'}
+                                  </Text>
+                                </View>
+                              )}
+                            </View>
+                            <Text numberOfLines={1} style={styles.playerLine}>
+                              {curMatch.sideB}
+                            </Text>
+                          </View>
+
+                          {/* ① 운영자·진행자 1클릭 [▶ 경기 시작] 버튼 (호출 중 상태일 때) */}
+                          {!layoutEditMode &&
+                            canStartMatch &&
+                            cell.status === TABLE_STATUS.CALLING && (
+                              <TouchableOpacity
+                                style={styles.oneClickStartBtn}
+                                onPress={(e) => {
+                                  e?.stopPropagation?.();
+                                  handleOneClickStartMatch(floorObj.floor, cell.cellId);
+                                }}
+                              >
+                                <Text style={styles.oneClickStartTxt}>▶ 경기 시작</Text>
+                              </TouchableOpacity>
+                            )}
+
+                          {/* 반자동 종료 대기 시 1클릭 [▶ 다음 호출] 버튼 */}
+                          {!layoutEditMode &&
+                            canStartMatch &&
+                            (cell.status === TABLE_STATUS.FINISHED_WAIT || liveAlreadyDone) && (
+                              <TouchableOpacity
+                                style={styles.oneClickNextBtn}
+                                onPress={(e) => {
+                                  e?.stopPropagation?.();
+                                  handleManualFinishAndNext(floorObj.floor, cell.cellId);
+                                }}
+                              >
+                                <Text style={styles.oneClickNextTxt}>✅ 다음 경기 호출</Text>
+                              </TouchableOpacity>
+                            )}
+                        </View>
+                      ) : (
+                        <View style={styles.tableBodyEmpty}>
+                          <Text style={styles.idleHintTxt}>
+                            {layoutEditMode ? '탁구대 (탭: 변경)' : '배정 가능'}
+                          </Text>
+                          {Boolean(cell.zoneTag) && (
+                            <Text style={styles.zoneTagBadge} numberOfLines={1}>
+                              전담: {PHASE_META[cell.zoneTag]?.label || cell.zoneTag}
+                            </Text>
+                          )}
+                        </View>
+                      )}
+
+                      {/* 하단 다음 순서(Next Up) 미리보기 바 */}
+                      {nextUp && cell.status !== TABLE_STATUS.DISABLED && (
+                        <View style={styles.nextUpStrip}>
+                          <Text numberOfLines={1} style={styles.nextUpTxt}>
+                            다음: {nextUp.sideA} vs {nextUp.sideB}
+                            {(cell.queue || []).length > 1 ? ` (+${cell.queue.length - 1})` : ''}
+                          </Text>
+                        </View>
+                      )}
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ))}
+          </View>
+        </ScrollView>
+      </View>
+    );
+  };
+
+  if (loadingBoard || !boardData) {
+    return (
+      <View style={styles.centerBox}>
+        <ActivityIndicator size="large" color="#2563EB" />
+        <Text style={{ marginTop: 10, color: '#64748B', fontSize: 13 }}>
+          테이블 현황판을 불러오는 중...
+        </Text>
+      </View>
+    );
+  }
+
+  const floors = boardData.floors || [];
+  const hasTwoFloors = floors.length > 1;
+  const visibleFloors =
+    !hasTwoFloors || floorViewTab === 'all'
+      ? floors
+      : floors.filter((f) => String(f.floor) === String(floorViewTab));
+  const useSideBySide = hasTwoFloors && floorViewTab === 'all' && isWide;
+
+  const autoMode = boardData.autoAssignMode || AUTO_ASSIGN_MODES.FULL_AUTO;
+
+  // 모달 내 미배정 경기 필터링
+  const modalFilteredMatches = unassignedMatches.filter((m) => {
+    if (assignPhaseFilter !== 'all' && m.phase !== assignPhaseFilter) return false;
+    const q = assignSearch.trim().toLowerCase();
+    if (!q) return true;
+    return m.searchText.includes(q);
+  });
+
+  return (
+    <View style={styles.container}>
+      {/* ========================================================= */}
+      {/* 전광판 / 최근 호출 알림 티커 */}
+      {/* ========================================================= */}
+      {(scoreboardMode || (boardData.recentCalls || []).length > 0) && (
+        <View style={[styles.tickerBar, scoreboardMode && styles.tickerBarScoreboard]}>
+          <Text style={styles.tickerLabel}>📢 최근 호출</Text>
+          <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, alignItems: 'center' }}>
+            {(boardData.recentCalls || []).length === 0 ? (
+              <Text style={styles.tickerEmpty}>호출된 경기가 이곳에 실시간으로 표시됩니다.</Text>
+            ) : (
+              (boardData.recentCalls || []).slice(0, 5).map((call) => (
+                <View key={call.id} style={styles.tickerChip}>
+                  <Text style={styles.tickerTable}>{call.tableLabel}</Text>
+                  <Text style={styles.tickerMatch}>
+                    [{PHASE_META[call.phase]?.label || ''}] {call.sideA} vs {call.sideB}
+                  </Text>
+                  <Text style={styles.tickerTime}>{formatClockShort(call.calledAt)}</Text>
+                </View>
+              ))
+            )}
+          </ScrollView>
+          {scoreboardMode && onToggleScoreboardMode && (
+            <TouchableOpacity style={styles.exitScoreboardBtn} onPress={onToggleScoreboardMode}>
+              <Text style={styles.exitScoreboardTxt}>✕ 전광판 닫기</Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      )}
+
+      {/* ========================================================= */}
+      {/* 상단 현황 요약 & 검색 · 운영 툴바 (전광판 모드에서는 숨김) */}
+      {/* ========================================================= */}
+      {!scoreboardMode && (
+        <View style={styles.topControlBox}>
+          {/* 1행: 현황 배지 + 전광판/대기목록 버튼 */}
+          <View style={styles.topRow}>
+            <View style={styles.statsChipRow}>
+              <View style={[styles.statPill, { backgroundColor: '#EFF6FF', borderColor: '#BFDBFE' }]}>
+                <Text style={[styles.statPillTxt, { color: '#1D4ED8' }]}>
+                  진행 {summaryStats.playing}
+                </Text>
+              </View>
+              <View style={[styles.statPill, { backgroundColor: '#FFF7ED', borderColor: '#FDBA74' }]}>
+                <Text style={[styles.statPillTxt, { color: '#C2410C' }]}>
+                  호출 {summaryStats.calling}
+                </Text>
+              </View>
+              <View style={[styles.statPill, { backgroundColor: '#F0FDF4', borderColor: '#86EFAC' }]}>
+                <Text style={[styles.statPillTxt, { color: '#15803D' }]}>
+                  빈 테이블 {summaryStats.idle}/{summaryStats.totalTables}
+                </Text>
+              </View>
+              <View style={[styles.statPill, { backgroundColor: '#F8FAFC', borderColor: '#CBD5E1' }]}>
+                <Text style={[styles.statPillTxt, { color: '#334155' }]}>
+                  대기 {unassignedMatches.length}경기 (완료 {summaryStats.doneMatches}/{summaryStats.totalMatches})
+                </Text>
+              </View>
+            </View>
+
+            <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+              <TouchableOpacity
+                style={styles.toolBtnSub}
+                onPress={() => setShowWaitingDrawer(true)}
+              >
+                <Text style={styles.toolBtnSubTxt}>📋 대기 목록 ({unassignedMatches.length})</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.toolBtnSub}
+                onPress={async () => {
+                  try {
+                    const html = buildTableSchedulePrintHtml({
+                      tournamentTitle: tournament?.name || tournament?.title || '탁구대회',
+                      tournamentDate: tournament?.details?.eventDate || tournament?.date || '',
+                      boardData,
+                      liveMatchByKey,
+                    });
+                    await printHtmlDocument(html);
+                  } catch (err) {
+                    notify('인쇄 오류', err?.message || '테이블 진행표 인쇄 중 오류가 발생했습니다.');
+                  }
+                }}
+              >
+                <Text style={styles.toolBtnSubTxt}>🖨️ 진행표 인쇄</Text>
+              </TouchableOpacity>
+              {onToggleScoreboardMode && (
+                <TouchableOpacity style={styles.scoreboardBtn} onPress={onToggleScoreboardMode}>
+                  <Text style={styles.scoreboardBtnTxt}>📺 전광판</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </View>
+
+          {/* 2행: 관람자·선수 내 경기 검색 + 층 전환 탭(2층 있을 때) */}
+          <View style={styles.searchAndFloorRow}>
+            <View style={styles.searchInputWrap}>
+              <Text style={{ fontSize: 13, marginRight: 6 }}>🔍</Text>
+              <TextInput
+                style={styles.searchInput}
+                placeholder="내 이름 · 팀명 · 조 검색 (테이블 위치 바로 찾기)"
+                placeholderTextColor="#94A3B8"
+                value={searchQuery}
+                onChangeText={setSearchQuery}
+              />
+              {searchQuery !== '' && (
+                <TouchableOpacity onPress={() => setSearchQuery('')}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#64748B' }}>✕</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            {hasTwoFloors && (
+              <View style={styles.floorTabGroup}>
+                <TouchableOpacity
+                  style={[styles.floorTabBtn, floorViewTab === 'all' && styles.floorTabBtnOn]}
+                  onPress={() => setFloorViewTab('all')}
+                >
+                  <Text style={[styles.floorTabTxt, floorViewTab === 'all' && styles.floorTabTxtOn]}>
+                    전체 보기
+                  </Text>
+                </TouchableOpacity>
+                {floors.map((fl) => {
+                  const active = String(floorViewTab) === String(fl.floor);
+                  return (
+                    <TouchableOpacity
+                      key={`ftab-${fl.floor}`}
+                      style={[styles.floorTabBtn, active && styles.floorTabBtnOn]}
+                      onPress={() => setFloorViewTab(String(fl.floor))}
+                    >
+                      <Text style={[styles.floorTabTxt, active && styles.floorTabTxtOn]}>
+                        {fl.floor}층
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
+          </View>
+
+          {/* 검색 결과 바로 안내 배너 */}
+          {searchQuery.trim() !== '' && (
+            <View style={styles.searchResultBanner}>
+              {searchMatchesSummary.hits.length === 0 ? (
+                <Text style={styles.searchResultEmpty}>
+                  '{searchQuery.trim()}' — 현재 테이블에 배정된 경기가 없습니다. (상단 대기 목록 확인)
+                </Text>
+              ) : (
+                searchMatchesSummary.hits.slice(0, 4).map((h, idx) => (
+                  <Text key={`hit-${idx}`} style={styles.searchResultHit}>
+                    📍 <Text style={{ fontWeight: '800' }}>{h.where}</Text> · {h.stateLabel} ({h.matchText})
+                  </Text>
+                ))
+              )}
+            </View>
+          )}
+
+          {/* 3행: 운영자 전용 컨트롤 바 */}
+          {canManage && (
+            <View style={styles.adminBar}>
+              <TouchableOpacity
+                disabled={saving}
+                style={styles.autoFillBtn}
+                onPress={handleAutoFillAllIdle}
+              >
+                <Text style={styles.autoFillTxt}>⚡ 빈 테이블 자동 배정</Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity style={styles.modeChipBtn} onPress={handleCycleAutoMode}>
+                <Text style={styles.modeChipTxt}>
+                  ⚙️ 전환: {AUTO_MODE_LABELS[autoMode] || '완전자동'}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.modeChipBtn}
+                onPress={() => setShowPriorityModal(true)}
+              >
+                <Text style={styles.modeChipTxt}>
+                  🎯 우선: {PHASE_META[(boardData.phasePriority || DEFAULT_PHASE_PRIORITY)[0]]?.label}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={[styles.layoutEditBtn, layoutEditMode && styles.layoutEditBtnOn]}
+                onPress={() => setLayoutEditMode((v) => !v)}
+              >
+                <Text style={[styles.layoutEditTxt, layoutEditMode && { color: '#FFFFFF' }]}>
+                  {layoutEditMode ? '✅ 구조 편집 완료' : '📐 구조도 편집'}
+                </Text>
+              </TouchableOpacity>
+
+              <TouchableOpacity
+                style={styles.modeChipBtn}
+                onPress={() => setShowPresetModal(true)}
+              >
+                <Text style={styles.modeChipTxt}>💾 구장 프리셋</Text>
+              </TouchableOpacity>
+            </View>
+          )}
+
+          {/* 구조도 편집 전용 보조 툴바 */}
+          {canManage && layoutEditMode && (
+            <View style={styles.editSubBar}>
+              <View style={styles.editRowWrap}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Text style={styles.editLabel}>2층(보조구장) 포함</Text>
+                  <Switch
+                    value={hasTwoFloors}
+                    onValueChange={handleToggleSecondFloor}
+                  />
+                </View>
+
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5, alignItems: 'center' }}>
+                  <Text style={styles.editLabel}>넘버링:</Text>
+                  {[
+                    { id: NUMBERING_MODES.ROW_LR, l: '가로 순차' },
+                    { id: NUMBERING_MODES.COL_TB, l: '세로 순차' },
+                    { id: NUMBERING_MODES.SNAKE, l: '지그재그' },
+                  ].map((opt) => (
+                    <TouchableOpacity
+                      key={opt.id}
+                      style={[
+                        styles.miniEditChip,
+                        boardData.numberingMode === opt.id && styles.miniEditChipOn,
+                      ]}
+                      onPress={() => handleRenumberAll(opt.id)}
+                    >
+                      <Text
+                        style={[
+                          styles.miniEditChipTxt,
+                          boardData.numberingMode === opt.id && { color: '#FFF' },
+                        ]}
+                      >
+                        {opt.l}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              </View>
+
+              <View style={[styles.editRowWrap, { marginTop: 6 }]}>
+                <Text style={styles.editLabel}>칸 탭 동작:</Text>
+                {[
+                  { id: 'cycle', l: '순환 전환' },
+                  { id: CELL_TYPES.TABLE, l: '🏓 탁구대' },
+                  { id: CELL_TYPES.AISLE, l: '⬜ 통로' },
+                  { id: CELL_TYPES.HQ, l: '🏛️ 본부석' },
+                  { id: CELL_TYPES.ENTRANCE, l: '🚪 출입구' },
+                ].map((b) => (
+                  <TouchableOpacity
+                    key={b.id}
+                    style={[styles.miniEditChip, editBrush === b.id && styles.miniEditChipOn]}
+                    onPress={() => setEditBrush(b.id)}
+                  >
+                    <Text style={[styles.miniEditChipTxt, editBrush === b.id && { color: '#FFF' }]}>
+                      {b.l}
+                    </Text>
+                  </TouchableOpacity>
+                ))}
+              </View>
+            </View>
+          )}
+        </View>
+      )}
+
+      {/* ========================================================= */}
+      {/* 메인 경기장 테이블 구조도 캔버스 */}
+      {/* ========================================================= */}
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={[
+          styles.boardCanvas,
+          useSideBySide && { flexDirection: 'row', alignItems: 'flex-start', gap: 14 },
+        ]}
+      >
+        {visibleFloors.map((fl) => renderFloorGrid(fl, useSideBySide))}
+      </ScrollView>
+
+      {/* ========================================================= */}
+      {/* 하단 범례 바 */}
+      {/* ========================================================= */}
+      <View style={styles.legendBar}>
+        <Text style={styles.legendItem}>🟧 호출 중</Text>
+        <Text style={[styles.legendItem, { color: '#0D9488' }]}>■ 개인 예선</Text>
+        <Text style={[styles.legendItem, { color: '#2563EB' }]}>■ 개인 본선</Text>
+        <Text style={[styles.legendItem, { color: '#7C3AED' }]}>■ 단체 예선</Text>
+        <Text style={[styles.legendItem, { color: '#DC2626' }]}>■ 단체 본선</Text>
+        <Text style={styles.legendHint}>
+          {canStartMatch
+            ? '※ 호출 중 테이블의 [▶ 경기 시작] 1클릭 · 결과 저장 시 다음 경기 자동 호출'
+            : '※ 실시간 테이블 현황 및 다음 예정 경기 안내'}
+        </Text>
+      </View>
+
+      {/* ========================================================= */}
+      {/* 모달 1: 테이블 상세 관리 · 경기 배정 · 대기열 관리 */}
+      {/* ========================================================= */}
+      {selectedCellObj && (
+        <Modal
+          visible={true}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setSelectedCellInfo(null)}
+        >
+          <View style={styles.modalBg}>
+            <View style={[styles.modalCard, { maxWidth: 680 }]}>
+              <View style={styles.modalHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modalTitle}>
+                    🏓 {selectedCellObj.floorObj.name} · {selectedCellObj.cell.label || `${selectedCellObj.cell.tableNo}번`}
+                  </Text>
+                  <Text style={styles.modalSub}>
+                    상태: {TABLE_STATUS_META[selectedCellObj.cell.status]?.label || '대기'}
+                    {selectedCellObj.cell.zoneTag
+                      ? ` · 전담: ${PHASE_META[selectedCellObj.cell.zoneTag]?.label || selectedCellObj.cell.zoneTag}`
+                      : ''}
+                  </Text>
+                </View>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  {canManage && (
+                    <TouchableOpacity
+                      style={styles.miniEditChip}
+                      onPress={() => setShowTableMetaEdit((v) => !v)}
+                    >
+                      <Text style={styles.miniEditChipTxt}>
+                        {showTableMetaEdit ? '설정 닫기' : '⚙️ 테이블 설정'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity onPress={() => setSelectedCellInfo(null)}>
+                    <Text style={{ fontSize: 18, fontWeight: '800', color: '#64748B' }}>✕</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+
+              <ScrollView style={{ maxHeight: 520 }} keyboardShouldPersistTaps="handled">
+                {/* 테이블 개별 번호/별칭/전담 구역 설정 */}
+                {canManage && showTableMetaEdit && (
+                  <View style={styles.metaEditBox}>
+                    <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.fieldLbl}>테이블 번호</Text>
+                        <TextInput
+                          style={styles.textInput}
+                          value={draftTableNo}
+                          onChangeText={setDraftTableNo}
+                          placeholder="예: 1, 2F-1"
+                        />
+                      </View>
+                      <View style={{ flex: 1.5 }}>
+                        <Text style={styles.fieldLbl}>표시 별칭</Text>
+                        <TextInput
+                          style={styles.textInput}
+                          value={draftTableLabel}
+                          onChangeText={setDraftTableLabel}
+                          placeholder="예: 1번 테이블, 결승 코트"
+                        />
+                      </View>
+                    </View>
+                    <Text style={styles.fieldLbl}>전담 종목 지정 (자동 배정 시 우선 배정)</Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginBottom: 10 }}>
+                      {[
+                        { k: '', l: '전체 허용' },
+                        { k: 'ind_league', l: '개인 예선' },
+                        { k: 'ind_knockout', l: '개인 본선' },
+                        { k: 'team_league', l: '단체 예선' },
+                        { k: 'team_knockout', l: '단체 본선' },
+                      ].map((z) => (
+                        <TouchableOpacity
+                          key={`z-${z.k}`}
+                          style={[styles.miniEditChip, draftZoneTag === z.k && styles.miniEditChipOn]}
+                          onPress={() => setDraftZoneTag(z.k)}
+                        >
+                          <Text style={[styles.miniEditChipTxt, draftZoneTag === z.k && { color: '#FFF' }]}>
+                            {z.l}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                    <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <TouchableOpacity style={styles.primarySmallBtn} onPress={handleSaveTableMeta}>
+                        <Text style={styles.primarySmallTxt}>테이블 설정 저장</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.dangerSmallBtn, { flex: 1 }]}
+                        onPress={() =>
+                          handleToggleTableDisabled(selectedCellObj.floorObj.floor, selectedCellObj.cell)
+                        }
+                      >
+                        <Text style={styles.dangerSmallTxt}>
+                          {selectedCellObj.cell.status === TABLE_STATUS.DISABLED
+                            ? '사용 재개'
+                            : '테이블 사용 중지'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                )}
+
+                {/* 1) 현재 배정 경기 제어 */}
+                <View style={styles.modalSection}>
+                  <Text style={styles.modalSecTitle}>현재 배정 경기</Text>
+                  {selectedCellObj.cell.currentMatch ? (
+                    <View style={styles.currentMatchBox}>
+                      <Text style={styles.curMatchPhase}>
+                        [{PHASE_META[selectedCellObj.cell.currentMatch.phase]?.fullLabel}] ·{' '}
+                        {selectedCellObj.cell.currentMatch.divisionName} ·{' '}
+                        {selectedCellObj.cell.currentMatch.groupName}
+                      </Text>
+                      <Text style={styles.curMatchVs}>
+                        {selectedCellObj.cell.currentMatch.sideA}  VS  {selectedCellObj.cell.currentMatch.sideB}
+                      </Text>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
+                        {selectedCellObj.cell.status === TABLE_STATUS.CALLING && (
+                          <TouchableOpacity
+                            style={[styles.primarySmallBtn, { backgroundColor: '#EA580C' }]}
+                            onPress={() =>
+                              handleOneClickStartMatch(
+                                selectedCellObj.floorObj.floor,
+                                selectedCellObj.cell.cellId
+                              )
+                            }
+                          >
+                            <Text style={styles.primarySmallTxt}>▶ 경기 시작 (1클릭)</Text>
+                          </TouchableOpacity>
+                        )}
+                        <TouchableOpacity
+                          style={[styles.primarySmallBtn, { backgroundColor: '#059669' }]}
+                          onPress={() =>
+                            handleManualFinishAndNext(
+                              selectedCellObj.floorObj.floor,
+                              selectedCellObj.cell.cellId
+                            )
+                          }
+                        >
+                          <Text style={styles.primarySmallTxt}>✅ 경기 종료 · 다음 호출</Text>
+                        </TouchableOpacity>
+                        {canManage && (
+                          <TouchableOpacity
+                            style={styles.graySmallBtn}
+                            onPress={() =>
+                              handleClearTable(
+                                selectedCellObj.floorObj.floor,
+                                selectedCellObj.cell.cellId
+                              )
+                            }
+                          >
+                            <Text style={styles.graySmallTxt}>테이블 비우기</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                    </View>
+                  ) : (
+                    <Text style={styles.emptySmallTxt}>
+                      현재 배정된 경기가 없습니다. 아래 목록에서 경기를 선택해 배정하세요.
+                    </Text>
+                  )}
+
+                  {/* 오입력 복구 안전장치 */}
+                  {canManage && selectedCellObj.cell.lastFinishedMatch && (
+                    <TouchableOpacity
+                      style={styles.undoBar}
+                      onPress={() =>
+                        handleUndoLastFinished(
+                          selectedCellObj.floorObj.floor,
+                          selectedCellObj.cell.cellId
+                        )
+                      }
+                    >
+                      <Text style={styles.undoBarTxt}>
+                        ↩ 직전 종료 경기 복구: {selectedCellObj.cell.lastFinishedMatch.sideA} vs{' '}
+                        {selectedCellObj.cell.lastFinishedMatch.sideB}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+
+                {/* 2) 이 테이블 전용 대기열 (Queue) */}
+                <View style={styles.modalSection}>
+                  <View style={styles.rowBetween}>
+                    <Text style={styles.modalSecTitle}>
+                      이 테이블 다음 순서 ({(selectedCellObj.cell.queue || []).length}경기)
+                    </Text>
+                    {canManage && enqueueableGroups.length > 0 && (
+                      <TouchableOpacity
+                        style={styles.groupReserveBtn}
+                        onPress={() => setShowGroupEnqueueBox((v) => !v)}
+                      >
+                        <Text style={styles.groupReserveTxt}>
+                          {showGroupEnqueueBox ? '▲ 닫기' : '+ 조 전체 일괄 예약'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+
+                  {canManage && showGroupEnqueueBox && (
+                    <View style={styles.groupReserveList}>
+                      <Text style={{ fontSize: 11.5, color: '#475569', marginBottom: 6 }}>
+                        조를 선택하면 해당 조의 남은 예선 경기가 이 테이블에 순서대로 일괄 배정됩니다.
+                      </Text>
+                      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                        {enqueueableGroups.map((g) => (
+                          <TouchableOpacity
+                            key={g.key}
+                            style={styles.groupChipBtn}
+                            onPress={() =>
+                              handleEnqueueGroupToTable(
+                                selectedCellObj.floorObj.floor,
+                                selectedCellObj.cell.cellId,
+                                g.matches
+                              )
+                            }
+                          >
+                            <Text style={styles.groupChipTxt}>
+                              [{PHASE_META[g.phase]?.label}] {g.divisionName} {g.groupName} ({g.matches.length}경기)
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                      </View>
+                    </View>
+                  )}
+
+                  {(selectedCellObj.cell.queue || []).length === 0 ? (
+                    <Text style={styles.emptySmallTxt}>
+                      예약된 다음 경기가 없습니다. (완전자동 모드에서는 공용 대기열에서 자동 승격됩니다.)
+                    </Text>
+                  ) : (
+                    (selectedCellObj.cell.queue || []).map((qm, qIdx) => (
+                      <View key={`${qm.matchKey}-${qIdx}`} style={styles.queueRow}>
+                        <Text style={styles.queueIdx}>{qIdx + 1}.</Text>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.queueTitle} numberOfLines={1}>
+                            {qm.sideA} vs {qm.sideB}
+                          </Text>
+                          <Text style={styles.queueMeta}>
+                            {PHASE_META[qm.phase]?.label} · {qm.divisionName} {qm.groupName}
+                          </Text>
+                        </View>
+                        {canManage && (
+                          <View style={{ flexDirection: 'row', gap: 4 }}>
+                            <TouchableOpacity
+                              style={styles.qCtrlBtn}
+                              onPress={() =>
+                                handleUpdateTableQueue(
+                                  selectedCellObj.floorObj.floor,
+                                  selectedCellObj.cell.cellId,
+                                  'up',
+                                  qIdx
+                                )
+                              }
+                            >
+                              <Text style={styles.qCtrlTxt}>▲</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={styles.qCtrlBtn}
+                              onPress={() =>
+                                handleUpdateTableQueue(
+                                  selectedCellObj.floorObj.floor,
+                                  selectedCellObj.cell.cellId,
+                                  'down',
+                                  qIdx
+                                )
+                              }
+                            >
+                              <Text style={styles.qCtrlTxt}>▼</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={[styles.qCtrlBtn, { backgroundColor: '#FEE2E2' }]}
+                              onPress={() =>
+                                handleUpdateTableQueue(
+                                  selectedCellObj.floorObj.floor,
+                                  selectedCellObj.cell.cellId,
+                                  'remove',
+                                  qIdx
+                                )
+                              }
+                            >
+                              <Text style={[styles.qCtrlTxt, { color: '#DC2626' }]}>✕</Text>
+                            </TouchableOpacity>
+                          </View>
+                        )}
+                      </View>
+                    ))
+                  )}
+                </View>
+
+                {/* 3) 미배정 경기 선택 및 배정 (운영자 전용) */}
+                {canManage && selectedCellObj.cell.status !== TABLE_STATUS.DISABLED && (
+                  <View style={styles.modalSection}>
+                    <Text style={styles.modalSecTitle}>
+                      미배정 대기 경기 ({modalFilteredMatches.length}건)
+                    </Text>
+
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5, marginBottom: 8 }}>
+                      {[
+                        { k: 'all', l: '전체' },
+                        { k: 'ind_league', l: '개인 예선' },
+                        { k: 'ind_knockout', l: '개인 본선' },
+                        { k: 'team_league', l: '단체 예선' },
+                        { k: 'team_knockout', l: '단체 본선' },
+                      ].map((pf) => (
+                        <TouchableOpacity
+                          key={`pf-${pf.k}`}
+                          style={[
+                            styles.miniEditChip,
+                            assignPhaseFilter === pf.k && styles.miniEditChipOn,
+                          ]}
+                          onPress={() => setAssignPhaseFilter(pf.k)}
+                        >
+                          <Text
+                            style={[
+                              styles.miniEditChipTxt,
+                              assignPhaseFilter === pf.k && { color: '#FFF' },
+                            ]}
+                          >
+                            {pf.l}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+
+                    <TextInput
+                      style={[styles.textInput, { marginBottom: 8 }]}
+                      placeholder="선수명 · 팀명 · 조 이름으로 필터..."
+                      value={assignSearch}
+                      onChangeText={setAssignSearch}
+                    />
+
+                    {modalFilteredMatches.length === 0 ? (
+                      <Text style={styles.emptySmallTxt}>배정 가능한 대기 경기가 없습니다.</Text>
+                    ) : (
+                      modalFilteredMatches.slice(0, 40).map((m) => {
+                        const conflict = hasPlayerConflict(m, busyPlayerSet);
+                        const pm = PHASE_META[m.phase] || PHASE_META.ind_league;
+                        return (
+                          <View
+                            key={m.matchKey}
+                            style={[styles.candRow, conflict && styles.candRowConflict]}
+                          >
+                            <View style={{ flex: 1, paddingRight: 8 }}>
+                              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                                <Text style={[styles.candPhase, { color: pm.color }]}>
+                                  [{pm.label}] {m.divisionName} · {m.groupName}
+                                </Text>
+                                {conflict && (
+                                  <Text style={styles.conflictBadge}>⚠️ 타 테이블 진행 중</Text>
+                                )}
+                              </View>
+                              <Text style={styles.candVs} numberOfLines={1}>
+                                {m.sideA} vs {m.sideB}
+                              </Text>
+                            </View>
+                            <View style={{ flexDirection: 'row', gap: 5 }}>
+                              <TouchableOpacity
+                                style={styles.assignNowBtn}
+                                onPress={() =>
+                                  handleAssignMatchToTable(
+                                    selectedCellObj.floorObj.floor,
+                                    selectedCellObj.cell.cellId,
+                                    m,
+                                    'now'
+                                  )
+                                }
+                              >
+                                <Text style={styles.assignNowTxt}>즉시배정</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                style={styles.assignQueueBtn}
+                                onPress={() =>
+                                  handleAssignMatchToTable(
+                                    selectedCellObj.floorObj.floor,
+                                    selectedCellObj.cell.cellId,
+                                    m,
+                                    'queue'
+                                  )
+                                }
+                              >
+                                <Text style={styles.assignQueueTxt}>+대기열</Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        );
+                      })
+                    )}
+                  </View>
+                )}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* ========================================================= */}
+      {/* 모달 2: 진행 단계 우선순위 선택 */}
+      {/* ========================================================= */}
+      {showPriorityModal && (
+        <Modal
+          visible={true}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowPriorityModal(false)}
+        >
+          <View style={styles.modalBg}>
+            <View style={[styles.modalCard, { maxWidth: 460 }]}>
+              <Text style={styles.modalTitle}>🎯 자동 배정 종목·단계 우선순위</Text>
+              <Text style={[styles.modalSub, { marginBottom: 12 }]}>
+                예선 리그 종료 후 본선 토너먼트, 개인전 종료 후 단체전으로 전환할 때 원클릭으로 순서를 바꿀 수 있습니다.
+              </Text>
+              {PRIORITY_PRESETS.map((p) => {
+                const isCur =
+                  JSON.stringify(boardData.phasePriority || DEFAULT_PHASE_PRIORITY) ===
+                  JSON.stringify(p.order);
+                return (
+                  <TouchableOpacity
+                    key={p.id}
+                    style={[styles.priorityOpt, isCur && styles.priorityOptOn]}
+                    onPress={() => handleSelectPriorityPreset(p.order)}
+                  >
+                    <Text style={[styles.priorityOptTxt, isCur && { color: '#1D4ED8' }]}>
+                      {isCur ? '✓ ' : ''}{p.label}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+              <TouchableOpacity
+                style={[styles.graySmallBtn, { marginTop: 10, paddingVertical: 11 }]}
+                onPress={() => setShowPriorityModal(false)}
+              >
+                <Text style={styles.graySmallTxt}>닫기</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* ========================================================= */}
+      {/* 모달 3: 구장 프리셋 저장 / 불러오기 */}
+      {/* ========================================================= */}
+      {showPresetModal && (
+        <Modal
+          visible={true}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowPresetModal(false)}
+        >
+          <View style={styles.modalBg}>
+            <View style={[styles.modalCard, { maxWidth: 480 }]}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>💾 체육관 구장 구조도 프리셋</Text>
+                <TouchableOpacity onPress={() => setShowPresetModal(false)}>
+                  <Text style={{ fontSize: 18, fontWeight: '800', color: '#64748B' }}>✕</Text>
+                </TouchableOpacity>
+              </View>
+
+              <Text style={styles.fieldLbl}>현재 구조도를 프리셋으로 저장</Text>
+              <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14 }}>
+                <TextInput
+                  style={[styles.textInput, { flex: 1 }]}
+                  placeholder="예: 부여군 규암탁구장 (16대)"
+                  value={newPresetName}
+                  onChangeText={setNewPresetName}
+                />
+                <TouchableOpacity style={styles.primarySmallBtn} onPress={handleSavePreset}>
+                  <Text style={styles.primarySmallTxt}>저장</Text>
+                </TouchableOpacity>
+              </View>
+
+              <Text style={styles.fieldLbl}>저장된 구장 프리셋 ({venuePresets.length}개)</Text>
+              <ScrollView style={{ maxHeight: 240 }}>
+                {venuePresets.length === 0 ? (
+                  <Text style={styles.emptySmallTxt}>저장된 프리셋이 없습니다.</Text>
+                ) : (
+                  venuePresets.map((p) => {
+                    const cnt = (p.floors || []).reduce(
+                      (acc, fl) =>
+                        acc + (fl.cells || []).filter((c) => c.type === CELL_TYPES.TABLE).length,
+                      0
+                    );
+                    return (
+                      <TouchableOpacity
+                        key={p.id}
+                        style={styles.presetItemRow}
+                        onPress={() => handleLoadPreset(p)}
+                      >
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.queueTitle}>{p.name}</Text>
+                          <Text style={styles.queueMeta}>
+                            {p.hasSecondFloor ? '2층(보조구장 포함)' : '단일 구장(1층)'} · 탁구대 {cnt}대
+                          </Text>
+                        </View>
+                        <Text style={{ fontSize: 12, fontWeight: '800', color: '#2563EB' }}>적용 →</Text>
+                      </TouchableOpacity>
+                    );
+                  })
+                )}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* ========================================================= */}
+      {/* 모달 4: 전체 미배정 대기 경기 목록 (관람자·운영자 공용 확인) */}
+      {/* ========================================================= */}
+      {showWaitingDrawer && (
+        <Modal
+          visible={true}
+          transparent
+          animationType="slide"
+          onRequestClose={() => setShowWaitingDrawer(false)}
+        >
+          <View style={styles.modalBg}>
+            <View style={[styles.modalCard, { maxWidth: 600 }]}>
+              <View style={styles.modalHeader}>
+                <Text style={styles.modalTitle}>
+                  📋 미배정 대기 경기 ({unassignedMatches.length}경기)
+                </Text>
+                <TouchableOpacity onPress={() => setShowWaitingDrawer(false)}>
+                  <Text style={{ fontSize: 18, fontWeight: '800', color: '#64748B' }}>✕</Text>
+                </TouchableOpacity>
+              </View>
+              <Text style={[styles.modalSub, { marginBottom: 10 }]}>
+                현재 우선순위 순서대로 표시됩니다. 완전자동 모드에서는 앞선 경기가 끝나면 순서대로 테이블에 호출됩니다.
+              </Text>
+              <ScrollView style={{ maxHeight: 420 }}>
+                {unassignedMatches.length === 0 ? (
+                  <Text style={styles.emptySmallTxt}>남은 미배정 경기가 없습니다.</Text>
+                ) : (
+                  unassignedMatches.slice(0, 80).map((m, idx) => {
+                    const pm = PHASE_META[m.phase] || PHASE_META.ind_league;
+                    const busy = hasPlayerConflict(m, busyPlayerSet);
+                    return (
+                      <View key={m.matchKey} style={styles.queueRow}>
+                        <Text style={styles.queueIdx}>{idx + 1}.</Text>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.queueTitle}>
+                            {m.sideA} vs {m.sideB}
+                          </Text>
+                          <Text style={[styles.queueMeta, { color: pm.color }]}>
+                            [{pm.label}] {m.divisionName} · {m.groupName}
+                            {busy ? ' · ⚠️ 선수 경기 중' : ''}
+                          </Text>
+                        </View>
+                      </View>
+                    );
+                  })
+                )}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      )}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  container: { flex: 1, backgroundColor: '#F1F5F9' },
+  centerBox: { flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 },
+
+  tickerBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#0F172A',
+    paddingVertical: 7,
+    paddingHorizontal: 12,
+    gap: 10,
+  },
+  tickerBarScoreboard: { paddingVertical: 11, paddingHorizontal: 16 },
+  tickerLabel: { color: '#FDE047', fontSize: 12, fontWeight: '800', flexShrink: 0 },
+  tickerEmpty: { color: '#94A3B8', fontSize: 12 },
+  tickerChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 999,
+    gap: 6,
+  },
+  tickerTable: { color: '#FDBA74', fontSize: 12, fontWeight: '800' },
+  tickerMatch: { color: '#FFFFFF', fontSize: 12, fontWeight: '600' },
+  tickerTime: { color: '#94A3B8', fontSize: 10.5 },
+  exitScoreboardBtn: {
+    backgroundColor: '#DC2626',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 8,
+    flexShrink: 0,
+  },
+  exitScoreboardTxt: { color: '#FFF', fontSize: 12, fontWeight: '800' },
+
+  topControlBox: {
+    backgroundColor: '#FFFFFF',
+    borderBottomWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    gap: 8,
+  },
+  topRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    gap: 8,
+  },
+  statsChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
+  statPill: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999, borderWidth: 1 },
+  statPillTxt: { fontSize: 11.5, fontWeight: '800' },
+  toolBtnSub: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  toolBtnSubTxt: { fontSize: 11.5, fontWeight: '700', color: '#334155' },
+  scoreboardBtn: {
+    backgroundColor: '#0F172A',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  scoreboardBtnTxt: { fontSize: 11.5, fontWeight: '800', color: '#FDE047' },
+
+  searchAndFloorRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 8,
+  },
+  searchInputWrap: {
+    flex: 1,
+    minWidth: 210,
+    flexDirection: 'row',
+    alignItems: 'center',
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    borderRadius: 9,
+    paddingHorizontal: 10,
+    minHeight: 36,
+  },
+  searchInput: { flex: 1, fontSize: 13, color: '#0F172A', paddingVertical: 5 },
+  floorTabGroup: {
+    flexDirection: 'row',
+    backgroundColor: '#F1F5F9',
+    borderRadius: 9,
+    padding: 3,
+    gap: 3,
+  },
+  floorTabBtn: { paddingHorizontal: 11, paddingVertical: 5, borderRadius: 7 },
+  floorTabBtnOn: { backgroundColor: '#2563EB' },
+  floorTabTxt: { fontSize: 12, fontWeight: '700', color: '#475569' },
+  floorTabTxtOn: { color: '#FFFFFF' },
+
+  searchResultBanner: {
+    backgroundColor: '#FEFCE8',
+    borderWidth: 1,
+    borderColor: '#FDE047',
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 7,
+    gap: 3,
+  },
+  searchResultHit: { fontSize: 12, color: '#854D0E' },
+  searchResultEmpty: { fontSize: 12, color: '#64748B' },
+
+  adminBar: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
+  autoFillBtn: { backgroundColor: '#2563EB', paddingHorizontal: 11, paddingVertical: 7, borderRadius: 8 },
+  autoFillTxt: { color: '#FFF', fontSize: 12, fontWeight: '800' },
+  modeChipBtn: {
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  modeChipTxt: { color: '#1E40AF', fontSize: 11.5, fontWeight: '700' },
+  layoutEditBtn: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FCD34D',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  layoutEditBtnOn: { backgroundColor: '#059669', borderColor: '#059669' },
+  layoutEditTxt: { color: '#B45309', fontSize: 11.5, fontWeight: '800' },
+
+  editSubBar: {
+    backgroundColor: '#FFFBEB',
+    borderWidth: 1,
+    borderColor: '#FDE68A',
+    borderRadius: 10,
+    padding: 9,
+  },
+  editRowWrap: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  editLabel: { fontSize: 12, fontWeight: '700', color: '#92400E' },
+  miniEditChip: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    paddingHorizontal: 9,
+    paddingVertical: 5,
+    borderRadius: 7,
+  },
+  miniEditChipOn: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
+  miniEditChipTxt: { fontSize: 11.5, fontWeight: '700', color: '#334155' },
+
+  boardCanvas: { padding: 12, paddingBottom: 32, gap: 14 },
+  floorPanel: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    padding: 12,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 5,
+    elevation: 1,
+  },
+  floorHeader: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    marginBottom: 10,
+    gap: 8,
+  },
+  floorNumPill: { backgroundColor: '#1E3A8A', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6 },
+  floorNumTxt: { color: '#FFF', fontSize: 11, fontWeight: '800' },
+  floorTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A' },
+  floorMeta: { fontSize: 11.5, color: '#64748B', fontWeight: '600' },
+  dimControl: { flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#F8FAFC', paddingHorizontal: 6, paddingVertical: 3, borderRadius: 7, borderWidth: 1, borderColor: '#E2E8F0' },
+  dimLbl: { fontSize: 11, fontWeight: '700', color: '#475569' },
+  dimBtn: { width: 22, height: 22, borderRadius: 5, backgroundColor: '#E2E8F0', alignItems: 'center', justifyContent: 'center' },
+  dimBtnTxt: { fontSize: 14, fontWeight: '800', color: '#0F172A' },
+  dimVal: { fontSize: 12, fontWeight: '800', color: '#1D4ED8', minWidth: 16, textAlign: 'center' },
+
+  gridRow: { flexDirection: 'row', gap: 8, marginBottom: 8 },
+  gridCellWrap: { flex: 1, minHeight: 128, borderRadius: 11, overflow: 'hidden' },
+  nonTableCell: {
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: '#CBD5E1',
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: 8,
+  },
+  hqCell: { backgroundColor: '#EEF2FF', borderColor: '#818CF8', borderStyle: 'solid' },
+  entranceCell: { backgroundColor: '#ECFDF5', borderColor: '#6EE7B7', borderStyle: 'solid' },
+  nonTableTxt: { fontSize: 12, fontWeight: '800', color: '#334155', textAlign: 'center' },
+  editTapHint: { fontSize: 10, color: '#94A3B8', marginTop: 4 },
+  editOutline: { borderStyle: 'dashed', borderColor: '#F59E0B' },
+
+  tableCard: { justifyContent: 'space-between', elevation: 1 },
+  tableColorBar: { height: 5, width: '100%' },
+  tableCardHead: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    paddingHorizontal: 8,
+    paddingTop: 6,
+    paddingBottom: 3,
+    gap: 4,
+  },
+  tableNoTxt: { fontSize: 13, fontWeight: '800', color: '#0F172A', flexShrink: 1 },
+  statusPill: { paddingHorizontal: 6, paddingVertical: 2, borderRadius: 999 },
+  statusPillTxt: { fontSize: 9.5, fontWeight: '800' },
+
+  tableBodyEmpty: { flex: 1, justifyContent: 'center', alignItems: 'center', paddingHorizontal: 6, paddingVertical: 10 },
+  idleHintTxt: { fontSize: 11.5, color: '#94A3B8', fontWeight: '600' },
+  disabledTxt: { fontSize: 12, color: '#475569', fontWeight: '800' },
+  zoneTagBadge: { marginTop: 4, fontSize: 10, fontWeight: '700', color: '#2563EB', backgroundColor: '#EFF6FF', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 },
+
+  tableBodyMatch: { flex: 1, paddingHorizontal: 8, paddingBottom: 6, justifyContent: 'space-between' },
+  matchSubHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 4, marginBottom: 3 },
+  matchPhaseTag: { fontSize: 10, fontWeight: '800', flexShrink: 1 },
+  timerTxt: { fontSize: 10, fontWeight: '700', color: '#64748B' },
+  vsBlock: { alignItems: 'center', paddingVertical: 2 },
+  playerLine: { fontSize: 12, fontWeight: '800', color: '#0F172A', textAlign: 'center' },
+  vsScoreRow: { flexDirection: 'row', alignItems: 'center', gap: 5, marginVertical: 2 },
+  vsSmall: { fontSize: 10, fontWeight: '700', color: '#94A3B8' },
+  liveScorePill: { backgroundColor: '#1E3A8A', paddingHorizontal: 7, paddingVertical: 1, borderRadius: 999 },
+  liveScoreTxt: { color: '#FDE047', fontSize: 11, fontWeight: '800' },
+
+  oneClickStartBtn: {
+    marginTop: 5,
+    backgroundColor: '#EA580C',
+    paddingVertical: 5,
+    borderRadius: 7,
+    alignItems: 'center',
+  },
+  oneClickStartTxt: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
+  oneClickNextBtn: {
+    marginTop: 5,
+    backgroundColor: '#059669',
+    paddingVertical: 5,
+    borderRadius: 7,
+    alignItems: 'center',
+  },
+  oneClickNextTxt: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
+
+  nextUpStrip: {
+    backgroundColor: '#F1F5F9',
+    borderTopWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 7,
+    paddingVertical: 4,
+  },
+  nextUpTxt: { fontSize: 10, fontWeight: '700', color: '#475569' },
+
+  legendBar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 10,
+    backgroundColor: '#FFFFFF',
+    borderTopWidth: 1,
+    borderColor: '#E2E8F0',
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  legendItem: { fontSize: 11, fontWeight: '700', color: '#334155' },
+  legendHint: { fontSize: 11, color: '#64748B', marginLeft: 'auto' },
+
+  modalBg: { flex: 1, backgroundColor: 'rgba(15,23,42,0.58)', justifyContent: 'center', padding: 14 },
+  modalCard: { backgroundColor: '#FFF', borderRadius: 16, padding: 16, width: '100%', maxHeight: '92%', alignSelf: 'center' },
+  modalHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', borderBottomWidth: 1, borderColor: '#E2E8F0', paddingBottom: 10, marginBottom: 10 },
+  modalTitle: { fontSize: 16, fontWeight: '800', color: '#0F172A' },
+  modalSub: { fontSize: 12, color: '#64748B', marginTop: 2 },
+  modalSection: { marginBottom: 14, paddingBottom: 12, borderBottomWidth: 1, borderColor: '#F1F5F9' },
+  modalSecTitle: { fontSize: 13.5, fontWeight: '800', color: '#1E293B', marginBottom: 8 },
+  rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
+
+  metaEditBox: { backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 10, padding: 10, marginBottom: 12 },
+  fieldLbl: { fontSize: 11.5, fontWeight: '700', color: '#475569', marginBottom: 4 },
+  textInput: { borderWidth: 1, borderColor: '#CBD5E1', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 7, fontSize: 13, backgroundColor: '#FFF', color: '#0F172A' },
+
+  currentMatchBox: { backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#BFDBFE', borderRadius: 10, padding: 12 },
+  curMatchPhase: { fontSize: 11.5, fontWeight: '700', color: '#1D4ED8', marginBottom: 4 },
+  curMatchVs: { fontSize: 16, fontWeight: '800', color: '#0F172A' },
+  emptySmallTxt: { fontSize: 12, color: '#94A3B8', paddingVertical: 6 },
+
+  primarySmallBtn: { backgroundColor: '#2563EB', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, alignItems: 'center' },
+  primarySmallTxt: { color: '#FFF', fontSize: 12, fontWeight: '800' },
+  graySmallBtn: { backgroundColor: '#E2E8F0', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, alignItems: 'center' },
+  graySmallTxt: { color: '#334155', fontSize: 12, fontWeight: '700' },
+  dangerSmallBtn: { backgroundColor: '#FEE2E2', borderWidth: 1, borderColor: '#FCA5A5', paddingHorizontal: 12, paddingVertical: 8, borderRadius: 8, alignItems: 'center' },
+  dangerSmallTxt: { color: '#DC2626', fontSize: 12, fontWeight: '800' },
+
+  undoBar: { marginTop: 8, backgroundColor: '#FFFBEB', borderWidth: 1, borderColor: '#FCD34D', borderRadius: 8, padding: 8 },
+  undoBarTxt: { fontSize: 11.5, fontWeight: '700', color: '#B45309' },
+
+  groupReserveBtn: { backgroundColor: '#F3E8FF', borderWidth: 1, borderColor: '#D8B4FE', paddingHorizontal: 9, paddingVertical: 4, borderRadius: 7 },
+  groupReserveTxt: { fontSize: 11.5, fontWeight: '800', color: '#7C3AED' },
+  groupReserveList: { backgroundColor: '#FAF5FF', borderWidth: 1, borderColor: '#E9D5FF', borderRadius: 9, padding: 9, marginBottom: 8 },
+  groupChipBtn: { backgroundColor: '#FFF', borderWidth: 1, borderColor: '#C4B5FD', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 8 },
+  groupChipTxt: { fontSize: 11.5, fontWeight: '700', color: '#5B21B6' },
+
+  queueRow: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 7, borderBottomWidth: 1, borderColor: '#F1F5F9' },
+  queueIdx: { width: 22, fontSize: 12, fontWeight: '800', color: '#2563EB' },
+  queueTitle: { fontSize: 13, fontWeight: '700', color: '#0F172A' },
+  queueMeta: { fontSize: 11, color: '#64748B', marginTop: 1 },
+  qCtrlBtn: { backgroundColor: '#F1F5F9', paddingHorizontal: 7, paddingVertical: 4, borderRadius: 6 },
+  qCtrlTxt: { fontSize: 11, fontWeight: '800', color: '#334155' },
+
+  candRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 8, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#F8FAFC', marginBottom: 6 },
+  candRowConflict: { borderColor: '#FDBA74', backgroundColor: '#FFF7ED' },
+  candPhase: { fontSize: 11, fontWeight: '800' },
+  conflictBadge: { fontSize: 10, fontWeight: '800', color: '#C2410C', backgroundColor: '#FFEDD5', paddingHorizontal: 6, paddingVertical: 1, borderRadius: 6 },
+  candVs: { fontSize: 13, fontWeight: '700', color: '#0F172A', marginTop: 2 },
+  assignNowBtn: { backgroundColor: '#2563EB', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 6 },
+  assignNowTxt: { color: '#FFF', fontSize: 11, fontWeight: '800' },
+  assignQueueBtn: { backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#93C5FD', paddingHorizontal: 8, paddingVertical: 6, borderRadius: 6 },
+  assignQueueTxt: { color: '#1D4ED8', fontSize: 11, fontWeight: '800' },
+
+  priorityOpt: { padding: 12, borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', marginBottom: 8 },
+  priorityOptOn: { borderColor: '#2563EB', backgroundColor: '#EFF6FF' },
+  priorityOptTxt: { fontSize: 13, fontWeight: '700', color: '#334155' },
+
+  presetItemRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 10, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#F8FAFC', marginBottom: 6 },
+});

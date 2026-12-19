@@ -537,6 +537,35 @@ export default function PrecisionBracketBoard({
                         },
                       ]}
                     >
+                      {Boolean(m.tableLabel) && !m.isBye && (
+                        <View
+                          pointerEvents="none"
+                          style={[
+                            styles.tableChip,
+                            m.tableStatus === 'calling'
+                              ? { backgroundColor: '#EA580C' }
+                              : m.tableStatus === 'playing'
+                              ? { backgroundColor: '#2563EB' }
+                              : { backgroundColor: '#E2E8F0' },
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.cornerChipTxt,
+                              {
+                                fontSize: metrics.fontLock,
+                                color:
+                                  m.tableStatus === 'calling' || m.tableStatus === 'playing'
+                                    ? '#FFFFFF'
+                                    : '#334155',
+                              },
+                            ]}
+                          >
+                            🏓 {m.tableLabel}
+                          </Text>
+                        </View>
+                      )}
+
                       {Boolean(cornerBadgeText) && (
                         <View
                           pointerEvents="none"
@@ -731,6 +760,15 @@ const styles = StyleSheet.create({
     height: 1,
     backgroundColor: '#E2E8F0',
     width: '100%',
+  },
+  tableChip: {
+    position: 'absolute',
+    top: 2,
+    left: 3,
+    zIndex: 10,
+    borderRadius: 5,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
   },
   cornerChip: {
     position: 'absolute',

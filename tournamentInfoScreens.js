@@ -64,7 +64,8 @@ export function TournamentTopNavBar({
   tournamentName,
   pendingCount = 0,
   isClosed,
-  isEnhancedTournament
+  isEnhancedTournament,
+  enableTableBoard
 }) {
   const { t } = useContext(TranslationContext);
   const authCtx = useContext(AuthContext) || {};
@@ -74,6 +75,10 @@ export function TournamentTopNavBar({
     isEnhancedTournament !== undefined
       ? Boolean(isEnhancedTournament)
       : Boolean(tourneyCtx.isEnhancedTournament);
+  const hasTableBoard =
+    enableTableBoard !== undefined
+      ? Boolean(enableTableBoard)
+      : Boolean(tourneyCtx.activeTournament?.enableTableBoard || tourneyCtx.activeTournament?.details?.enableTableBoard);
   const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
   const isViewerOnly = !isAdmin && !authCtx.isStaffScorer && !authCtx.isPlayerScorer;
 
@@ -96,6 +101,7 @@ export function TournamentTopNavBar({
     ...(isAdmin && isEnhanced && !closed ? [{ key: 'operation', label: t('navOperation') }] : []),
     { key: 'bracketOverview', label: t('navBracketOverview') },
     { key: 'play', label: t('navPlay') },
+    ...(hasTableBoard ? [{ key: 'tableBoard', label: t('navTableBoard') }] : []),
     { key: 'results', label: t('navResults') }
   ];
 
@@ -320,6 +326,9 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
   const [registrationEditDeadline, setRegistrationEditDeadline] = useState(
     String(initialData?.registrationEditDeadline ?? initDetails.registrationEditDeadline ?? '')
   );
+  const [enableTableBoard, setEnableTableBoard] = useState(
+    Boolean(initialData?.enableTableBoard ?? initDetails.enableTableBoard)
+  );
 
   // 모달 열릴 때마다 최신 initialData 동기화
   React.useEffect(() => {
@@ -355,6 +364,7 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
       setRegistrationEditClosed(Boolean(initialData?.registrationEditClosed ?? d.registrationEditClosed));
       setRegistrationDeadline(String(initialData?.registrationDeadline ?? d.registrationDeadline ?? ''));
       setRegistrationEditDeadline(String(initialData?.registrationEditDeadline ?? d.registrationEditDeadline ?? ''));
+      setEnableTableBoard(Boolean(initialData?.enableTableBoard ?? d.enableTableBoard));
     }
   }, [visible, initialData]);
 
@@ -441,7 +451,8 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
         registrationDeadline: cleanRegDl,
         registrationEditDeadline: cleanEditDl,
         registrationDeadlineMs: parseDeadlineMs(cleanRegDl),
-        registrationEditDeadlineMs: parseDeadlineMs(cleanEditDl)
+        registrationEditDeadlineMs: parseDeadlineMs(cleanEditDl),
+        enableTableBoard
       }
     });
   };
@@ -620,6 +631,46 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
               value={awards}
               onChangeText={setAwards}
             />
+
+            {/* 테이블 현황 관리(코트 배정판) 운영 ON/OFF */}
+            <TouchableOpacity
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                padding: 12,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: enableTableBoard ? '#2563EB' : '#ddd',
+                backgroundColor: enableTableBoard ? '#EFF6FF' : '#f8f9fa',
+                marginBottom: 14
+              }}
+              onPress={() => setEnableTableBoard((v) => !v)}
+            >
+              <View style={{ flex: 1, paddingRight: 10 }}>
+                <Text
+                  style={{
+                    fontSize: 13,
+                    fontWeight: 'bold',
+                    color: enableTableBoard ? '#1D4ED8' : '#444'
+                  }}
+                >
+                  {t('formEnableTableBoardTitle')}
+                </Text>
+                <Text style={{ fontSize: 11, color: '#555', marginTop: 3, lineHeight: 16 }}>
+                  {t('formEnableTableBoardDesc')}
+                </Text>
+              </View>
+              <Text
+                style={{
+                  fontSize: 13,
+                  fontWeight: 'bold',
+                  color: enableTableBoard ? '#1D4ED8' : '#888'
+                }}
+              >
+                {enableTableBoard ? 'ON' : 'OFF'}
+              </Text>
+            </TouchableOpacity>
 
             {/* 참가 선수 본인 경기 점수 입력 허용 ON/OFF */}
             <TouchableOpacity
@@ -1000,6 +1051,22 @@ export function TournamentOverviewScreen({
                       : t('overviewSelfScoreOff')}
                   </Text>
                 </View>
+                {Boolean(tournament?.enableTableBoard || details.enableTableBoard) && (
+                  <View
+                    style={{
+                      backgroundColor: '#EFF6FF',
+                      borderColor: '#93C5FD',
+                      borderWidth: 1,
+                      paddingHorizontal: 8,
+                      paddingVertical: 3,
+                      borderRadius: 12
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#1D4ED8' }}>
+                      {t('overviewTableBoardOn')}
+                    </Text>
+                  </View>
+                )}
               </View>
             </View>
 
@@ -1112,6 +1179,14 @@ export function TournamentOverviewScreen({
           >
             <Text style={[styles.genBtnText, { fontSize: 14 }]}>{t('quickPlayBtn')}</Text>
           </TouchableOpacity>
+          {Boolean(tournament?.enableTableBoard || details.enableTableBoard) && (
+            <TouchableOpacity
+              style={[styles.genBtn, { flex: 1, backgroundColor: '#0F172A', paddingVertical: 14 }]}
+              onPress={() => onSelectTab('tableBoard')}
+            >
+              <Text style={[styles.genBtnText, { fontSize: 14 }]}>🏓 {t('navTableBoard')}</Text>
+            </TouchableOpacity>
+          )}
         </View>
       </ScrollView>
 

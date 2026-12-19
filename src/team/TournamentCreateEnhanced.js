@@ -29,6 +29,12 @@ import {
 } from './teamDivisionUtils';
 import { AUTO_LOCK_OPTIONS, DEFAULT_AUTO_LOCK_MINUTES } from './teamLockUtils';
 import {
+  AUTO_ASSIGN_MODES,
+  createDefaultTableBoardConfig,
+  buildInitialTableBoardData,
+  sanitizeTableBoardForFirestore,
+} from './tableBoardUtils';
+import {
   compressImageOnWeb,
   createDefaultTourneyDetails,
   createDefaultLeagueSessions,
@@ -144,6 +150,15 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
   const [allowSelfScoring, setAllowSelfScoring] = useState(true);
   const [autoLockMinutes, setAutoLockMinutes] = useState(DEFAULT_AUTO_LOCK_MINUTES);
   const [genderMode, setGenderMode] = useState(GENDER_MODES.MIXED);
+
+  // 2-B. 테이블 현황 관리(코트 배정판) 사용 여부 및 초기 구장 설정
+  const [enableTableBoard, setEnableTableBoard] = useState(false);
+  const [tbHasSecondFloor, setTbHasSecondFloor] = useState(false);
+  const [tbFloor1Cols, setTbFloor1Cols] = useState(4);
+  const [tbFloor1Rows, setTbFloor1Rows] = useState(4);
+  const [tbFloor2Cols, setTbFloor2Cols] = useState(4);
+  const [tbFloor2Rows, setTbFloor2Rows] = useState(2);
+  const [tbAutoMode, setTbAutoMode] = useState(AUTO_ASSIGN_MODES.FULL_AUTO);
 
   // 3. 부서 목록
   const [individualDivisions, setIndividualDivisions] = useState(makeQuickIndDivisions);
@@ -415,6 +430,7 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
           allowLeagueSelfScore: allowSelfScoring,
           allowTourneySelfScore: allowSelfScoring,
           selfScoreLockMinutes: Number(autoLockMinutes) || 0,
+          enableTableBoard: Boolean(enableTableBoard),
         },
         registrations: [],
         entrySummary: { individual: 0, team: 0 },
@@ -426,6 +442,16 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
         enableTeam,
         allowSelfScoring,
         autoLockMinutes: Number(autoLockMinutes) || 0,
+        enableTableBoard: Boolean(enableTableBoard),
+        tableBoardConfig: {
+          ...createDefaultTableBoardConfig(),
+          hasSecondFloor: Boolean(tbHasSecondFloor),
+          floor1Cols: tbFloor1Cols,
+          floor1Rows: tbFloor1Rows,
+          floor2Cols: tbFloor2Cols,
+          floor2Rows: tbFloor2Rows,
+          autoAssignMode: tbAutoMode,
+        },
         genderMode,
         divisions,
         matchStructures: initialStructures,
@@ -441,6 +467,21 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
         createdAt: Date.now(),
         updatedAt: Date.now(),
       });
+
+      if (enableTableBoard) {
+        const initialBoard = buildInitialTableBoardData({
+          hasSecondFloor: Boolean(tbHasSecondFloor),
+          floor1Cols: tbFloor1Cols,
+          floor1Rows: tbFloor1Rows,
+          floor2Cols: tbFloor2Cols,
+          floor2Rows: tbFloor2Rows,
+          autoAssignMode: tbAutoMode,
+        });
+        await setDoc(
+          doc(db, 'tournaments', newId, 'table_board', 'main'),
+          sanitizeTableBoardForFirestore(initialBoard)
+        ).catch(() => {});
+      }
 
       const isQuick = resolvedPreset !== 'open_multi';
       notify(
@@ -553,6 +594,124 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
               ))}
             </View>
           </>
+        )}
+
+        {/* 테이블 현황 관리(코트 배정판) 사용 여부 */}
+        <View style={[styles.rowBetween, { marginTop: 10, paddingTop: 10, borderTopWidth: 1, borderColor: '#E2E8F0' }]}>
+          <View style={{ flex: 1, paddingRight: 10 }}>
+            <Text style={styles.label}>🏓 테이블 현황 관리 (코트 배정판) 운영</Text>
+            <Text style={{ fontSize: 11, color: '#64748B', marginTop: 2 }}>
+              ON 시 경기장 테이블 구조도, 경기 매칭·자동 호출, 관람자 현황판 탭이 활성화됩니다.
+            </Text>
+          </View>
+          <Switch value={enableTableBoard} onValueChange={setEnableTableBoard} />
+        </View>
+
+        {enableTableBoard && (
+          <View style={styles.sumLimitBox}>
+            <Text style={styles.smallLabel}>구장 구조 (단일 구장 기본 · 보조구장 선택)</Text>
+            <View style={styles.chipRow}>
+              <TouchableOpacity
+                style={[styles.chip, !tbHasSecondFloor && styles.chipActive]}
+                onPress={() => setTbHasSecondFloor(false)}
+              >
+                <Text style={[styles.chipText, !tbHasSecondFloor && styles.chipTextActive]}>
+                  단일 구장 (1층)
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.chip, tbHasSecondFloor && styles.chipActive]}
+                onPress={() => setTbHasSecondFloor(true)}
+              >
+                <Text style={[styles.chipText, tbHasSecondFloor && styles.chipTextActive]}>
+                  2층 · 보조구장 포함
+                </Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.rangeRow}>
+              <View style={styles.stepperRow}>
+                <Text style={styles.smallLabel}>1층 가로(열)</Text>
+                <View style={styles.stepperControls}>
+                  <TouchableOpacity style={styles.stepBtn} onPress={() => setTbFloor1Cols((v) => Math.max(1, v - 1))}>
+                    <Text style={styles.stepBtnText}>-</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.gradeBadge}>{tbFloor1Cols}열</Text>
+                  <TouchableOpacity style={styles.stepBtn} onPress={() => setTbFloor1Cols((v) => Math.min(10, v + 1))}>
+                    <Text style={styles.stepBtnText}>+</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+              <View style={styles.stepperRow}>
+                <Text style={styles.smallLabel}>1층 세로(행)</Text>
+                <View style={styles.stepperControls}>
+                  <TouchableOpacity style={styles.stepBtn} onPress={() => setTbFloor1Rows((v) => Math.max(1, v - 1))}>
+                    <Text style={styles.stepBtnText}>-</Text>
+                  </TouchableOpacity>
+                  <Text style={styles.gradeBadge}>{tbFloor1Rows}행</Text>
+                  <TouchableOpacity style={styles.stepBtn} onPress={() => setTbFloor1Rows((v) => Math.min(10, v + 1))}>
+                    <Text style={styles.stepBtnText}>+</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+            <Text style={{ fontSize: 11, color: '#1D4ED8', fontWeight: '700', marginTop: 4 }}>
+              1층 기본 탁구대: {tbFloor1Cols * tbFloor1Rows}대 (개설 후 구조도 편집에서 통로·본부석 조정 가능)
+            </Text>
+
+            {tbHasSecondFloor && (
+              <>
+                <View style={[styles.rangeRow, { marginTop: 8 }]}>
+                  <View style={styles.stepperRow}>
+                    <Text style={styles.smallLabel}>2층 가로(열)</Text>
+                    <View style={styles.stepperControls}>
+                      <TouchableOpacity style={styles.stepBtn} onPress={() => setTbFloor2Cols((v) => Math.max(1, v - 1))}>
+                        <Text style={styles.stepBtnText}>-</Text>
+                      </TouchableOpacity>
+                      <Text style={styles.gradeBadge}>{tbFloor2Cols}열</Text>
+                      <TouchableOpacity style={styles.stepBtn} onPress={() => setTbFloor2Cols((v) => Math.min(10, v + 1))}>
+                        <Text style={styles.stepBtnText}>+</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                  <View style={styles.stepperRow}>
+                    <Text style={styles.smallLabel}>2층 세로(행)</Text>
+                    <View style={styles.stepperControls}>
+                      <TouchableOpacity style={styles.stepBtn} onPress={() => setTbFloor2Rows((v) => Math.max(1, v - 1))}>
+                        <Text style={styles.stepBtnText}>-</Text>
+                      </TouchableOpacity>
+                      <Text style={styles.gradeBadge}>{tbFloor2Rows}행</Text>
+                      <TouchableOpacity style={styles.stepBtn} onPress={() => setTbFloor2Rows((v) => Math.min(10, v + 1))}>
+                        <Text style={styles.stepBtnText}>+</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                </View>
+                <Text style={{ fontSize: 11, color: '#7C3AED', fontWeight: '700', marginTop: 4 }}>
+                  2층 보조구장: {tbFloor2Cols * tbFloor2Rows}대 · 전체 합계 {tbFloor1Cols * tbFloor1Rows + tbFloor2Cols * tbFloor2Rows}대
+                </Text>
+              </>
+            )}
+
+            <Text style={[styles.smallLabel, { marginTop: 8 }]}>경기 종료 시 다음 경기 전환 방식</Text>
+            <View style={styles.chipRow}>
+              {[
+                { id: AUTO_ASSIGN_MODES.FULL_AUTO, l: '완전자동 (추천)' },
+                { id: AUTO_ASSIGN_MODES.SEMI_AUTO, l: '반자동' },
+                { id: AUTO_ASSIGN_MODES.MANUAL, l: '수동 배정' },
+              ].map((m) => (
+                <TouchableOpacity
+                  key={m.id}
+                  style={[styles.chip, tbAutoMode === m.id && styles.chipActive]}
+                  onPress={() => setTbAutoMode(m.id)}
+                >
+                  <Text style={[styles.chipText, tbAutoMode === m.id && styles.chipTextActive]}>
+                    {m.l}
+                  </Text>
+                </TouchableOpacity>
+              ))}
+            </View>
+          </View>
         )}
       </View>
 

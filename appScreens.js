@@ -67,6 +67,14 @@ import {
 } from './appUtils';
 import { exportScorecardsToA4Pdf } from './src/team/pdfDriver';
 import PrecisionBracketBoard from './src/team/PrecisionBracketBoard';
+import {
+  notifyTableBoardMatchFinished,
+  makeIndKnockoutMatchKey,
+  makeIndDivLeagueMatchKey,
+  makeLegacyIndLeagueMatchKey,
+  formatTableBadgeText,
+  resolveGroupTableLabel
+} from './src/team/tableBoardUtils';
 
 // ==========================================
 // 📖 화면 1: 앱 사용 설명서
@@ -2667,7 +2675,9 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     updateSelfScoreLockMinutes,
     shouldUseLiveSync = true,
     lastTourneySyncAt = 0,
-    showSaveToast
+    showSaveToast,
+    tableLookupMap = {},
+    tableBoardHasTwoFloors = false
   } = useContext(TournamentContext);
 
   const getTargetTourneyDocRef = useCallback(
@@ -3523,6 +3533,20 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
 
         setSyncStatus('saved');
         showSaveToast?.(t('savedToastMsg'));
+        if (
+          committedSession &&
+          (activeTournament?.enableTableBoard || activeTournament?.details?.enableTableBoard)
+        ) {
+          notifyTableBoardMatchFinished({
+            db,
+            tournamentId: activeTourneyId,
+            matchKey: makeIndKnockoutMatchKey(indDivisionId, committedSession.id, rIdx, mIdx),
+            scoreA: finalS1,
+            scoreB: finalS2,
+            winnerLabel: winnerName,
+            actorName: scorerDisplayName || '시스템'
+          }).catch(() => {});
+        }
         setSelectedMatchInfo(null);
       } catch (e) {
         console.error('Tournament winner transaction error:', e);
@@ -3710,12 +3734,23 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
           if (!m || m.p1 === 'BYE' || m.p2 === 'BYE') return;
           const p1Label = !m.p1 || m.p1 === 'WAITING' ? '____________' : m.p1;
           const p2Label = !m.p2 || m.p2 === 'WAITING' ? '____________' : m.p2;
+          const koKey = activeSession?.id
+            ? makeIndKnockoutMatchKey(indDivisionId, activeSession.id, rIdx, mIdx)
+            : '';
+          const koTableTxt = formatTableBadgeText(
+            koKey ? tableLookupMap[koKey] : null,
+            tableBoardHasTwoFloors,
+            { includeQueue: false, forPrint: true }
+          );
+          const koRefTable = koTableTxt
+            ? t('matchRefAndTable', { ref: '________' }).replace('____', koTableTxt)
+            : t('matchRefAndTable', { ref: '________' });
           cards.push({
             tournamentTitle: tourneyTitle,
             eventLabel: tourneyEventLabel,
             groupLabel: tourneyGroupLabel,
             matchLabel: `${roundName} ${t('matchOrderSuffix', { num: mIdx + 1 })}`,
-            refAndTableLabel: t('matchRefAndTable', { ref: '________' }),
+            refAndTableLabel: koRefTable,
             player1: p1Label,
             player2: p2Label,
             setCount: 5,
@@ -3983,9 +4018,19 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
             : lockState.reason === 'countdown' && lockState.remainingMs > 0
             ? `⏳${Math.max(1, Math.ceil(lockState.remainingMs / 60000))}분`
             : '';
+          const koKey = activeSession?.id
+            ? makeIndKnockoutMatchKey(indDivisionId, activeSession.id, rIdx, mIdx)
+            : '';
+          const koTableInfo = !isBye && koKey ? tableLookupMap[koKey] : null;
+          const koTableLabel = formatTableBadgeText(koTableInfo, tableBoardHasTwoFloors, {
+            includeQueue: true,
+            forPrint: false
+          });
 
           return {
             id: m.id || `im-${rIdx}-${mIdx}`,
+            tableLabel: koTableLabel,
+            tableStatus: koTableInfo?.status || '',
             p1Name: p1Display,
             p1Sub: '',
             p2Name: p2Display,
@@ -4034,7 +4079,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
         })
       };
     });
-  }, [activeRounds, canScoreMatch, nowMs, playerScorer?.name, lockMinutes, t]);
+  }, [activeRounds, canScoreMatch, nowMs, playerScorer?.name, lockMinutes, t, activeSession?.id, indDivisionId, tableLookupMap, tableBoardHasTwoFloors]);
 
   const indChampionName = useMemo(() => {
     if (!Array.isArray(activeRounds) || activeRounds.length === 0) return '';
@@ -4710,7 +4755,21 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
                       : t('roundOf', { size: Math.pow(2, activeRounds.length - selectedMatchInfo.rIdx) })}{' '}
                     {t('matchOrderSuffix', { num: selectedMatchInfo.mIdx + 1 })}
                   </Text>
-                  <Text style={{ fontSize: 13 }}>{t('matchRefAndTable', { ref: '________' })}</Text>
+                  <Text style={{ fontSize: 13, fontWeight: '700' }}>
+                    {(() => {
+                      const koKey = activeSession?.id
+                        ? makeIndKnockoutMatchKey(indDivisionId, activeSession.id, selectedMatchInfo.rIdx, selectedMatchInfo.mIdx)
+                        : '';
+                      const tblTxt = formatTableBadgeText(
+                        koKey ? tableLookupMap[koKey] : null,
+                        tableBoardHasTwoFloors,
+                        { includeQueue: false, forPrint: true }
+                      );
+                      return tblTxt
+                        ? t('matchRefAndTable', { ref: '________' }).replace('____', tblTxt)
+                        : t('matchRefAndTable', { ref: '________' });
+                    })()}
+                  </Text>
                 </View>
                 <View style={{ flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', marginBottom: 18 }}>
                   <Text style={{ fontSize: 20, fontWeight: 'bold', flex: 1, textAlign: 'center' }}>{selectedMatchInfo.p1}</Text>
@@ -5096,7 +5155,9 @@ const LeagueMatchCard = React.memo(({
   lockReason,
   remainingLabel,
   canManageLock,
-  onToggleLock
+  onToggleLock,
+  tableLabel = '',
+  tableStatus = ''
 }) => {
   const { t } = useContext(TranslationContext);
   const [localS1, setLocalS1] = useState(matchInfo.s1);
@@ -5206,6 +5267,43 @@ const LeagueMatchCard = React.memo(({
           {t('matchNumber', { num: idx + 1, ref: matchInfo.referee || matchInfo.ref || '-' })}
         </Text>
         <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 }}>
+          {Boolean(tableLabel) && (
+            <View
+              style={{
+                backgroundColor:
+                  tableStatus === 'calling'
+                    ? '#FFF7ED'
+                    : tableStatus === 'playing'
+                    ? '#EFF6FF'
+                    : '#F1F5F9',
+                borderWidth: 1,
+                borderColor:
+                  tableStatus === 'calling'
+                    ? '#F97316'
+                    : tableStatus === 'playing'
+                    ? '#3B82F6'
+                    : '#CBD5E1',
+                paddingVertical: 2,
+                paddingHorizontal: 7,
+                borderRadius: 999
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 10.5,
+                  fontWeight: '800',
+                  color:
+                    tableStatus === 'calling'
+                      ? '#C2410C'
+                      : tableStatus === 'playing'
+                      ? '#1D4ED8'
+                      : '#475569'
+                }}
+              >
+                🏓 {tableLabel}
+              </Text>
+            </View>
+          )}
           {Boolean(matchInfo.lastScoredBy) && (
             <Text style={{ fontSize: 10, color: '#94A3B8' }}>
               {t('lastScoredByLabel', { name: matchInfo.lastScoredBy })}
@@ -6595,7 +6693,9 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
     updateSavedTemplates: setSavedTemplates,
     toggleSelfScorePermission,
     updateSelfScoreLockMinutes,
-    syncStatus
+    syncStatus,
+    tableLookupMap = {},
+    tableBoardHasTwoFloors = false
   } = useContext(TournamentContext);
 
   const lockMinutes = selfScoreLockMinutes !== undefined ? Number(selfScoreLockMinutes) : 5;
@@ -7159,13 +7259,25 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
           const sessMatches = [...(sess.matches || [])].sort(
             (a, b) => (a.orgIdx ?? 0) - (b.orgIdx ?? 0)
           );
+          const sessKeys = sessMatches.map((m) =>
+            indDivisionId
+              ? makeIndDivLeagueMatchKey(indDivisionId, sess.id, m.id)
+              : makeLegacyIndLeagueMatchKey(sess.id, m.id)
+          );
+          const sessGroupTbl = resolveGroupTableLabel(sessKeys, tableLookupMap, tableBoardHasTwoFloors);
           sessMatches.forEach((m, i) => {
+            const mk = sessKeys[i];
+            const tblTxt = formatTableBadgeText(tableLookupMap[mk], tableBoardHasTwoFloors, {
+              includeQueue: false,
+              forPrint: true,
+            });
+            const baseRefTbl = t('matchRefAndTable', { ref: m.referee || m.ref || '______' });
             cards.push({
               tournamentTitle: leagueTourneyTitle,
               eventLabel: leagueEventLabel,
-              groupLabel: sess.name || '',
+              groupLabel: sessGroupTbl ? `${sess.name || ''} · ${sessGroupTbl}` : sess.name || '',
               matchLabel: t('matchNumTitle', { num: (m.orgIdx ?? i) + 1 }),
-              refAndTableLabel: t('matchRefAndTable', { ref: m.referee || m.ref || '______' }),
+              refAndTableLabel: tblTxt ? baseRefTbl.replace('____', tblTxt) : baseRefTbl,
               player1: m.p1 || '',
               player2: m.p2 || '',
               setCount: 5,
@@ -7175,13 +7287,28 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
           });
         });
       } else {
+        const curKeys = allSortedMatches.map((m) =>
+          activeSession?.id
+            ? indDivisionId
+              ? makeIndDivLeagueMatchKey(indDivisionId, activeSession.id, m.id)
+              : makeLegacyIndLeagueMatchKey(activeSession.id, m.id)
+            : ''
+        );
+        const curGroupTbl = resolveGroupTableLabel(curKeys, tableLookupMap, tableBoardHasTwoFloors);
         allSortedMatches.forEach((m, i) => {
+          const mk = curKeys[i];
+          const tblTxt = formatTableBadgeText(
+            mk ? tableLookupMap[mk] : null,
+            tableBoardHasTwoFloors,
+            { includeQueue: false, forPrint: true }
+          );
+          const baseRefTbl = t('matchRefAndTable', { ref: m.referee || m.ref || '______' });
           cards.push({
             tournamentTitle: leagueTourneyTitle,
             eventLabel: leagueEventLabel,
-            groupLabel: leagueGroupLabel,
+            groupLabel: curGroupTbl ? `${leagueGroupLabel} · ${curGroupTbl}` : leagueGroupLabel,
             matchLabel: t('matchNumTitle', { num: (m.orgIdx ?? i) + 1 }),
-            refAndTableLabel: t('matchRefAndTable', { ref: m.referee || m.ref || '______' }),
+            refAndTableLabel: tblTxt ? baseRefTbl.replace('____', tblTxt) : baseRefTbl,
             player1: m.p1 || '',
             player2: m.p2 || '',
             setCount: 5,
@@ -7930,6 +8057,16 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                       ? t('matchLockCountdownMin', { mins: Math.ceil(secs / 60) })
                       : t('matchLockCountdownSec', { secs });
                 }
+                const leagueMk = activeSession?.id
+                  ? indDivisionId
+                    ? makeIndDivLeagueMatchKey(indDivisionId, activeSession.id, m.id)
+                    : makeLegacyIndLeagueMatchKey(activeSession.id, m.id)
+                  : '';
+                const leagueTblInfo = leagueMk ? tableLookupMap[leagueMk] : null;
+                const leagueTblLabel = formatTableBadgeText(leagueTblInfo, tableBoardHasTwoFloors, {
+                  includeQueue: true,
+                  forPrint: false
+                });
                 return (
                   <LeagueMatchCard
                     key={m.id}
@@ -7943,6 +8080,8 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                     remainingLabel={remainingLabel}
                     canManageLock={canEditLeague}
                     onToggleLock={handleToggleMatchLock}
+                    tableLabel={leagueTblLabel}
+                    tableStatus={leagueTblInfo?.status || ''}
                   />
                 );
               })}
@@ -8142,7 +8281,22 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                   </View>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-between', borderBottomWidth: 1, borderColor: '#ccc', paddingBottom: 8, marginBottom: 12 }}>
                     <Text style={{ fontSize: 16, fontWeight: 'bold' }}>{t('matchNumTitle', { num: (m.orgIdx ?? i) + 1 })}</Text>
-                    <Text style={{ fontSize: 14 }}>{t('matchRefAndTable', { ref: m.referee || m.ref || '______' })}</Text>
+                    <Text style={{ fontSize: 14, fontWeight: '700' }}>
+                      {(() => {
+                        const mk = activeSession?.id
+                          ? indDivisionId
+                            ? makeIndDivLeagueMatchKey(indDivisionId, activeSession.id, m.id)
+                            : makeLegacyIndLeagueMatchKey(activeSession.id, m.id)
+                          : '';
+                        const tblTxt = formatTableBadgeText(
+                          mk ? tableLookupMap[mk] : null,
+                          tableBoardHasTwoFloors,
+                          { includeQueue: false, forPrint: true }
+                        );
+                        const baseRefTbl = t('matchRefAndTable', { ref: m.referee || m.ref || '______' });
+                        return tblTxt ? baseRefTbl.replace('____', tblTxt) : baseRefTbl;
+                      })()}
+                    </Text>
                   </View>
                   <View style={{ flexDirection: 'row', justifyContent: 'space-around', alignItems: 'center', marginBottom: 16 }}>
                     <Text style={{ fontSize: 20, fontWeight: 'bold', flex: 1, textAlign: 'center' }}>{m.p1}</Text>
