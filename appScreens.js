@@ -1767,7 +1767,7 @@ export function PlayerManagerScreen(props) {
               <Text style={styles.fieldLabel}>성명 *</Text>
               <TextInput
                 style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
-                placeholder="성명 입력 (예: 박상일)"
+                placeholder="성명 입력 (예: 홍길동)"
                 placeholderTextColor="#999"
                 value={inputRealName}
                 onChangeText={setInputRealName}
