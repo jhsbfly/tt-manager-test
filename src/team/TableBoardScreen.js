@@ -1276,8 +1276,7 @@ export default function TableBoardScreen({
     if (isLayoutEditLocked) {
       notify(
         '구조도 편집 잠금',
-        `현재 진행 중(${summaryStats.playing}) 또는 호출 중(${summaryStats.calling})인 경기가 총 ${activeMatchesOnBoardCount}건 있어 구조도를 편집할 수 없습니다.
-진행 중인 경기를 모두 마친 뒤(또는 테이블을 비운 뒤) 구조도를 수정해 주세요.`
+        `현재 진행 중(${summaryStats.playing}) 또는 호출 중(${summaryStats.calling})인 경기가 총 ${activeMatchesOnBoardCount}건 있어 구조도를 편집할 수 없습니다.\n진행 중인 경기를 모두 마친 뒤(또는 테이블을 비운 뒤) 구조도를 수정해 주세요.`
       );
       return;
     }

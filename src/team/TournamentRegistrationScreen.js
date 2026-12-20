@@ -494,8 +494,7 @@ export default function TournamentRegistrationScreen({
         )
     );
     if (indPinDup || teamPinDup) {
-      showMsg('동명이인 PIN 중복 확인', '같은 성명의 참가자가 동일한 4자리 PIN 번호를 사용 중입니다.
-본인 구분을 위해 다른 4자리 PIN 번호를 입력해 주세요.');
+      showMsg('동명이인 PIN 중복 확인', '같은 성명의 참가자가 동일한 4자리 PIN 번호를 사용 중입니다.\n본인 구분을 위해 다른 4자리 PIN 번호를 입력해 주세요.');
       return;
     }
 

@@ -800,8 +800,7 @@ export function PlayerManagerScreen(props) {
       if (sameNamePinDup) {
         showNotice(
           '동명이인 PIN 중복 확인',
-          `동명이인 [${sameNamePinDup.name}] 선수가 동일한 PIN(${finalScorerPin})을 사용 중입니다.
-구분을 위해 다른 4자리 PIN 번호를 입력해 주세요.`
+          `동명이인 [${sameNamePinDup.name}] 선수가 동일한 PIN(${finalScorerPin})을 사용 중입니다.\n구분을 위해 다른 4자리 PIN 번호를 입력해 주세요.`
         );
         return;
       }

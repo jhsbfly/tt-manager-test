@@ -1805,8 +1805,7 @@ export default function TeamTournamentBoardScreen({
                         ) : (
                           <Text style={{ fontSize: 12, color: '#475569', marginTop: 2, lineHeight: 17 }}>
                             동률간 전적: {r.subRecord} · 상대 매치율: {r.subMatchDetail}
-                            {'
-'}상대 세트율: {r.subSetDetail} · (조 전체: 매치율 {r.overallMatchRatio})
+                            {'\n'}상대 세트율: {r.subSetDetail} · (조 전체: 매치율 {r.overallMatchRatio})
                           </Text>
                         )}
                       </View>
