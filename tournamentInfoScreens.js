@@ -2023,7 +2023,7 @@ export function TournamentRegistrationScreen({
             </View>
             <TextInput
               style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 8 }]}
-              placeholder="성명 입력 (예: 박상일)"
+              placeholder="성명 입력 (예: 홍길동)"
               value={regRealName}
               onChangeText={(txt) => {
                 setRegRealName(txt);
