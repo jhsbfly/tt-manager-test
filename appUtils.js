@@ -9,6 +9,107 @@ import { getAuth } from 'firebase/auth';
 // ⭐️ 최고 관리자 이메일 설정
 export const SUPER_ADMIN_EMAIL = 'jhsbfly@naver.com';
 
+// 🎨 통합 디자인 시스템 토큰 (브랜드·종목·상태 색상 단일화)
+export const THEME = {
+  canvas: '#F1F5F9',
+  surface: '#FFFFFF',
+  surfaceMuted: '#F8FAFC',
+  surfaceClosed: '#F1F5F9',
+  border: '#E2E8F0',
+  borderStrong: '#CBD5E1',
+  navy: '#0F172A',
+  navySoft: '#1E293B',
+  primary: '#2563EB',
+  primarySoft: '#EFF6FF',
+  primaryBorder: '#BFDBFE',
+  singles: '#0F766E',
+  team: '#1E3A8A',
+  success: '#059669',
+  successSoft: '#ECFDF5',
+  successBorder: '#6EE7B7',
+  warning: '#D97706',
+  warningSoft: '#FFFBEB',
+  warningBorder: '#FDE68A',
+  danger: '#DC2626',
+  dangerSoft: '#FEF2F2',
+  dangerBorder: '#FECACA',
+  text: '#0F172A',
+  textSub: '#475569',
+  textMuted: '#64748B'
+};
+
+// 🌐 웹 전용 Pretendard 폰트 · 숫자 정렬(tabular-nums) · 커스텀 스크롤바 주입
+export function injectWebDesignStyles() {
+  if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+  try {
+    if (!document.getElementById('tt-pretendard-font')) {
+      const link = document.createElement('link');
+      link.id = 'tt-pretendard-font';
+      link.rel = 'stylesheet';
+      link.crossOrigin = 'anonymous';
+      link.href =
+        'https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css';
+      document.head.appendChild(link);
+    }
+    if (!document.getElementById('tt-design-global-css')) {
+      const style = document.createElement('style');
+      style.id = 'tt-design-global-css';
+      style.textContent = `
+        html, body, #root {
+          background-color: #F1F5F9;
+          font-family: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans KR', sans-serif;
+          -webkit-font-smoothing: antialiased;
+          -moz-osx-font-smoothing: grayscale;
+        }
+        * {
+          font-family: inherit;
+          font-variant-numeric: tabular-nums;
+        }
+        ::-webkit-scrollbar {
+          width: 8px;
+          height: 8px;
+        }
+        ::-webkit-scrollbar-track {
+          background: transparent;
+        }
+        ::-webkit-scrollbar-thumb {
+          background: #CBD5E1;
+          border-radius: 999px;
+        }
+        ::-webkit-scrollbar-thumb:hover {
+          background: #94A3B8;
+        }
+        input:focus, textarea:focus {
+          outline: 2px solid rgba(37, 99, 235, 0.22);
+          border-color: #2563EB !important;
+        }
+      `;
+      document.head.appendChild(style);
+    }
+  } catch (_) {}
+}
+
+// 📅 대회일자 기반 D-Day 배지 계산 (예: '2027-1-2' -> 'D-13', 당일 -> 'D-DAY')
+export function computeDdayLabel(dateStr) {
+  if (!dateStr) return null;
+  const m = String(dateStr).trim().match(/(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})/);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  if (!y || mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+  const target = new Date(y, mo - 1, d);
+  if (Number.isNaN(target.getTime())) return null;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diffDays = Math.round((target.getTime() - today.getTime()) / 86400000);
+  if (diffDays === 0) return { label: 'D-DAY', isToday: true, isPast: false, diffDays: 0 };
+  if (diffDays > 0 && diffDays <= 180) {
+    return { label: `D-${diffDays}`, isToday: false, isPast: false, diffDays };
+  }
+  return null;
+}
+
 // Firestore 문서 ID 안전 변환 (부서명에 '/' 포함 시 경로 크래시 방지, 기존 한글/영문 부서명 100% 호환)
 export function toSafeDocId(raw) {
   const str = String(raw || 'default').trim();
@@ -3126,11 +3227,11 @@ export const styles = StyleSheet.create({
   },
   pageContentWrap: {
     width: '100%',
-    maxWidth: 960,
+    maxWidth: 1040,
     alignSelf: 'center',
     paddingHorizontal: 16,
-    paddingTop: 16,
-    paddingBottom: 48
+    paddingTop: 18,
+    paddingBottom: 52
   },
 
   // --- 상단 헤더 & 네비게이션 ---
@@ -3150,21 +3251,28 @@ export const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     width: '100%',
-    paddingHorizontal: 14,
-    paddingVertical: 10,
-    gap: 8,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
+    gap: 10,
     backgroundColor: '#FFFFFF',
     borderBottomWidth: 1,
-    borderColor: '#E2E8F0'
+    borderColor: '#E2E8F0',
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 1 },
+    shadowOpacity: 0.04,
+    shadowRadius: 6,
+    elevation: 2
   },
   // 대회 상세 상단 4대 메뉴 바 (세그먼트 스타일)
   topNavBar: {
     flexDirection: 'row',
-    backgroundColor: '#F1F5F9',
+    backgroundColor: '#EEF2F7',
     marginHorizontal: 12,
     marginVertical: 8,
     padding: 4,
-    borderRadius: 12,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
     gap: 4
   },
   topNavTab: {
@@ -3177,11 +3285,11 @@ export const styles = StyleSheet.create({
     justifyContent: 'center'
   },
   topNavTabActive: {
-    backgroundColor: '#2563EB',
-    shadowColor: '#2563EB',
+    backgroundColor: '#0F172A',
+    shadowColor: '#0F172A',
     shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.18,
-    shadowRadius: 4,
+    shadowOpacity: 0.16,
+    shadowRadius: 5,
     elevation: 2
   },
   topNavTabText: {
@@ -3349,9 +3457,9 @@ export const styles = StyleSheet.create({
     borderColor: '#E2E8F0',
     marginBottom: 14,
     shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
     elevation: 2
   },
   infoSectionCard: {
@@ -3359,12 +3467,12 @@ export const styles = StyleSheet.create({
     borderRadius: 16,
     borderWidth: 1,
     borderColor: '#E2E8F0',
-    padding: 18,
+    padding: 20,
     marginBottom: 14,
     shadowColor: '#0F172A',
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.04,
-    shadowRadius: 8,
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.05,
+    shadowRadius: 10,
     elevation: 2
   },
   infoSectionHeader: {
@@ -3413,20 +3521,20 @@ export const styles = StyleSheet.create({
     flex: 1,
     borderWidth: 1,
     borderColor: '#CBD5E1',
-    borderRadius: 10,
-    backgroundColor: '#F8FAFC',
+    borderRadius: 11,
+    backgroundColor: '#FFFFFF',
     marginRight: 8,
     paddingHorizontal: 13,
     paddingVertical: 10,
-    fontSize: 15,
+    fontSize: 14.5,
     color: '#0F172A',
     minHeight: 44
   },
   textAreaInput: {
     borderWidth: 1,
     borderColor: '#CBD5E1',
-    borderRadius: 10,
-    backgroundColor: '#F8FAFC',
+    borderRadius: 11,
+    backgroundColor: '#FFFFFF',
     paddingHorizontal: 13,
     paddingVertical: 11,
     fontSize: 14,
