@@ -13,11 +13,12 @@ import {
   ActivityIndicator,
   Keyboard,
   Platform,
+  Linking,
   useWindowDimensions
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as MediaLibrary from 'expo-media-library';
-import { collection, getDocs, onSnapshot } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, onSnapshot } from 'firebase/firestore';
 import { db } from './firebaseConfig';
 import {
   DEFAULT_CLUB_KEY,
@@ -50,11 +51,15 @@ import {
   TournamentContext,
   styles,
   showNotice,
-  confirmAction
+  confirmAction,
+  hasDecimalGradeError,
+  parseStrictPublicGrade,
+  stripGradeSuffix
 } from './appUtils';
 import { formatTeamWithMembers } from './src/team/teamDivisionUtils';
 import { calculateStandingsWithExceptions } from './src/team/dayOfExceptionUtils';
 import { extractLeagueMatches } from './src/team/firestoreOptimizedUtils';
+import { exportWinnerPosterPng } from './src/team/winnerPosterUtils';
 
 // =========================================================
 // 1. 대회 상세 상단 4대 메뉴 네비게이션 바
@@ -362,6 +367,7 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
   const [eligibility, setEligibility] = useState(initDetails.eligibility || '');
   const [awards, setAwards] = useState(initDetails.awards || '');
   const [posterImage, setPosterImage] = useState(initDetails.posterImage || '');
+  const [guideLink, setGuideLink] = useState(initDetails.guideLink || '');
   const [attachmentNote, setAttachmentNote] = useState(initDetails.attachmentNote || '');
   const [allowPlayerSelfScore, setAllowPlayerSelfScore] = useState(
     initDetails.allowPlayerSelfScore !== false
@@ -410,7 +416,17 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
       setEligibility(d.eligibility || '');
       setAwards(d.awards || '');
       setPosterImage(d.posterImage || '');
+      setGuideLink(d.guideLink || '');
       setAttachmentNote(d.attachmentNote || '');
+      if (initialData?.id && d.hasSeparatePoster && !d.posterImage) {
+        getDoc(doc(db, 'tournaments', initialData.id, 'assets', 'poster'))
+          .then((snap) => {
+            if (snap.exists() && snap.data()?.posterImage) {
+              setPosterImage(snap.data().posterImage);
+            }
+          })
+          .catch(() => {});
+      }
       setAllowPlayerSelfScore(d.allowPlayerSelfScore !== false);
       setSelfScoreLockMinutes(
         d.selfScoreLockMinutes !== undefined ? Number(d.selfScoreLockMinutes) : 5
@@ -438,13 +454,13 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
           const rawSrc = asset.uri || (asset.base64 ? `data:${asset.mimeType || 'image/jpeg'};base64,${asset.base64}` : '');
           if (!rawSrc) return;
           const compressed = await compressImageOnWeb(rawSrc, 1200, 0.72);
-          if (compressed.length > 750000) {
+          if (compressed.length > 520000) {
             showNotice(t('imgSizeAlertTitle'), t('imgSizeCompressedTooBig'));
             return;
           }
           setPosterImage(compressed);
         } else if (asset.base64) {
-          if (asset.base64.length > 750000) {
+          if (asset.base64.length > 520000) {
             showNotice(t('imgSizeAlertTitle'), t('imgSizeTooBig'));
             return;
           }
@@ -496,10 +512,19 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
         eligibility: eligibility.trim(),
         awards: awards.trim(),
         posterImage,
+        guideLink: guideLink.trim(),
         attachmentNote: attachmentNote.trim(),
         allowPlayerSelfScore,
-        allowLeagueSelfScore: allowPlayerSelfScore,
-        allowTourneySelfScore: allowPlayerSelfScore,
+        allowLeagueSelfScore: allowPlayerSelfScore
+          ? (initDetails.allowPlayerSelfScore !== false && initDetails.allowLeagueSelfScore !== undefined
+              ? initDetails.allowLeagueSelfScore
+              : true)
+          : false,
+        allowTourneySelfScore: allowPlayerSelfScore
+          ? (initDetails.allowPlayerSelfScore !== false && initDetails.allowTourneySelfScore !== undefined
+              ? initDetails.allowTourneySelfScore
+              : true)
+          : false,
         selfScoreLockMinutes: Number(selfScoreLockMinutes) || 0,
         registrationClosed,
         registrationEditClosed,
@@ -941,6 +966,31 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
               </View>
             )}
 
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+              <Text style={[styles.fieldLabel, { marginBottom: 0 }]}>{t('guideLinkLabel')}</Text>
+              <TouchableOpacity
+                onPress={() =>
+                  showNotice(
+                    '구글 드라이브 요강·문서 공유 방법',
+                    '1. 구글 드라이브에 PDF·한글(HWP)·포스터 파일을 업로드합니다.
+2. 파일 우클릭 → [공유] → [일반 액세스]를 "링크가 있는 모든 사용자(뷰어)"로 변경합니다.
+3. [링크 복사]를 눌러 아래 입력칸에 붙여넣으면 참가자가 바로 열람할 수 있습니다.'
+                  )
+                }
+              >
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#2563EB' }}>
+                  {t('guideLinkHelpBtn')}
+                </Text>
+              </TouchableOpacity>
+            </View>
+            <TextInput
+              style={[styles.input, { flex: 0, marginRight: 0, marginBottom: 12 }]}
+              placeholder={t('guideLinkPlaceholder')}
+              autoCapitalize="none"
+              value={guideLink}
+              onChangeText={setGuideLink}
+            />
+
             <Text style={styles.fieldLabel}>{t('formAttachNoteLabel')}</Text>
             <TextInput
               style={styles.textAreaInput}
@@ -980,6 +1030,7 @@ export function TournamentFormModal({ visible, onClose, initialData, onSubmit })
 // =========================================================
 export function TournamentOverviewScreen({
   tournament,
+  pendingCount: externalPendingCount = undefined,
   onUpdateTournamentInfo,
   onSelectTab,
   onBackToList
@@ -994,6 +1045,7 @@ export function TournamentOverviewScreen({
   const [editModalVisible, setEditModalVisible] = useState(false);
   const [posterZoomVisible, setPosterZoomVisible] = useState(false);
   const [bankCopied, setBankCopied] = useState(false);
+  const [separatePosterUri, setSeparatePosterUri] = useState('');
 
   const details = useMemo(
     () => ({
@@ -1003,9 +1055,31 @@ export function TournamentOverviewScreen({
     [tournament]
   );
 
+  // 분리 저장된 포스터(tournaments/{id}/assets/poster) 지연 로드 (로비 읽기 0회 유지)
+  useEffect(() => {
+    setSeparatePosterUri('');
+    if (!tournament?.id || !details.hasSeparatePoster) return;
+    let cancelled = false;
+    getDoc(doc(db, 'tournaments', tournament.id, 'assets', 'poster'))
+      .then((snap) => {
+        if (!cancelled && snap.exists() && snap.data()?.posterImage) {
+          setSeparatePosterUri(snap.data().posterImage);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [tournament?.id, details.hasSeparatePoster, tournament?.updatedAt]);
+
+  const resolvedPosterImage = separatePosterUri || details.posterImage || '';
+
   const registrations = Array.isArray(tournament?.registrations) ? tournament.registrations : [];
   const approvedCount = registrations.filter((r) => r.status === 'approved').length;
-  const pendingCount = registrations.filter((r) => r.status === 'pending').length;
+  const pendingCount =
+    externalPendingCount !== undefined
+      ? externalPendingCount
+      : registrations.filter((r) => r.status === 'pending').length;
   const dday = !isClosed ? computeDdayLabel(details.eventDate) : null;
   const isRecruiting = !isClosed && !closeState.isRegClosed;
 
@@ -1419,35 +1493,62 @@ export function TournamentOverviewScreen({
           )}
         </View>
 
-        {/* 섹션 5: 첨부 이미지(탭 시 확대) / 요강 안내 */}
-        {(details.posterImage || details.attachmentNote) && (
+        {/* 섹션 5: 첨부 포스터 이미지(서브컬렉션 분리) / 구글 드라이브 요강 문서 링크 / 안내 */}
+        {(resolvedPosterImage || details.guideLink || details.attachmentNote) && (
           <View style={[styles.infoSectionCard, { marginTop: 14 }]}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, flexWrap: 'wrap', gap: 6 }}>
               <Text style={[styles.infoSectionHeader, { marginBottom: 0, paddingBottom: 0, borderBottomWidth: 0 }]}>
                 {t('overviewSec5')}
               </Text>
-              {Boolean(details.posterImage) && (
-                <TouchableOpacity
-                  onPress={() => setPosterZoomVisible(true)}
-                  style={{
-                    backgroundColor: '#F1F5F9',
-                    borderWidth: 1,
-                    borderColor: '#CBD5E1',
-                    paddingHorizontal: 9,
-                    paddingVertical: 4,
-                    borderRadius: 999
-                  }}
-                >
-                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#334155' }}>
-                    🔍 크게 보기
-                  </Text>
-                </TouchableOpacity>
-              )}
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                {Boolean(details.guideLink) && (
+                  <TouchableOpacity
+                    onPress={() => {
+                      const rawUrl = details.guideLink.trim();
+                      const safeUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+                      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+                        window.open(safeUrl, '_blank', 'noopener,noreferrer');
+                      } else {
+                        Linking.openURL(safeUrl).catch(() => showNotice(t('notice'), safeUrl));
+                      }
+                    }}
+                    style={{
+                      backgroundColor: '#EFF6FF',
+                      borderWidth: 1,
+                      borderColor: '#93C5FD',
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 999
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#1D4ED8' }}>
+                      {t('guideLinkOpenBtn')}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+                {Boolean(resolvedPosterImage) && (
+                  <TouchableOpacity
+                    onPress={() => setPosterZoomVisible(true)}
+                    style={{
+                      backgroundColor: '#F1F5F9',
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      paddingHorizontal: 9,
+                      paddingVertical: 5,
+                      borderRadius: 999
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#334155' }}>
+                      🔍 크게 보기
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
             </View>
-            {Boolean(details.posterImage) && (
+            {Boolean(resolvedPosterImage) && (
               <TouchableOpacity activeOpacity={0.9} onPress={() => setPosterZoomVisible(true)}>
                 <Image
-                  source={{ uri: details.posterImage }}
+                  source={{ uri: resolvedPosterImage }}
                   style={{
                     width: '100%',
                     height: 380,
@@ -1504,7 +1605,7 @@ export function TournamentOverviewScreen({
       </ScrollView>
 
       {/* 포스터 전체화면 확대 모달 */}
-      {Boolean(details.posterImage) && posterZoomVisible && (
+      {Boolean(resolvedPosterImage) && posterZoomVisible && (
         <Modal visible={true} transparent animationType="fade" onRequestClose={() => setPosterZoomVisible(false)}>
           <View
             style={{
@@ -1531,7 +1632,7 @@ export function TournamentOverviewScreen({
               <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>✕ 닫기</Text>
             </TouchableOpacity>
             <Image
-              source={{ uri: details.posterImage }}
+              source={{ uri: resolvedPosterImage }}
               style={{ width: '100%', height: '86%', maxWidth: 960 }}
               resizeMode="contain"
             />
@@ -1692,6 +1793,7 @@ export function TournamentRegistrationScreen({
   const [regRealName, setRegRealName] = useState('');
   const [regGrade, setRegGrade] = useState(6);
   const [regGradePlus, setRegGradePlus] = useState(false);
+  const [regGradePm, setRegGradePm] = useState('');
   const [regGradeText, setRegGradeText] = useState('6');
   const [regGender, setRegGender] = useState('male');
   const [showDbSuggest, setShowDbSuggest] = useState(false);
@@ -1791,11 +1893,19 @@ export function TournamentRegistrationScreen({
             ? Number(regItem.grade)
             : parsedReg.grade;
         const resolvedRealName = (regItem.realName || parsedReg.realName || regItem.name).trim();
-        const shortName = formatPlayerShortName(resolvedRealName, resolvedGrade, parsedReg.plusMinus);
+        const resolvedPm =
+          regItem.plusMinus === '+' || regItem.plusMinus === '-'
+            ? regItem.plusMinus
+            : regItem.gradePlus === true
+            ? '+'
+            : parsedReg.plusMinus || '';
+        const shortName = formatPlayerShortName(resolvedRealName, resolvedGrade, resolvedPm);
         const newRecord = normalizePlayerRecord({
           name: shortName,
           realName: resolvedRealName,
           grade: resolvedGrade,
+          gradePlus: resolvedPm === '+',
+          plusMinus: resolvedPm,
           gender: regItem.gender || (existing ? existing.gender : 'male'),
           club: targetClub,
           teamName: (regItem.teamName || '').trim(),
@@ -1830,7 +1940,15 @@ export function TournamentRegistrationScreen({
     const cleanReal = regRealName.trim();
     const trimmedPin = regPin.replace(/[^0-9]/g, '').trim();
     if (!cleanReal) {
-      showNotice(t('inputCheckTitle'), '참가자 성명을 입력해 주세요.');
+      showNotice(t('inputCheckTitle'), t('gradeRequiredErr'));
+      return;
+    }
+    if (hasDecimalGradeError(cleanReal) || hasDecimalGradeError(regGradeText)) {
+      showNotice(t('inputCheckTitle'), t('gradeDecimalErr'));
+      return;
+    }
+    if (regGrade === null || regGrade === undefined || !Number.isInteger(Number(regGrade))) {
+      showNotice(t('inputCheckTitle'), t('gradeRequiredErr'));
       return;
     }
     if (trimmedPin.length < 4) {
@@ -1838,15 +1956,30 @@ export function TournamentRegistrationScreen({
       return;
     }
 
-    const trimmedName = formatPlayerShortName(cleanReal, regGrade, regGradePlus ? '+' : '');
+    // 동명이인 PIN 중복 경고
+    const homonymPinConflict = registrations.find(
+      (r) =>
+        r.status !== 'rejected' &&
+        stripGradeSuffix(r.realName || r.name) === stripGradeSuffix(cleanReal) &&
+        String(r.pin || '') === trimmedPin
+    );
+    if (homonymPinConflict) {
+      showNotice(
+        '동명이인 PIN 중복 확인',
+        '동명이인이 동일한 4자리 PIN 번호를 사용 중입니다. 본인 구분을 위해 다른 4자리 번호를 입력해 주세요.'
+      );
+      return;
+    }
+
+    const trimmedName = formatPlayerShortName(cleanReal, regGrade, regGradePm);
 
     const newEntry = {
       id: `reg_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       name: trimmedName,
       realName: cleanReal,
       grade: regGrade,
-      gradePlus: regGradePlus,
-      plusMinus: regGradePlus ? '+' : '',
+      gradePlus: regGradePm === '+',
+      plusMinus: regGradePm,
       gender: regGender,
       club: regClub.trim() || DEFAULT_CLUB_KEY,
       teamName: regTeamName.trim(),
@@ -2453,19 +2586,15 @@ export function TournamentRegistrationScreen({
                 onChangeText={(txt) => {
                   setRegGradeText(txt);
                   const s = txt.trim();
-                  const hasPlus = s.includes('+');
-                  if (!s) {
+                  if (!s || hasDecimalGradeError(s)) {
                     setRegGrade(null);
-                    setRegGradePlus(false);
-                  } else if (s.includes('선')) {
-                    setRegGrade(0);
-                    setRegGradePlus(hasPlus);
-                  } else {
-                    const n = parseInt(s.replace(/[^0-9]/g, ''), 10);
-                    if (!Number.isNaN(n)) {
-                      setRegGrade(Math.max(0, Math.min(15, n)));
-                      setRegGradePlus(hasPlus);
-                    }
+                    return;
+                  }
+                  const parsed = parseStrictPublicGrade(s, { required: true });
+                  if (parsed.ok) {
+                    setRegGrade(parsed.grade);
+                    setRegGradePm(parsed.plusMinus);
+                    setRegGradePlus(parsed.plusMinus === '+');
                   }
                 }}
               />
@@ -2508,16 +2637,38 @@ export function TournamentRegistrationScreen({
                 ]}
                 onPress={() => {
                   const target = regGrade === null ? 6 : regGrade;
-                  const nextPlus = !regGradePlus;
+                  const nextPm = regGradePm === '+' ? '' : '+';
                   if (regGrade === null) setRegGrade(target);
-                  setRegGradePlus(nextPlus);
-                  setRegGradeText(
-                    target === 0 ? `선수부${nextPlus ? '+' : ''}` : `${target}${nextPlus ? '+' : ''}`
-                  );
+                  setRegGradePm(nextPm);
+                  setRegGradePlus(nextPm === '+');
+                  setRegGradeText(target === 0 ? `선수부${nextPm}` : `${target}${nextPm}`);
                 }}
               >
-                <Text style={{ fontSize: 13, fontWeight: '800', color: regGradePlus ? '#FFFFFF' : '#DC2626' }}>
-                  {regGradePlus ? '✓ +' : '+'}
+                <Text style={{ fontSize: 13, fontWeight: '800', color: regGradePm === '+' ? '#FFFFFF' : '#DC2626' }}>
+                  {regGradePm === '+' ? '✓ +' : '+'}
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[
+                  styles.smallTag,
+                  {
+                    marginRight: 0,
+                    paddingHorizontal: 14,
+                    borderColor: '#2563EB',
+                    backgroundColor: regGradePm === '-' ? '#2563EB' : '#EFF6FF'
+                  }
+                ]}
+                onPress={() => {
+                  const target = regGrade === null ? 6 : regGrade;
+                  const nextPm = regGradePm === '-' ? '' : '-';
+                  if (regGrade === null) setRegGrade(target);
+                  setRegGradePm(nextPm);
+                  setRegGradePlus(false);
+                  setRegGradeText(target === 0 ? `선수부${nextPm}` : `${target}${nextPm}`);
+                }}
+              >
+                <Text style={{ fontSize: 13, fontWeight: '800', color: regGradePm === '-' ? '#FFFFFF' : '#2563EB' }}>
+                  {regGradePm === '-' ? '✓ -' : '-'}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -2907,6 +3058,7 @@ export function TournamentRegistrationScreen({
 export function TournamentBracketOverviewScreen({
   tournament,
   groupAssignmentsMap = {},
+  pendingCount: externalPendingCount = undefined,
   onSelectTab,
   onBackToList
 }) {
@@ -3032,7 +3184,10 @@ export function TournamentBracketOverviewScreen({
     [tournament]
   );
 
-  const pendingCount = (tournament?.registrations || []).filter((r) => r.status === 'pending').length;
+  const pendingCount =
+    externalPendingCount !== undefined
+      ? externalPendingCount
+      : (tournament?.registrations || []).filter((r) => r.status === 'pending').length;
 
   const totalAssignedPlayers = useMemo(() => {
     return leagueSessions.reduce((acc, g) => acc + (Array.isArray(g.players) ? g.players.length : 0), 0);
@@ -3925,6 +4080,7 @@ export function TournamentBracketOverviewScreen({
 export function TournamentResultsScreen({
   tournament,
   groupAssignmentsMap = {},
+  pendingCount: externalPendingCount = undefined,
   onSelectTab,
   onBackToList,
   onCloseTournament,
@@ -4027,7 +4183,10 @@ export function TournamentResultsScreen({
     };
   }, [isEnhanced, tournament?.id, shouldUseLiveSync, lastTourneySyncAt]);
 
-  const pendingCount = (tournament?.registrations || []).filter((r) => r.status === 'pending').length;
+  const pendingCount =
+    externalPendingCount !== undefined
+      ? externalPendingCount
+      : (tournament?.registrations || []).filter((r) => r.status === 'pending').length;
   const details = tournament?.details || {};
 
   const divisionResults = useMemo(() => {
@@ -4249,7 +4408,7 @@ export function TournamentResultsScreen({
 
       if (isIndFullLeague && indLeagues.length === 1) {
         const g = indLeagues[0];
-        const mList = g.matches || [];
+        const mList = (g.matches || []).filter((m) => !m.isVoid);
         const doneCnt = mList.filter((m) => m.completed).length;
         if (mList.length > 0 && doneCnt === mList.length) {
           const mMap = {};
@@ -4281,9 +4440,12 @@ export function TournamentResultsScreen({
         }
       }
 
-      const totalM = indLeagues.reduce((acc, g) => acc + (g.matches?.length || 0), 0);
+      const totalM = indLeagues.reduce(
+        (acc, g) => acc + ((g.matches || []).filter((m) => !m.isVoid).length || 0),
+        0
+      );
       const doneM = indLeagues.reduce(
-        (acc, g) => acc + (g.matches?.filter((m) => m.completed).length || 0),
+        (acc, g) => acc + ((g.matches || []).filter((m) => !m.isVoid && m.completed).length || 0),
         0
       );
       results.push({
@@ -4735,22 +4897,43 @@ export function TournamentResultsScreen({
           )}
         </View>
 
-        {/* 결과 공유 · 이미지 저장 · 인쇄 바 */}
-        <View style={{ flexDirection: 'row', gap: 8, marginTop: 4, marginBottom: 18 }}>
+        {/* 결과 공유 · 입상 포스터(PNG) · 이미지 저장 · 인쇄 바 */}
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4, marginBottom: 18 }}>
           <TouchableOpacity
-            style={[styles.actionBtn3, { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1' }]}
+            style={[styles.actionBtn3, { minWidth: 110, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1' }]}
             onPress={handleShareAllResults}
           >
             <Text style={[styles.actionBtn3Text, { color: '#0F172A' }]}>{t('shareResultBtn')}</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={[styles.actionBtn3, { backgroundColor: '#2563EB' }]}
+            style={[styles.actionBtn3, { minWidth: 130, backgroundColor: '#0F172A' }]}
+            onPress={async () => {
+              try {
+                const res = await exportWinnerPosterPng({
+                  tournamentName: tournament?.name || '탁구대회',
+                  eventDate: details.eventDate || '',
+                  venue: details.venue || '',
+                  organizer: details.organizer || details.host || '',
+                  divisions: divisionResults
+                });
+                if (res?.method === 'download') {
+                  showNotice(t('saveSuccess'), '시상 포스터(PNG)가 저장되었습니다. 밴드·단톡방에 바로 공유해 보세요.');
+                }
+              } catch (e) {
+                showNotice(t('error'), e?.message || t('saveFailed'));
+              }
+            }}
+          >
+            <Text style={[styles.actionBtn3Text, { color: '#FDE047' }]}>{t('winnerPosterBtn')}</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[styles.actionBtn3, { minWidth: 120, backgroundColor: '#2563EB' }]}
             onPress={handleSaveResultsImage}
           >
             <Text style={styles.actionBtn3Text}>{t('saveImageBtn')}</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={[styles.actionBtn3, { backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1' }]}
+            style={[styles.actionBtn3, { minWidth: 110, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1' }]}
             onPress={handlePrintResults}
           >
             <Text style={[styles.actionBtn3Text, { color: '#0F172A' }]}>{t('printResultBtn')}</Text>

@@ -1,6 +1,6 @@
 // src/team/IndDayOfExceptionModal.js
-// 개인전 부서 전용 대회 당일 현장 예외 처리 모달 (기권·부전승 / 기권 복구 / 현장 추가 대체·편입)
-// - ind_divisions/{structureId}의 leagueSessions를 무파괴 방식으로 안전 갱신 + exception_logs 기록
+// v12 개인전 부서 전용 대회 당일 현장 예외 처리 + [부수 정정] 탭 추가
+// - 기권·부전승 / 기권 복구 / 현장 추가 대체·편입 / 경기 중 부수 정정 6단계 일괄 동기화
 
 import React, { useState, useMemo } from 'react';
 import {
@@ -16,6 +16,8 @@ import {
 } from 'react-native';
 import { doc, collection, setDoc, serverTimestamp } from 'firebase/firestore';
 import { MAX_GRADE, getGradeLabel, formatShortPlayerName } from './teamDivisionUtils';
+import { syncPlayerGradeCorrectionAcrossTournament } from './gradeCorrectionUtils';
+import { hasDecimalGradeError, splitPlayerNameAndGrade } from '../../appUtils';
 
 const notify = (title, msg) => {
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
@@ -36,22 +38,36 @@ const askConfirm = (title, msg, onYes) => {
   }
 };
 
+const PM_OPTIONS = [
+  { val: '', label: '선택안함' },
+  { val: '+', label: '+' },
+  { val: '-', label: '-' },
+];
+
 export default function IndDayOfExceptionModal({
   visible,
   db,
   tournamentId,
   structure,
   leagueSessions = [],
+  actorName = '운영자',
   onUpdateLeagueSessions,
   onClose,
 }) {
-  const [tab, setTab] = useState('withdraw'); // 'withdraw' | 'walkin'
+  const [tab, setTab] = useState('withdraw'); // 'withdraw' | 'walkin' | 'grade'
   const [withdrawMode, setWithdrawMode] = useState('remaining_walkover'); // 'remaining_walkover' | 'all_void'
   const [walkInMode, setWalkInMode] = useState('substitute'); // 'substitute' | 'append'
   const [walkInName, setWalkInName] = useState('');
   const [walkInGrade, setWalkInGrade] = useState(6);
+  const [walkInPm, setWalkInPm] = useState('');
   const [selectedTargetKey, setSelectedTargetKey] = useState(null);
   const [saving, setSaving] = useState(false);
+
+  // 부수 정정 탭 상태
+  const [gradeTargetKey, setGradeTargetKey] = useState(null);
+  const [newGradeVal, setNewGradeVal] = useState(6);
+  const [newGradePm, setNewGradePm] = useState('');
+  const [gradeReason, setGradeReason] = useState('부수 이의 제기 정정');
 
   const structureId = structure?.structureId || '';
 
@@ -125,6 +141,19 @@ export default function IndDayOfExceptionModal({
               const nextWithdrawn = (sess.withdrawnPlayers || []).filter((n) => n !== item.name);
               const nextMatches = (sess.matches || []).map((m) => {
                 if (m.withdrawnPlayer !== item.name) return m;
+                if (m.prevResultBackup) {
+                  const bk = m.prevResultBackup;
+                  return {
+                    ...m,
+                    s1: bk.s1 ?? '',
+                    s2: bk.s2 ?? '',
+                    completed: Boolean(bk.completed),
+                    isWalkover: false,
+                    isVoid: false,
+                    withdrawnPlayer: null,
+                    prevResultBackup: null,
+                  };
+                }
                 return {
                   ...m,
                   s1: '',
@@ -133,6 +162,8 @@ export default function IndDayOfExceptionModal({
                   isWalkover: false,
                   isVoid: false,
                   withdrawnPlayer: null,
+                  firstScoredAt: null,
+                  scoreLocked: false,
                 };
               });
               return { ...sess, withdrawnPlayers: nextWithdrawn, matches: nextMatches };
@@ -177,9 +208,17 @@ export default function IndDayOfExceptionModal({
               if (withdrawMode === 'remaining_walkover' && m.completed && !m.isWalkover && !m.isVoid) {
                 return m;
               }
+
+              const backup =
+                m.prevResultBackup ||
+                (m.completed && !m.isWalkover && !m.isVoid
+                  ? { s1: m.s1, s2: m.s2, completed: m.completed }
+                  : null);
+
               if (withdrawMode === 'all_void') {
                 return {
                   ...m,
+                  prevResultBackup: backup,
                   s1: '',
                   s2: '',
                   completed: false,
@@ -191,6 +230,7 @@ export default function IndDayOfExceptionModal({
               }
               return {
                 ...m,
+                prevResultBackup: backup,
                 s1: isP1 ? '0' : '3',
                 s2: isP2 ? '0' : '3',
                 completed: true,
@@ -224,8 +264,12 @@ export default function IndDayOfExceptionModal({
       notify('입력 확인', '현장 등록할 선수 성명을 입력해 주세요.');
       return;
     }
+    if (hasDecimalGradeError(raw)) {
+      notify('입력 오류', '선수 성명/부수에 소수점(예: 7.2)은 입력할 수 없습니다.');
+      return;
+    }
 
-    const formattedName = formatShortPlayerName(raw, walkInGrade);
+    const formattedName = formatShortPlayerName(raw, walkInGrade, walkInPm);
 
     setSaving(true);
     try {
@@ -264,6 +308,8 @@ export default function IndDayOfExceptionModal({
                     isWalkover: false,
                     isVoid: false,
                     withdrawnPlayer: null,
+                    firstScoredAt: null,
+                    scoreLocked: false,
                   }
                 : {}),
             };
@@ -308,7 +354,6 @@ export default function IndDayOfExceptionModal({
           const withdrawnSet = new Set(Array.isArray(sess.withdrawnPlayers) ? sess.withdrawnPlayers : []);
           const nextPlayers = [...prevPlayers, formattedName];
 
-          // 이미 대진표가 생성된 조라면 기존 경기는 유지하고 신규 상대 매치만 후미에 추가
           let nextMatches = [...prevMatches];
           if (prevMatches.length > 0) {
             const baseIdx = prevMatches.length;
@@ -360,6 +405,60 @@ export default function IndDayOfExceptionModal({
     }
   };
 
+  // ===== 개인전 경기 중 부수 정정 =====
+  const selectedGradePlayer =
+    allPlayers.find((p) => p.key === gradeTargetKey) || allPlayers[0] || null;
+
+  const pickPlayerForGradeFix = (item) => {
+    setGradeTargetKey(item.key);
+    const parsed = splitPlayerNameAndGrade(item.name, null);
+    setNewGradeVal(parsed.grade !== null ? parsed.grade : 6);
+    setNewGradePm(parsed.plusMinus || '');
+  };
+
+  const handleApplyIndGradeCorrection = () => {
+    if (saving || !selectedGradePlayer) return;
+    const parsed = splitPlayerNameAndGrade(selectedGradePlayer.name, null);
+    const cleanReal = parsed.realName || selectedGradePlayer.name;
+    const previewNew = formatShortPlayerName(cleanReal, newGradeVal, newGradePm);
+
+    if (previewNew === selectedGradePlayer.name) {
+      notify('확인', '현재 부수와 동일합니다. 변경할 새 부수를 선택해 주세요.');
+      return;
+    }
+
+    askConfirm(
+      '경기 중 부수 정정 확인',
+      `[${selectedGradePlayer.groupName}] ${selectedGradePlayer.name} → ${previewNew}\n진행 중인 점수와 대진표 구조는 그대로 유지되며, 선수 DB·예선·본선·현황판에 일괄 반영됩니다.\n\n정정을 적용할까요?`,
+      async () => {
+        setSaving(true);
+        try {
+          const res = await syncPlayerGradeCorrectionAcrossTournament({
+            db,
+            tournamentId,
+            structure,
+            oldDisplayName: selectedGradePlayer.name,
+            realName: cleanReal,
+            newGrade: newGradeVal,
+            newPlusMinus: newGradePm,
+            reason: gradeReason.trim() || '부수 이의 제기 정정',
+            actorName,
+            syncGlobalDb: true,
+          });
+          notify(
+            '부수 정정 완료',
+            `${res.oldDisplayName} → ${res.newDisplayName}\n반영 영역: ${res.updatedAreas.join(', ') || '완료'}`
+          );
+          setGradeTargetKey(null);
+        } catch (err) {
+          notify('부수 정정 오류', err?.message || '부수 정정 중 오류가 발생했습니다.');
+        } finally {
+          setSaving(false);
+        }
+      }
+    );
+  };
+
   if (!visible) return null;
 
   return (
@@ -368,7 +467,7 @@ export default function IndDayOfExceptionModal({
         <View style={styles.sheet}>
           <View style={styles.header}>
             <View style={{ flex: 1 }}>
-              <Text style={styles.title}>개인전 당일 현장 예외 처리</Text>
+              <Text style={styles.title}>개인전 당일 현장 예외 · 부수 정정</Text>
               <Text style={styles.sub}>
                 {structure?.name || '개인전'} · 기존 대진표 무파괴 모드
               </Text>
@@ -392,7 +491,20 @@ export default function IndDayOfExceptionModal({
               onPress={() => setTab('walkin')}
             >
               <Text style={[styles.tabText, tab === 'walkin' && styles.tabTextActive]}>
-                현장 추가 등록
+                현장 추가
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={[styles.tab, tab === 'grade' && styles.tabActive]}
+              onPress={() => {
+                setTab('grade');
+                if (!gradeTargetKey && allPlayers[0]) {
+                  pickPlayerForGradeFix(allPlayers[0]);
+                }
+              }}
+            >
+              <Text style={[styles.tabText, tab === 'grade' && styles.tabTextActive]}>
+                부수 정정
               </Text>
             </TouchableOpacity>
           </View>
@@ -489,10 +601,10 @@ export default function IndDayOfExceptionModal({
 
                 <View style={styles.stepperRow}>
                   <Text style={styles.label}>
-                    부수: {getGradeLabel(walkInGrade)}
-                    {walkInName.trim() ? ` → ${formatShortPlayerName(walkInName.trim(), walkInGrade)}` : ''}
+                    부수: {getGradeLabel(walkInGrade, walkInPm)}
+                    {walkInName.trim() ? ` → ${formatShortPlayerName(walkInName.trim(), walkInGrade, walkInPm)}` : ''}
                   </Text>
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
                     <TouchableOpacity
                       style={styles.stepBtn}
                       onPress={() => setWalkInGrade((g) => Math.max(0, g - 1))}
@@ -505,6 +617,15 @@ export default function IndDayOfExceptionModal({
                     >
                       <Text style={styles.stepTxt}>+</Text>
                     </TouchableOpacity>
+                    {PM_OPTIONS.map((opt) => (
+                      <TouchableOpacity
+                        key={`ind-wi-pm-${opt.val}`}
+                        style={[styles.pmBtn, walkInPm === opt.val && styles.pmBtnActive]}
+                        onPress={() => setWalkInPm(opt.val)}
+                      >
+                        <Text style={[styles.pmTxt, walkInPm === opt.val && { color: '#FFF' }]}>{opt.label}</Text>
+                      </TouchableOpacity>
+                    ))}
                   </View>
                 </View>
 
@@ -561,6 +682,97 @@ export default function IndDayOfExceptionModal({
                 </TouchableOpacity>
               </>
             )}
+
+            {tab === 'grade' && (
+              <>
+                <Text style={styles.infoNote}>
+                  경기 진행 중 부수 이의 제기로 부수를 수정해야 할 때 사용합니다. 기존 점수는 유지되며 선수 DB·예선·본선 대진표·현황판에 일괄 반영됩니다.
+                </Text>
+
+                {allPlayers.length === 0 ? (
+                  <Text style={styles.warnText}>배정된 선수가 없습니다.</Text>
+                ) : (
+                  <>
+                    <Text style={styles.label}>1. 부수 정정 대상 선수 선택</Text>
+                    <View style={{ maxHeight: 200, marginBottom: 10 }}>
+                      <ScrollView nestedScrollEnabled>
+                        {allPlayers.map((item) => {
+                          const active = selectedGradePlayer?.key === item.key;
+                          return (
+                            <TouchableOpacity
+                              key={`ig-${item.key}`}
+                              style={[styles.selectCard, active && styles.selectCardActive]}
+                              onPress={() => pickPlayerForGradeFix(item)}
+                            >
+                              <Text style={styles.rowTitle}>
+                                [{item.groupName}] {item.name}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </ScrollView>
+                    </View>
+
+                    {selectedGradePlayer && (
+                      <>
+                        <Text style={styles.label}>2. 변경할 부수 (선수부~15부 정수 · 소수점 불가)</Text>
+                        <View style={styles.stepperRow}>
+                          <Text style={styles.label}>
+                            새 표기:{' '}
+                            {formatShortPlayerName(
+                              splitPlayerNameAndGrade(selectedGradePlayer.name, null).realName || selectedGradePlayer.name,
+                              newGradeVal,
+                              newGradePm
+                            )}
+                          </Text>
+                          <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+                            <TouchableOpacity
+                              style={styles.stepBtn}
+                              onPress={() => setNewGradeVal((g) => Math.max(0, g - 1))}
+                            >
+                              <Text style={styles.stepTxt}>-</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={styles.stepBtn}
+                              onPress={() => setNewGradeVal((g) => Math.min(MAX_GRADE, g + 1))}
+                            >
+                              <Text style={styles.stepTxt}>+</Text>
+                            </TouchableOpacity>
+                            {PM_OPTIONS.map((opt) => (
+                              <TouchableOpacity
+                                key={`ind-fix-pm-${opt.val}`}
+                                style={[styles.pmBtn, newGradePm === opt.val && styles.pmBtnActive]}
+                                onPress={() => setNewGradePm(opt.val)}
+                              >
+                                <Text style={[styles.pmTxt, newGradePm === opt.val && { color: '#FFF' }]}>{opt.label}</Text>
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                        </View>
+
+                        <Text style={[styles.label, { marginTop: 8 }]}>3. 정정 사유 (감사 로그 기록)</Text>
+                        <TextInput
+                          style={styles.input}
+                          placeholder="예: 부수 이의 제기 정정 (실제 5부 확인)"
+                          value={gradeReason}
+                          onChangeText={setGradeReason}
+                        />
+
+                        <TouchableOpacity
+                          disabled={saving}
+                          style={[styles.submitBtn, saving && { opacity: 0.6 }]}
+                          onPress={handleApplyIndGradeCorrection}
+                        >
+                          <Text style={styles.submitText}>
+                            {saving ? '일괄 반영 중...' : '부수 정정 및 대진표 일괄 반영'}
+                          </Text>
+                        </TouchableOpacity>
+                      </>
+                    )}
+                  </>
+                )}
+              </>
+            )}
           </ScrollView>
         </View>
       </View>
@@ -582,6 +794,7 @@ const styles = StyleSheet.create({
   tabText: { fontSize: 13, fontWeight: '600', color: '#64748B' },
   tabTextActive: { color: '#115E59', fontWeight: '700' },
   label: { fontSize: 13, fontWeight: '700', color: '#1E293B', marginBottom: 6 },
+  infoNote: { fontSize: 12, color: '#0F766E', backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4', padding: 10, borderRadius: 8, marginBottom: 12, lineHeight: 18 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 },
   chip: { flex: 1, minWidth: 110, paddingVertical: 8, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E0', alignItems: 'center', backgroundColor: '#FFF' },
   chipActive: { backgroundColor: '#115E59', borderColor: '#115E59' },
@@ -596,9 +809,12 @@ const styles = StyleSheet.create({
   restoreBtn: { backgroundColor: '#16A34A' },
   actionBtnText: { color: '#FFF', fontSize: 12, fontWeight: '700' },
   input: { borderWidth: 1, borderColor: '#CBD5E0', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 9, marginBottom: 8, backgroundColor: '#FFF', fontSize: 14 },
-  stepperRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginVertical: 6 },
+  stepperRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginVertical: 6, flexWrap: 'wrap', gap: 6 },
   stepBtn: { width: 32, height: 32, borderRadius: 6, backgroundColor: '#E2E8F0', justifyContent: 'center', alignItems: 'center' },
   stepTxt: { fontSize: 16, fontWeight: '700' },
+  pmBtn: { paddingHorizontal: 8, paddingVertical: 6, borderRadius: 6, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC' },
+  pmBtnActive: { backgroundColor: '#115E59', borderColor: '#115E59' },
+  pmTxt: { fontSize: 11.5, fontWeight: '700', color: '#334155' },
   selectCard: { padding: 10, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E0', marginBottom: 6, backgroundColor: '#FFF' },
   selectCardActive: { borderColor: '#115E59', backgroundColor: '#F0FDFA' },
   warnText: { fontSize: 12, color: '#B45309', backgroundColor: '#FEF3C7', padding: 10, borderRadius: 8, marginBottom: 8 },

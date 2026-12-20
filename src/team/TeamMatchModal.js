@@ -3,7 +3,7 @@
 // - 고정 3:0~0:3 버튼 대신 직접 숫자 입력 + (- / +) 증감 버튼으로 교체 (3세트·5세트·7세트 등 모든 세트제 자유 입력)
 // - localStorage 임시저장 키를 대회·부서·매치·양팀 ID 조합으로 격리하여 이전 팀(예: 부여 3팀 vs 굿뜨래a) 잔여 캐시 덮어쓰기 원천 차단
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Modal,
   View,
@@ -17,6 +17,7 @@ import {
 } from 'react-native';
 import { evaluateTeamMatch, TEAM_MATCH_FORMATS } from './teamDivisionUtils';
 import { getMatchLockStatus, DEFAULT_AUTO_LOCK_MINUTES } from './teamLockUtils';
+import { getServerNowMs } from '../../appUtils';
 
 // 체육관 통신 음영 대비 로컬 임시저장(대회·부서·양팀 ID까지 포함해 타 매치 오염 원천 차단)
 const draftMemoryStore = {};
@@ -77,6 +78,7 @@ export default function TeamMatchModal({
   autoLockMinutes = DEFAULT_AUTO_LOCK_MINUTES,
   readOnly = false,
   permissionReason = '',
+  isNextRoundStarted = false,
   editorScope = null,
   onToggleManualLock = null, // 운영자 전용: (action: 'lock' | 'unlock') => Promise<void>
   onPrintOrder = null,
@@ -84,19 +86,35 @@ export default function TeamMatchModal({
   onSave, // async (draft) => void
 }) {
   const [draft, setDraft] = useState(match);
-  const [nowMs, setNowMs] = useState(Date.now());
+  const [nowMs, setNowMs] = useState(() => getServerNowMs());
   const [isSaving, setIsSaving] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState(null); // { type: 'ok'|'err', text }
   const [hasUnsavedLocalDraft, setHasUnsavedLocalDraft] = useState(false);
+  const initializedKeyRef = useRef('');
 
   const storageKey = useMemo(
     () => buildDraftKey(draftScopeKey, match),
     [draftScopeKey, match?.matchId, match?.teamAId, match?.teamBId]
   );
 
-  // 모달이 열릴 때 서버 매치 로드 + 동일 팀 조합의 미전송 로컬 임시저장만 안전 복구
+  // 모달이 열리거나 대상 매치(storageKey)가 바뀔 때 1회만 초기화
+  // (편집 도중 타 탁구대 onSnapshot 갱신이 들어와도 입력값·피드백을 방해하지 않음)
   useEffect(() => {
-    if (!visible || !match) return;
+    if (!visible || !match) {
+      initializedKeyRef.current = '';
+      return;
+    }
+    if (initializedKeyRef.current === storageKey) {
+      // 팀명만 최신 서버 기준으로 조용히 동기화
+      setDraft((prev) =>
+        prev
+          ? { ...prev, teamAName: match.teamAName, teamBName: match.teamBName }
+          : match
+      );
+      return;
+    }
+    initializedKeyRef.current = storageKey;
+
     // 구버전 비격리 키(tt_draft_G1_M1)가 남아 있으면 무조건 삭제
     clearLocalDraft(null, match.matchId);
 
@@ -109,7 +127,6 @@ export default function TeamMatchModal({
       cached.formatId === match.formatId;
 
     if (isValidCached) {
-      // 팀명이 수정되었을 수 있으므로 최신 teamAName/teamBName은 항상 서버 기준으로 동기화
       setDraft({
         ...cached,
         teamAName: match.teamAName,
@@ -121,14 +138,14 @@ export default function TeamMatchModal({
       setDraft(match);
       setHasUnsavedLocalDraft(false);
     }
-    setNowMs(Date.now());
+    setNowMs(getServerNowMs());
     setSaveFeedback(null);
-  }, [visible, match, storageKey]);
+  }, [visible, storageKey]);
 
   // 10초 간격 실시간 타이머 갱신 (⏳ 4분 후 잠금 -> 🔒 자동 잠금 자동 전환)
   useEffect(() => {
     if (!visible) return undefined;
-    const timer = setInterval(() => setNowMs(Date.now()), 10000);
+    const timer = setInterval(() => setNowMs(getServerNowMs()), 10000);
     return () => clearInterval(timer);
   }, [visible]);
 
@@ -137,9 +154,9 @@ export default function TeamMatchModal({
     [match, draft, autoLockMinutes, nowMs]
   );
 
-  // 화면 머무는 중 5분 만료 시 참가자 입력칸 즉시 비활성화
+  // 화면 머무는 중 5분 만료 또는 다음 라운드 진행 시 입력칸 즉시 비활성화
   const effectiveReadOnly =
-    readOnly || (!editorScope?.canBypassLock && lockStatus.isLocked);
+    readOnly || isNextRoundStarted || (!editorScope?.canBypassLock && lockStatus.isLocked);
 
   if (!draft) return null;
 
@@ -304,7 +321,9 @@ export default function TeamMatchModal({
             {effectiveReadOnly && (
               <View style={styles.readOnlyBox}>
                 <Text style={styles.readOnlyText}>
-                  조회 전용: {lockStatus.isLocked && !readOnly
+                  조회 전용: {isNextRoundStarted
+                    ? '이미 다음 라운드 경기가 진행되어 이전 라운드 결과를 변경할 수 없습니다.'
+                    : lockStatus.isLocked && !readOnly
                     ? `자동 잠금 시간(${autoLockMinutes}분)이 경과하여 수정이 잠겼습니다.`
                     : permissionReason || '점수 수정 권한이 없습니다.'}
                 </Text>

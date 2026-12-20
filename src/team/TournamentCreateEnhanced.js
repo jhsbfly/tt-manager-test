@@ -183,6 +183,7 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
   const [eligibility, setEligibility] = useState('');
   const [awards, setAwards] = useState('');
   const [posterImage, setPosterImage] = useState('');
+  const [guideLink, setGuideLink] = useState('');
   const [attachmentNote, setAttachmentNote] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -319,13 +320,13 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
             (asset.base64 ? `data:${asset.mimeType || 'image/jpeg'};base64,${asset.base64}` : '');
           if (!rawSrc) return;
           const compressed = await compressImageOnWeb(rawSrc, 1200, 0.72);
-          if (compressed.length > 750000) {
+          if (compressed.length > 520000) {
             notify('용량 초과', '압축 후에도 이미지 용량이 큽니다. 더 작은 이미지를 선택해 주세요.');
             return;
           }
           setPosterImage(compressed);
         } else if (asset.base64) {
-          if (asset.base64.length > 750000) {
+          if (asset.base64.length > 520000) {
             notify('용량 초과', '500KB 이하의 이미지를 선택해 주세요.');
             return;
           }
@@ -426,7 +427,9 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
           matchFormat: matchFormatText.trim(),
           eligibility: eligibility.trim(),
           awards: awards.trim(),
-          posterImage,
+          posterImage: '',
+          hasSeparatePoster: Boolean(posterImage),
+          guideLink: guideLink.trim(),
           attachmentNote: attachmentNote.trim(),
           allowPlayerSelfScore: allowSelfScoring,
           allowLeagueSelfScore: allowSelfScoring,
@@ -471,6 +474,14 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
         createdAt: Date.now(),
         updatedAt: Date.now(),
       });
+
+      // 포스터 이미지는 메인 문서 1MB 한도 보호를 위해 별도 서브컬렉션(assets/poster)에 분리 저장
+      if (posterImage) {
+        await setDoc(doc(db, 'tournaments', newId, 'assets', 'poster'), {
+          posterImage,
+          updatedAt: Date.now(),
+        }).catch(() => {});
+      }
 
       if (enableTableBoard) {
         const initialBoard = buildInitialTableBoardData({
@@ -1098,6 +1109,31 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
                 resizeMode="contain"
               />
             )}
+
+            <View style={styles.rowBetween}>
+              <Text style={styles.smallLabel}>📎 대회 요강 · 문서 링크 (구글 드라이브 등)</Text>
+              <TouchableOpacity
+                onPress={() =>
+                  notify(
+                    '구글 드라이브 요강·문서 공유 방법',
+                    '1. 구글 드라이브에 PDF·한글(HWP)·포스터 파일을 업로드합니다.
+2. 파일 우클릭 → [공유] → [일반 액세스]를 "링크가 있는 모든 사용자(뷰어)"로 설정합니다.
+3. [링크 복사] 후 아래 칸에 붙여넣으면 참가자가 바로 열람할 수 있습니다.'
+                  )
+                }
+              >
+                <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#2563EB' }}>
+                  ❓ 구글 드라이브 공유 방법
+                </Text>
+              </TouchableOpacity>
+            </View>
+            <TextInput
+              style={styles.input}
+              placeholder="예: https://drive.google.com/file/d/.../view"
+              autoCapitalize="none"
+              value={guideLink}
+              onChangeText={setGuideLink}
+            />
 
             <Text style={styles.smallLabel}>추가 안내 메모 / 파일 링크</Text>
             <TextInput style={styles.textArea} multiline placeholder="주차·중식 안내 등" value={attachmentNote} onChangeText={setAttachmentNote} />

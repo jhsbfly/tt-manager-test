@@ -177,7 +177,7 @@ const COMMON_PRINT_CSS = `
     padding: 4px;
   }
   .official-row-bo3 td { height: 26mm; }
-  .official-row-bo5 td { height: 19mm; }
+  .official-row-bo5 td { height: 16.5mm; }
   .player-cell {
     font-size: 12px;
     font-weight: 700;
@@ -196,7 +196,7 @@ const COMMON_PRINT_CSS = `
     overflow: hidden;
   }
   .official-row-bo3 .set-slash-wrap { height: 26mm; }
-  .official-row-bo5 .set-slash-wrap { height: 19mm; }
+  .official-row-bo5 .set-slash-wrap { height: 16.5mm; }
   .set-slash-svg {
     position: absolute;
     top: 0;
@@ -392,6 +392,7 @@ export const buildGroupLeagueScorecardsHtml = ({
   structure,
   groups = [],
   leagueMatches = [],
+  manualOverrides = {},
   targetGroupId = null,
   tableLookupMap = {},
   hasTwoFloors = false,
@@ -406,7 +407,16 @@ export const buildGroupLeagueScorecardsHtml = ({
     .map((group) => {
       const entries = group.entries || [];
       const groupMatches = leagueMatches.filter((m) => m.groupId === group.groupId);
-      const standings = calculateStandingsWithExceptions(entries, groupMatches);
+      let standings = calculateStandingsWithExceptions(entries, groupMatches);
+      const overrideOrder = manualOverrides?.[group.groupId];
+      if (Array.isArray(overrideOrder) && overrideOrder.length === standings.length) {
+        standings = overrideOrder
+          .map((tid, idx) => {
+            const found = standings.find((r) => r.teamId === tid);
+            return found ? { ...found, rank: idx + 1 } : null;
+          })
+          .filter(Boolean);
+      }
 
       const rosterRows = entries
         .map((team, idx) => {
@@ -492,7 +502,7 @@ export const buildGroupLeagueScorecardsHtml = ({
           ${matchesHtml}
 
           <div class="footer-note">
-            <span>※ 승점: 승 2점 · 패 1점 · 기권패 0점 / 3팀 동률 시 매치 득실률 → 세트 득실률 순</span>
+            <span>※ 승점: 승 2점 · 패 1점 · 기권패 0점 / 2팀 동률: 승자승 · 3팀 이상 동률: 동률 팀 간 상대 매치득실률 → 상대 세트득실률 순</span>
             <span>조별 대표 확인 서명: ___________________</span>
           </div>
         </div>
@@ -783,7 +793,8 @@ export const buildTableSchedulePrintHtml = ({
           (cell.queue || []).forEach((qm, qIdx) => {
             rows.push(renderMatchLine(qm, `대기${qIdx + 1}`, false));
           });
-          if (rows.length === 0) {
+          const actualMatchCount = rows.length;
+          if (actualMatchCount === 0) {
             rows.push(
               `<tr><td colspan="4" style="padding:18px; color:#94A3B8;">배정된 경기 없음 (대기 테이블)</td></tr>`
             );
@@ -794,7 +805,11 @@ export const buildTableSchedulePrintHtml = ({
               <div style="background:#1E3A8A; color:#FFF; padding:6px 10px; display:flex; justify-content:space-between; align-items:center;">
                 <span style="font-size:13px; font-weight:800;">🏓 ${esc(tblLabel)}</span>
                 <span style="font-size:10px; color:#BFDBFE;">${
-                  cell.zoneTag ? `전담: ${esc(PHASE_META[cell.zoneTag]?.label || cell.zoneTag)}` : `예정 ${rows.length}경기`
+                  cell.zoneTag
+                    ? `전담: ${esc(PHASE_META[cell.zoneTag]?.label || cell.zoneTag)}`
+                    : actualMatchCount > 0
+                    ? `예정 ${actualMatchCount}경기`
+                    : '대기 (비어있음)'
                 }</span>
               </div>
               <table style="margin-bottom:0;">

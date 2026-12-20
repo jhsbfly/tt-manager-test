@@ -1,6 +1,8 @@
 // src/team/teamPermissionUtils.js
-// v10-1 통합 권한 판별 — v9-1 AuthContext(superAdmin/admin/scorer/playerScorer/isClosed) 100% 연동
+// v12 통합 권한 판별 — firestore.rules 정합성 통일 + 동명이인 소속 격리 + 서버 시각 기반 잠금 판정
+
 import { getMatchLockStatus, DEFAULT_AUTO_LOCK_MINUTES } from './teamLockUtils';
+import { SUPER_ADMIN_EMAIL, stripGradeSuffix, getServerNowMs } from '../../appUtils';
 
 export const ROLES = {
   ADMIN: 'admin',
@@ -9,15 +11,8 @@ export const ROLES = {
   VIEWER: 'viewer',
 };
 
-const SUPER_ADMIN_EMAIL = 'jhsbfly@naver.com';
 const normalizeName = (s) => String(s || '').replace(/\s+/g, '').trim().toLowerCase();
-const stripGradeSuffix = (s) =>
-  String(s || '')
-    .replace(/\((선수부|선|\d+부?|\d+[+-]?)\)\s*$/g, '')
-    .replace(/\d+[+-]?$/g, '')
-    .replace(/\s+/g, '')
-    .trim()
-    .toLowerCase();
+
 const isSamePlayerName = (a, b) => {
   const na = normalizeName(a);
   const nb = normalizeName(b);
@@ -30,8 +25,9 @@ const isSamePlayerName = (a, b) => {
 
 /**
  * 현재 사용자의 단체전 권한 범위 판별
- * - v9-1 AuthContext의 role('superAdmin'|'admin'|'scorer'|'spectator') 및 playerScorer와 완전 호환
- * - 대회가 최종 종료(isClosed)되면 모든 수정/예외 처리 권한 차단
+ * - firestore.rules의 isSuperAdmin / isAdmin / isStaff 판정 조건과 100% 일치
+ * - 동명이인(PIN_PLAYER)은 playerId > teamId > (teamName+groupName) 순으로 본인 소속만 엄격 격리
+ * - 대회가 최종 종료(isClosed)되면 모든 수정/예외 처리 권한 차단 (종료 해제는 최고관리자 전용 별도 경로)
  */
 export const resolveTeamUserScope = ({
   authUser = null,
@@ -45,34 +41,40 @@ export const resolveTeamUserScope = ({
   const isSuperEmail =
     Boolean(authUser?.email) &&
     authUser.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase();
+  const isSuperAdmin =
+    isSuperEmail || rawRole === 'superAdmin' || rawRole === 'superadmin';
 
+  // firestore.rules와 동일한 운영자 판별 (createdBy는 보안 규칙 불일치 방지를 위해 제외)
   const isAdmin =
-    isSuperEmail ||
-    rawRole === 'superAdmin' ||
-    rawRole === 'superadmin' ||
+    isSuperAdmin ||
     rawRole === 'admin' ||
-    userRoleDoc?.isAdmin === true ||
-    (authUser?.uid && tournament?.createdBy === authUser.uid) ||
-    (authUser?.email && tournament?.createdBy === authUser.email);
+    userRoleDoc?.isAdmin === true;
 
   if (isAdmin) {
     return {
       role: ROLES.ADMIN,
+      isSuperAdmin,
       isAdmin: true,
       isClosed,
       canBypassLock: !isClosed,
       canManageExceptions: !isClosed,
-      displayName: userRoleDoc?.name || userRoleDoc?.displayName || authUser?.displayName || authUser?.email || '운영자',
+      displayName:
+        userRoleDoc?.name ||
+        userRoleDoc?.displayName ||
+        authUser?.displayName ||
+        authUser?.email ||
+        '운영자',
       uid: authUser?.uid || 'admin',
       myTeamIds: [],
       myGroupIds: [],
     };
   }
 
-  // v9-1 스태프 진행자('scorer') 또는 'staff'
+  // 스태프 진행자('scorer' | 'staff' | isFullModerator)
   if (rawRole === 'scorer' || rawRole === 'staff' || userRoleDoc?.isFullModerator === true) {
     return {
       role: ROLES.STAFF,
+      isSuperAdmin: false,
       isAdmin: false,
       isClosed,
       canBypassLock: !isClosed,
@@ -85,41 +87,84 @@ export const resolveTeamUserScope = ({
     };
   }
 
-  // PIN 셀프 입력 참가자 (Team PinSelfLoginModal 또는 v9-1 App.js의 playerScorer 세션 모두 호환)
+  // PIN 셀프 입력 참가자 (동명이인 타 조 권한 누수 원천 차단)
   const effectivePinName = pinSession?.name;
-  const isPinVerified = Boolean(effectivePinName && (pinSession?.verified !== false));
+  const isPinVerified = Boolean(effectivePinName && pinSession?.verified !== false);
   if (isPinVerified) {
-    const targetName = normalizeName(effectivePinName);
     const myTeamIds = [];
     const myGroupIds = [];
+    const hasScopedIdentity = Boolean(
+      pinSession.playerId ||
+      pinSession.teamId ||
+      (pinSession.teamName && pinSession.groupName)
+    );
+    const sessionPin = String(pinSession.pin || '').replace(/[^0-9]/g, '');
 
-    groups.forEach((group) => {
-      (group.entries || []).forEach((team) => {
-        const isCaptain = isSamePlayerName(team.captainName, effectivePinName);
-        const isMember = (team.members || []).some(
-          (m) =>
-            isSamePlayerName(m.name, effectivePinName) || isSamePlayerName(m.realName, effectivePinName) ||
-            (pinSession.playerId && m.playerId === pinSession.playerId)
-        );
-        if (isCaptain || isMember) {
-          myTeamIds.push(team.id);
-          if (!myGroupIds.includes(group.groupId)) {
-            myGroupIds.push(group.groupId);
+    const registerTeam = (team, group) => {
+      if (team?.id && !myTeamIds.includes(team.id)) {
+        myTeamIds.push(team.id);
+      }
+      if (group?.groupId && !myGroupIds.includes(group.groupId)) {
+        myGroupIds.push(group.groupId);
+      }
+    };
+
+    // 1단계: 고유 식별자(playerId / teamId / teamName+groupName) 우선 매칭
+    if (hasScopedIdentity) {
+      groups.forEach((group) => {
+        (group.entries || []).forEach((team) => {
+          const teamIdMatch = pinSession.teamId && team.id === pinSession.teamId;
+          const teamAndGroupMatch =
+            pinSession.teamName &&
+            pinSession.groupName &&
+            normalizeName(team.teamName) === normalizeName(pinSession.teamName) &&
+            normalizeName(group.groupName) === normalizeName(pinSession.groupName);
+          const playerIdMatch =
+            pinSession.playerId &&
+            (team.captainPlayerId === pinSession.playerId ||
+              (team.members || []).some((m) => m.playerId === pinSession.playerId));
+
+          if (teamIdMatch || teamAndGroupMatch || playerIdMatch) {
+            registerTeam(team, group);
           }
-        }
+        });
       });
-    });
+    }
 
-    // v9-1 선수 DB 지정 전체 진행자(scope === 'all' 또는 'all_matches') 지원
+    // 2단계: 구버전 세션이거나 식별자 매칭 결과가 없는 경우 이름 + PIN 보조 매칭
+    if (myTeamIds.length === 0) {
+      groups.forEach((group) => {
+        (group.entries || []).forEach((team) => {
+          const isCaptain =
+            isSamePlayerName(team.captainRealName, effectivePinName) ||
+            isSamePlayerName(team.captainName, effectivePinName);
+          const matchedMember = (team.members || []).find(
+            (m) =>
+              isSamePlayerName(m.realName, effectivePinName) ||
+              isSamePlayerName(m.name, effectivePinName)
+          );
+
+          if (!isCaptain && !matchedMember) return;
+
+          // 동명이인 방어: 세션에 PIN이 있고 팀/선수에 등록된 PIN이 다르면 제외
+          const entryPin = String(matchedMember?.pin || team.captainPin || '').replace(/[^0-9]/g, '');
+          if (sessionPin && entryPin && entryPin !== sessionPin) return;
+
+          registerTeam(team, group);
+        });
+      });
+    }
+
     const isDesignatedFullMod = pinSession.scope === 'all' || pinSession.scope === 'all_matches';
     return {
       role: ROLES.PIN_PLAYER,
+      isSuperAdmin: false,
       isAdmin: false,
       isClosed,
       canBypassLock: !isClosed && isDesignatedFullMod,
       canManageExceptions: false,
       displayName: effectivePinName,
-      uid: `pin_${effectivePinName}_${pinSession.pin || 'auth'}`,
+      uid: `pin_${pinSession.playerId || effectivePinName}_${sessionPin || 'auth'}`,
       myTeamIds,
       myGroupIds,
     };
@@ -127,6 +172,7 @@ export const resolveTeamUserScope = ({
 
   return {
     role: ROLES.VIEWER,
+    isSuperAdmin: false,
     isAdmin: false,
     isClosed,
     canBypassLock: false,
@@ -142,7 +188,7 @@ export const canEditTeamMatch = ({
   scope,
   match,
   tournament = {},
-  nowMs = Date.now(),
+  nowMs = getServerNowMs(),
 }) => {
   if (!match) return { allowed: false, reason: '경기 정보가 없습니다.' };
   if (tournament?.isClosed || scope?.isClosed) {

@@ -176,11 +176,14 @@ function drawScorecardOnPage(ctx, card, cx, cy, cw, ch) {
     }
   );
 
-  // 4) 1세트 ~ 5세트 점수 기입란
-  const setCount = card.setCount || 5;
+  // 4) 1세트 ~ N세트 점수 기입란 (5세트 초과 시 간격·높이 자동 축소하여 서명란 겹침 방지)
+  const setCount = Math.max(1, Number(card.setCount || 5));
   const setLabels = card.setLabels || Array.from({ length: setCount }, (_, i) => `${i + 1}세트`);
   const boxW = 156;
-  const boxH = 74;
+  const yStart = cy + 388;
+  const availH = Math.max(200, (cy + ch - 134) - yStart);
+  const yStep = setCount <= 5 ? 104 : Math.floor(availH / setCount);
+  const boxH = setCount <= 5 ? 74 : Math.max(44, Math.min(70, yStep - 14));
   const colonGap = 56;
   const labelW = 96;
   const labelGap = 24;
@@ -189,8 +192,6 @@ function drawScorecardOnPage(ctx, card, cx, cy, cw, ch) {
   const box1X = rowStartX + labelW + labelGap;
   const colonX = box1X + boxW + colonGap / 2;
   const box2X = box1X + boxW + colonGap;
-  const yStart = cy + 392;
-  const yStep = 104;
 
   for (let s = 0; s < setCount; s++) {
     const rowTop = yStart + s * yStep;
@@ -446,12 +447,13 @@ export async function exportScorecardsToA4Pdf({
     pageChunks.push(cards.slice(i, i + 4));
   }
 
-  // 단일 캔버스 재사용으로 모바일 메모리 절약 + 동기 렌더링으로 Safari 제스처 토큰 유지
+  // 단일 캔버스 재사용 + 대량 페이지(10장 이상) JPEG 품질 자동 경량화로 모바일 메모리 보호
+  const jpegQuality = pageChunks.length >= 20 ? 0.75 : pageChunks.length >= 10 ? 0.82 : 0.9;
   const canvas = document.createElement('canvas');
   const jpegPages = [];
   for (let p = 0; p < pageChunks.length; p++) {
     renderA4PageCanvas(canvas, pageChunks[p], p, pageChunks.length, docTitle);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.9);
+    const dataUrl = canvas.toDataURL('image/jpeg', jpegQuality);
     const jpegBytes = dataUrlToUint8Array(dataUrl);
     jpegPages.push({ bytes: jpegBytes, width: PAGE_W, height: PAGE_H });
   }
@@ -466,7 +468,7 @@ export async function exportScorecardsToA4Pdf({
   const isIOS =
     /iPad|iPhone|iPod/.test(ua) ||
     (typeof navigator !== 'undefined' && navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-  const isInAppBrowser = /KAKAOTALK|NAVER|FBAN|FBAV|Instagram|Line/i.test(ua);
+  const isInAppBrowser = /KAKAOTALK|NAVER|BAND\/|FBAN|FBAV|Instagram|Line/i.test(ua);
 
   // iOS Safari 및 모바일 인앱 브라우저는 파일 공유 시트("파일에 저장") 우선 지원
   if (
@@ -506,6 +508,30 @@ export async function exportScorecardsToA4Pdf({
       }, 120000);
       return { method: 'open', pageCount: pageChunks.length, cardCount: cards.length, filename: safeFilename };
     }
+  }
+
+  // 인앱 브라우저(카카오톡·네이버·밴드 등)에서 공유 API가 미지원/실패한 경우:
+  // WebView가 blob: 다운로드를 조용히 차단할 수 있으므로 외부 브라우저 안내를 명확히 제공
+  if (isInAppBrowser) {
+    try {
+      window.open(blobUrl, '_blank');
+    } catch (_) {}
+    if (typeof window !== 'undefined' && typeof window.alert === 'function') {
+      window.alert(
+        '인앱 브라우저 PDF 저장 안내\n\n카카오톡·네이버·밴드 내부 브라우저에서는 PDF 파일 다운로드가 제한될 수 있습니다.\n화면 상단의 [🌐 외부 브라우저로 열기]를 눌러 Chrome 또는 Safari에서 저장해 주세요.'
+      );
+    }
+    setTimeout(() => {
+      try {
+        URL.revokeObjectURL(blobUrl);
+      } catch (e) {}
+    }, 120000);
+    return {
+      method: 'inapp_fallback',
+      pageCount: pageChunks.length,
+      cardCount: cards.length,
+      filename: safeFilename,
+    };
   }
 
   // PC (Windows/Mac) 및 Android 모바일 브라우저: 원클릭 즉시 .pdf 다운로드

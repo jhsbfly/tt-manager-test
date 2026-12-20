@@ -525,6 +525,10 @@ export const collectAllTournamentMatches = ({
       (g.entries || []).forEach((team) => {
         if (!team?.id) return;
         const names = new Set();
+        if (team.captainRealName) {
+          const k = normalizePurePlayerKey(team.captainRealName);
+          if (k) names.add(k);
+        }
         if (team.captainName) {
           const k = normalizePurePlayerKey(team.captainName);
           if (k) names.add(k);
@@ -544,6 +548,7 @@ export const collectAllTournamentMatches = ({
   if (!isEnhanced) {
     (tournament.leagueSessions || []).forEach((sess) => {
       (sess.matches || []).forEach((m, idx) => {
+        if (!m || m.isVoid) return;
         const p1 = m.p1 || '';
         const p2 = m.p2 || '';
         const playable = isRealCompetitor(p1) && isRealCompetitor(p2);
@@ -725,6 +730,7 @@ export const collectAllTournamentMatches = ({
       const leagueSessions = Array.isArray(indDoc?.leagueSessions) ? indDoc.leagueSessions : [];
       leagueSessions.forEach((sess) => {
         (sess.matches || []).forEach((m, idx) => {
+          if (!m || m.isVoid) return;
           const p1 = m.p1 || '';
           const p2 = m.p2 || '';
           const playable = isRealCompetitor(p1) && isRealCompetitor(p2);
@@ -1025,7 +1031,7 @@ export const formatTableBadgeText = (
         ? `${hallName} `
         : hallName.length <= 6
         ? `${hallName} `
-        : ''
+        : `${hallName.slice(0, 5)}… `
       : '';
   const queueSuffix =
     includeQueue && tableInfo.status === 'queued' && tableInfo.queuePosition > 0
@@ -1495,12 +1501,71 @@ export const autoFillIdleTables = ({
   let assignedCount = 0;
   let nextRecentCalls = [...(boardData.recentCalls || [])];
 
+  // 2면 연동 테이블 쌍을 안전하게 동시 처리하기 위한 셀 인덱스 구축
   const nextFloors = boardData.floors.map((fl) => ({
     ...fl,
-    cells: (fl.cells || []).map((cell) => {
-      if (cell.type !== CELL_TYPES.TABLE || cell.status !== TABLE_STATUS.IDLE) return cell;
+    cells: (fl.cells || []).map((cell) => ({ ...cell })),
+  }));
+  const cellLookup = {};
+  nextFloors.forEach((fl) => {
+    fl.cells.forEach((cell) => {
+      cellLookup[cell.cellId] = { cell, fl };
+    });
+  });
 
-      // 1순위: 해당 테이블의 대기열(queue)에 예약된 경기 중 중복 없는 첫 경기
+  const handledPairedIds = new Set();
+
+  nextFloors.forEach((fl) => {
+    fl.cells.forEach((cell, cIdx) => {
+      if (cell.type !== CELL_TYPES.TABLE || cell.status !== TABLE_STATUS.IDLE) return;
+      if (handledPairedIds.has(cell.cellId)) return;
+
+      // 2면 연동 단체전 테이블 처리: 파트너와 함께 전용 대기열에서만 동시 승격 (중복 호출·단독 경기 혼입 원천 차단)
+      if (cell.pairedCellId) {
+        const partnerEntry = cellLookup[cell.pairedCellId];
+        handledPairedIds.add(cell.cellId);
+        if (partnerEntry) handledPairedIds.add(partnerEntry.cell.cellId);
+
+        if (
+          !partnerEntry ||
+          partnerEntry.cell.type !== CELL_TYPES.TABLE ||
+          partnerEntry.cell.status !== TABLE_STATUS.IDLE
+        ) {
+          return;
+        }
+
+        const cellQueue = [...(cell.queue || [])];
+        const qIdx = cellQueue.findIndex((q) => !hasPlayerConflict(q, busySet));
+        if (qIdx >= 0) {
+          const picked = cellQueue.splice(qIdx, 1)[0];
+          (picked.players || []).forEach((p) => busySet.add(p));
+          assignedCount += 1;
+          nextRecentCalls = appendRecentCall(
+            nextRecentCalls,
+            cell,
+            fl,
+            picked,
+            nowMs,
+            cell.pairedTableLabel || ''
+          );
+          const patch = {
+            status: TABLE_STATUS.CALLING,
+            currentMatch: picked,
+            calledAt: nowMs,
+            startedAt: null,
+            queue: cellQueue,
+          };
+          fl.cells[cIdx] = { ...cell, ...patch };
+          const pFloor = partnerEntry.fl;
+          const pIdx = pFloor.cells.findIndex((x) => x.cellId === partnerEntry.cell.cellId);
+          if (pIdx >= 0) {
+            pFloor.cells[pIdx] = { ...pFloor.cells[pIdx], ...patch };
+          }
+        }
+        return;
+      }
+
+      // 1순위: 해당 단독 테이블의 대기열(queue)에 예약된 경기 중 중복 없는 첫 경기
       const cellQueue = [...(cell.queue || [])];
       const qIdx = cellQueue.findIndex((q) => !hasPlayerConflict(q, busySet));
       if (qIdx >= 0) {
@@ -1508,7 +1573,7 @@ export const autoFillIdleTables = ({
         (picked.players || []).forEach((p) => busySet.add(p));
         assignedCount += 1;
         nextRecentCalls = appendRecentCall(nextRecentCalls, cell, fl, picked, nowMs);
-        return {
+        fl.cells[cIdx] = {
           ...cell,
           status: TABLE_STATUS.CALLING,
           currentMatch: picked,
@@ -1516,6 +1581,7 @@ export const autoFillIdleTables = ({
           startedAt: null,
           queue: cellQueue,
         };
+        return;
       }
 
       // 2순위: 미배정 대기 경기 중 구역(zoneTag) 일치 & 선수 중복 없는 최우선 경기
@@ -1528,7 +1594,7 @@ export const autoFillIdleTables = ({
         return true;
       });
 
-      if (matchIdx < 0) return cell;
+      if (matchIdx < 0) return;
 
       const pickedMatch = availableMatches.splice(matchIdx, 1)[0];
       const snap = toMatchSnapshot(pickedMatch);
@@ -1537,15 +1603,15 @@ export const autoFillIdleTables = ({
       assignedCount += 1;
       nextRecentCalls = appendRecentCall(nextRecentCalls, cell, fl, snap, nowMs);
 
-      return {
+      fl.cells[cIdx] = {
         ...cell,
         status: TABLE_STATUS.CALLING,
         currentMatch: snap,
         calledAt: nowMs,
         startedAt: null,
       };
-    }),
-  }));
+    });
+  });
 
   return {
     assignedCount,
@@ -1676,12 +1742,13 @@ export const notifyTableBoardMatchFinished = async ({
             nextCalledAt = nowMs;
           } else {
             nextStatus = TABLE_STATUS.IDLE;
-            clearGroupLink = true;
+            clearGroupLink = nextQueueAfter.length === 0;
           }
         } else {
-          // 2면 연동 단체전 조 경기가 모두 끝난 경우 -> 두 테이블 모두 빈 상태로 깔끔하게 해제
+          // 2면 연동 단체전: 대기열에 남은 경기가 있으면(예: 타 부서 선수 중복으로 임시 대기) 연동 유지!
+          // 조 경기가 완전히 소진되었을 때(nextQueueAfter.length === 0)만 두 테이블 연동 해제
           nextStatus = TABLE_STATUS.IDLE;
-          clearGroupLink = true;
+          clearGroupLink = nextQueueAfter.length === 0;
         }
 
         if (promotedMatch) {
@@ -1700,7 +1767,7 @@ export const notifyTableBoardMatchFinished = async ({
         nextCalledAt = targetCell.calledAt || nowMs;
       } else {
         nextStatus = TABLE_STATUS.IDLE;
-        clearGroupLink = true;
+        clearGroupLink = nextQueueAfter.length === 0;
       }
 
       // 매칭된 모든 테이블(단독 1면 또는 연동 2면)에 동일한 전환 상태를 일괄 반영

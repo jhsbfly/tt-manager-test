@@ -1,5 +1,9 @@
 // src/team/teamLockUtils.js
-// v9-1 하이브리드 점수 자동 잠금(최초 입력 후 N분) 및 운영자 수동 잠금·해제 공용 엔진
+// v12 하이브리드 점수 자동 잠금(최초 입력 후 N분) 및 운영자 수동 잠금·해제 공용 엔진
+// - 직렬화 Timestamp({seconds}) 안전 파싱 + 서버 시각 오프셋(getServerNowMs) 적용
+// - 점수 0:0 초기화 시 firstScoredAt 리셋 및 잠금 해제 후 재저장 시 꼬리표 일관 정리
+
+import { getServerNowMs, toSafeMs } from '../../appUtils';
 
 export const AUTO_LOCK_OPTIONS = [
   { minutes: 0, label: '끄기' },
@@ -10,13 +14,7 @@ export const AUTO_LOCK_OPTIONS = [
 
 export const DEFAULT_AUTO_LOCK_MINUTES = 5;
 
-export const toMs = (val) => {
-  if (!val) return null;
-  if (typeof val === 'number') return val;
-  if (typeof val?.toMillis === 'function') return val.toMillis();
-  const parsed = Date.parse(val);
-  return Number.isNaN(parsed) ? null : parsed;
-};
+export const toMs = (val) => toSafeMs(val);
 
 // 매치에 점수가 실제로 기록되어 있는지 판별
 export const hasAnyScoreRecorded = (match) => {
@@ -29,15 +27,15 @@ export const hasAnyScoreRecorded = (match) => {
 };
 
 /**
- * 현재 시각(nowMs) 기준 매치의 잠금 상태 및 남은 시간 계산
+ * 현재 시각(nowMs, 기본값: 서버 보정 시각) 기준 매치의 잠금 상태 및 남은 시간 계산
  * @param {object} match
  * @param {number} autoLockMinutes - 0이면 자동 잠금 끄기 (기본 5분)
- * @param {number} nowMs - Date.now()
+ * @param {number} nowMs - getServerNowMs()
  */
 export const getMatchLockStatus = (
   match,
   autoLockMinutes = DEFAULT_AUTO_LOCK_MINUTES,
-  nowMs = Date.now()
+  nowMs = getServerNowMs()
 ) => {
   if (!match) {
     return { isLocked: false, mode: 'none', remainingMs: 0, remainingMinCeil: 0, badgeText: '' };
@@ -54,7 +52,7 @@ export const getMatchLockStatus = (
     };
   }
 
-  // 2) 운영자가 잠금 해제한 직후 (참가자가 아직 재저장하기 전)
+  // 2) 운영자가 잠금 해제한 직후 (아직 재저장하기 전)
   const firstScoredMs = toMs(match.firstScoredAt);
   if (match.manualLockState === 'unlocked' && !firstScoredMs) {
     return {
@@ -110,7 +108,7 @@ export const prepareMatchScoreSave = ({
   nextMatch,
   scope,
   autoLockMinutes = DEFAULT_AUTO_LOCK_MINUTES,
-  nowMs = Date.now(),
+  nowMs = getServerNowMs(),
 }) => {
   const lockStatus = getMatchLockStatus(prevMatch, autoLockMinutes, nowMs);
 
@@ -129,16 +127,22 @@ export const prepareMatchScoreSave = ({
   const scoredNow = hasAnyScoreRecorded(nextMatch);
 
   // 핵심 규칙:
+  // - 점수를 모두 0:0으로 비우면 firstScoredAt 초기화 (빈 경기가 자동 잠금되는 오작동 방지)
   // - 이미 firstScoredAt이 있으면 절대 갱신하지 않음 (타이머 무한 연장 방지)
   // - 운영자가 잠금 해제(firstScoredAt=null, manualLockState='unlocked')한 뒤
-  //   참가자가 새로 점수를 저장하는 순간부터 다시 5분 카운트다운 시작
+  //   새로 점수를 저장하면 해제 꼬리표를 떼고 새 카운트다운 진입
   let nextFirstScoredAt = prevFirstMs;
   let nextManualLockState = prevMatch?.manualLockState || null;
 
-  if (scoredNow && !prevFirstMs) {
+  if (!scoredNow) {
+    nextFirstScoredAt = null;
+    if (nextManualLockState !== 'locked') {
+      nextManualLockState = null;
+    }
+  } else if (!prevFirstMs) {
     nextFirstScoredAt = nowMs;
-    if (nextManualLockState === 'unlocked' && !scope?.canBypassLock) {
-      nextManualLockState = null; // 재입력 순간 해제 꼬리표를 떼고 새 카운트다운 진입
+    if (nextManualLockState === 'unlocked') {
+      nextManualLockState = null;
     }
   }
 
@@ -160,7 +164,7 @@ export const prepareMatchScoreSave = ({
  * - 'lock': 즉시 잠금
  * - 'unlock': 잠금 해제 및 firstScoredAt 초기화(참가자 재저장 시 새 카운트다운 시작)
  */
-export const applyManualLockToMatch = (match, action, scope, nowMs = Date.now()) => {
+export const applyManualLockToMatch = (match, action, scope, nowMs = getServerNowMs()) => {
   if (action === 'lock') {
     return {
       ...match,

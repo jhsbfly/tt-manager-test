@@ -12,7 +12,7 @@ import {
   ActivityIndicator,
   StyleSheet,
 } from 'react-native';
-import { doc, getDoc, onSnapshot, setDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, setDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import TeamMatchModal from './TeamMatchModal';
 import DayOfExceptionModal from './DayOfExceptionModal';
 import * as MediaLibrary from 'expo-media-library';
@@ -24,13 +24,16 @@ import {
   printViewOnWeb,
   shareTextSafe,
   showNotice,
+  confirmAction,
+  getServerNowMs,
 } from '../../appUtils';
 import {
   TEAM_MATCH_FORMATS,
   generateTeamLeagueMatches,
   generateTeamKnockoutBracket,
+  isNextKnockoutRoundStarted,
 } from './teamDivisionUtils';
-import { calculateStandingsWithExceptions } from './dayOfExceptionUtils';
+import { calculateStandingsWithExceptions, buildStandingsTieBreakReport } from './dayOfExceptionUtils';
 import {
   ROLES,
   resolveTeamUserScope,
@@ -105,9 +108,10 @@ const reconcileTeamLeagueMatches = (existingMatches = [], groups = [], structure
     if (prev) {
       const latestAName = teamMapById[prev.teamAId]?.teamName || fresh.teamAName;
       const latestBName = teamMapById[prev.teamBId]?.teamName || fresh.teamBName;
-      if (prev.teamAName !== latestAName || prev.teamBName !== latestBName || prev.matchId !== fresh.matchId) {
+      // 핵심 수정(3차 2-4): 기존 matchId(_WALKIN 포함)는 테이블 배정 matchKey 보존을 위해 절대 변경하지 않음
+      if (prev.teamAName !== latestAName || prev.teamBName !== latestBName) {
         missingOrRenamed = true;
-        return { ...prev, matchId: fresh.matchId, teamAName: latestAName, teamBName: latestBName };
+        return { ...prev, teamAName: latestAName, teamBName: latestBName };
       }
       return prev;
     }
@@ -150,7 +154,7 @@ export default function TeamTournamentBoardScreen({
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState(Date.now());
-  const [nowMs, setNowMs] = useState(Date.now());
+  const [nowMs, setNowMs] = useState(() => getServerNowMs());
   const [toastMsg, setToastMsg] = useState('');
   const [renameTargetGroup, setRenameTargetGroup] = useState(null); // { groupId, groupName }
   const [renameGroupInput, setRenameGroupInput] = useState('');
@@ -176,6 +180,7 @@ export default function TeamTournamentBoardScreen({
   const [showExceptionModal, setShowExceptionModal] = useState(false);
   const [showLeagueExportModal, setShowLeagueExportModal] = useState(false);
   const [showLeaguePrintModal, setShowLeaguePrintModal] = useState(false);
+  const [tieBreakReportModal, setTieBreakReportModal] = useState(null);
 
   const structureId = structure?.structureId;
   const formatId = structure?.teamConfig?.formatId || 'BO3_SSS';
@@ -237,7 +242,7 @@ export default function TeamTournamentBoardScreen({
 
   // v9-1: 10초 간격 실시간 타이머 갱신 (Firestore 추가 읽기 0회!)
   useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), 10000);
+    const timer = setInterval(() => setNowMs(getServerNowMs()), 10000);
     return () => clearInterval(timer);
   }, []);
 
@@ -315,17 +320,33 @@ export default function TeamTournamentBoardScreen({
             structure.stageMode !== 'knockout_only' &&
             userScope.canManageExceptions
           ) {
-            const { matchesMap, matchOrder } = buildMatchesMapPayload(cleanMatches);
-            await setDoc(leagueRef, {
-              structureId,
-              divisionName: structure.name,
-              formatId,
-              matchesMap,
-              matchOrder,
-              matches: cleanMatches,
-              manualOverrides: data.manualOverrides || {},
-              updatedAt: serverTimestamp(),
-            });
+            await runTransaction(db, async (tx) => {
+              const latestSnap = await tx.get(leagueRef);
+              if (!latestSnap.exists()) return;
+              const latestData = latestSnap.data();
+              const latestRaw = extractLeagueMatches(latestData);
+              const { matches: txClean, needsSync: txNeeds } = reconcileTeamLeagueMatches(
+                latestRaw,
+                groups,
+                structure
+              );
+              if (!txNeeds) return;
+              const { matchesMap, matchOrder } = buildMatchesMapPayload(txClean);
+              tx.set(
+                leagueRef,
+                {
+                  structureId,
+                  divisionName: structure.name,
+                  formatId,
+                  matchesMap,
+                  matchOrder,
+                  matches: txClean,
+                  manualOverrides: latestData.manualOverrides || {},
+                  updatedAt: serverTimestamp(),
+                },
+                { merge: true }
+              );
+            }).catch(() => {});
           }
         } else if (groups.length > 0 && structure.stageMode !== 'knockout_only' && userScope.canManageExceptions) {
           const initialMatches = generateTeamLeagueMatches(groups, structure);
@@ -364,11 +385,16 @@ export default function TeamTournamentBoardScreen({
     return () => unsub();
   }, [db, tournamentId, structureId, activeTab, shouldUseLiveSync, externalLastSyncAt, groups, userScope.canManageExceptions]);
 
-  const standingsByGroup = useMemo(() => {
+  const { standingsByGroup, tieReportsByGroup } = useMemo(() => {
     const result = {};
+    const reports = {};
     groups.forEach((group) => {
       const groupMatches = leagueMatches.filter((m) => m.groupId === group.groupId);
-      let ranked = calculateStandingsWithExceptions(group.entries || [], groupMatches);
+      const { ranked: baseRanked, tieGroups } = buildStandingsTieBreakReport(
+        group.entries || [],
+        groupMatches
+      );
+      let ranked = baseRanked;
 
       const overrideOrder = manualOverrides[group.groupId];
       if (overrideOrder && overrideOrder.length === ranked.length) {
@@ -380,8 +406,9 @@ export default function TeamTournamentBoardScreen({
           .filter(Boolean);
       }
       result[group.groupId] = ranked;
+      reports[group.groupId] = tieGroups || [];
     });
-    return result;
+    return { standingsByGroup: result, tieReportsByGroup: reports };
   }, [groups, leagueMatches, manualOverrides]);
 
   const leagueProgress = useMemo(() => {
@@ -400,7 +427,7 @@ export default function TeamTournamentBoardScreen({
       await updateTournamentAutoLockMinutes(db, tournamentId, next.minutes);
       showToast(`⏱️ 자동 잠금 설정: ${next.label}`);
     } catch (err) {
-      Alert.alert('설정 오류', err.message);
+      showNotice('설정 오류', err.message);
     }
   };
 
@@ -440,7 +467,7 @@ export default function TeamTournamentBoardScreen({
           : `🔓 ${groupName} 전체 ${count}건 잠금해제`
       );
     } catch (err) {
-      Alert.alert('처리 오류', err.message);
+      showNotice('처리 오류', err.message);
     }
   };
 
@@ -486,7 +513,7 @@ export default function TeamTournamentBoardScreen({
       scope: userScope,
       match: modalTarget.match,
       tournament,
-      nowMs: Date.now(),
+      nowMs: getServerNowMs(),
     });
     if (!perm.allowed) {
       throw new Error(perm.reason);
@@ -544,7 +571,7 @@ export default function TeamTournamentBoardScreen({
   const handleGenerateKnockout = () => {
     if (!userScope.canManageExceptions) return;
     if (isBracketLocked) {
-      Alert.alert('대진표 잠금됨', '재생성하려면 본선 탭에서 먼저 잠금을 해제해 주세요.');
+      showNotice('대진표 잠금됨', '재생성하려면 본선 탭에서 먼저 잠금을 해제해 주세요.');
       return;
     }
 
@@ -563,7 +590,7 @@ export default function TeamTournamentBoardScreen({
       });
 
       if (advancingTeams.length < 2) {
-        Alert.alert('진출 팀 부족', '본선 토너먼트를 생성하려면 최소 2팀 이상 필요합니다.');
+        showNotice('진출 팀 부족', '본선 토너먼트를 생성하려면 최소 2팀 이상 필요합니다.');
         return;
       }
 
@@ -579,17 +606,16 @@ export default function TeamTournamentBoardScreen({
       });
 
       setActiveTab('knockout');
-      Alert.alert('본선 대진 생성 완료', `총 ${advancingTeams.length}팀 본선 토너먼트가 생성 및 잠금되었습니다.`);
+      showNotice('본선 대진 생성 완료', `총 ${advancingTeams.length}팀 본선 토너먼트가 생성 및 잠금되었습니다.`);
     };
 
     if (!leagueProgress.allDone) {
-      Alert.alert(
+      confirmAction(
         '미완료 예선 경기 존재',
         `아직 ${leagueProgress.total - leagueProgress.finished}경기가 종료되지 않았습니다. 현재 순위 기준으로 본선 대진표를 생성할까요?`,
-        [
-          { text: '취소', style: 'cancel' },
-          { text: '생성 진행', onPress: executeCreate },
-        ]
+        executeCreate,
+        '생성 진행',
+        '취소'
       );
       return;
     }
@@ -1158,11 +1184,33 @@ export default function TeamTournamentBoardScreen({
                       <Text style={styles.myGroupBadge}>내 조 · 입력가능</Text>
                     )}
                   </View>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    {(tieReportsByGroup[group.groupId] || []).length > 0 && (
+                      <TouchableOpacity
+                        style={{
+                          backgroundColor: '#FEF3C7',
+                          paddingHorizontal: 8,
+                          paddingVertical: 3,
+                          borderRadius: 6,
+                          borderWidth: 1,
+                          borderColor: '#F59E0B',
+                        }}
+                        onPress={() =>
+                          setTieBreakReportModal({
+                            groupName: getGroupDisplayName(group),
+                            tieGroups: tieReportsByGroup[group.groupId] || [],
+                          })
+                        }
+                      >
+                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#B45309' }}>
+                          📊 동률 산출 근거 ?
+                        </Text>
+                      </TouchableOpacity>
+                    )}
                     {onPrintLeagueSheet && (
                       <TouchableOpacity
                         style={styles.groupPrintBtn}
-                        onPress={() => onPrintLeagueSheet(leagueMatches, group.groupId)}
+                        onPress={() => onPrintLeagueSheet(leagueMatches, group.groupId, manualOverrides)}
                       >
                         <Text style={styles.groupPrintTxt}>이 조 인쇄</Text>
                       </TouchableOpacity>
@@ -1472,6 +1520,11 @@ export default function TeamTournamentBoardScreen({
         autoLockMinutes={autoLockMinutes}
         readOnly={!!modalTarget?.readOnly}
         permissionReason={modalTarget?.permissionReason || ''}
+        isNextRoundStarted={
+          modalTarget?.mode === 'knockout'
+            ? isNextKnockoutRoundStarted(bracketRounds, modalTarget.roundIdx, modalTarget.matchIdx)
+            : false
+        }
         editorScope={userScope}
         onToggleManualLock={
           userScope.canManageExceptions && modalTarget
@@ -1532,6 +1585,7 @@ export default function TeamTournamentBoardScreen({
           groups={groups}
           leagueMatches={leagueMatches}
           bracketRounds={bracketRounds}
+          actorName={userScope?.displayName || '운영자'}
           onClose={() => setShowExceptionModal(false)}
         />
       )}
@@ -1606,7 +1660,7 @@ export default function TeamTournamentBoardScreen({
                   style={styles.exportOptRow}
                   onPress={() => {
                     setShowLeagueExportModal(false);
-                    onPrintLeagueSheet(leagueMatches, activeSelectedGroup.groupId);
+                    onPrintLeagueSheet(leagueMatches, activeSelectedGroup.groupId, manualOverrides);
                   }}
                 >
                   <Text style={[styles.exportOptTxt, { color: '#DC2626' }]}>
@@ -1619,7 +1673,7 @@ export default function TeamTournamentBoardScreen({
                   style={styles.exportOptRow}
                   onPress={() => {
                     setShowLeagueExportModal(false);
-                    onPrintLeagueSheet(leagueMatches, null);
+                    onPrintLeagueSheet(leagueMatches, null, manualOverrides);
                   }}
                 >
                   <Text style={[styles.exportOptTxt, { color: '#B91C1C' }]}>
@@ -1663,7 +1717,7 @@ export default function TeamTournamentBoardScreen({
                   style={styles.exportOptRow}
                   onPress={() => {
                     setShowLeaguePrintModal(false);
-                    onPrintLeagueSheet(leagueMatches, activeSelectedGroup.groupId);
+                    onPrintLeagueSheet(leagueMatches, activeSelectedGroup.groupId, manualOverrides);
                   }}
                 >
                   <Text style={styles.exportOptTxt}>
@@ -1676,7 +1730,7 @@ export default function TeamTournamentBoardScreen({
                   style={styles.exportOptRow}
                   onPress={() => {
                     setShowLeaguePrintModal(false);
-                    onPrintLeagueSheet(leagueMatches, null);
+                    onPrintLeagueSheet(leagueMatches, null, manualOverrides);
                   }}
                 >
                   <Text style={[styles.exportOptTxt, { color: '#1D4ED8' }]}>
@@ -1689,6 +1743,82 @@ export default function TeamTournamentBoardScreen({
                 onPress={() => setShowLeaguePrintModal(false)}
               >
                 <Text style={styles.renameCancelTxt}>취소</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* 동률 순위 산출 근거 투명 공개 팝업 (고도화 4) */}
+      {tieBreakReportModal && (
+        <Modal
+          visible={true}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setTieBreakReportModal(null)}
+        >
+          <View style={styles.renameModalBg}>
+            <View style={[styles.renameModalCard, { maxWidth: 520, maxHeight: '85%' }]}>
+              <Text style={styles.renameModalTitle}>
+                📊 {tieBreakReportModal.groupName} 동률 순위 산출 근거
+              </Text>
+              <Text style={styles.renameModalDesc}>
+                공식 탁구 규정에 따라 2팀 동률은 승자승, 3팀 이상 동률은 동률 팀 간 상대 매치득실률 → 상대 세트득실률 순으로 순위를 결정합니다.
+              </Text>
+              <ScrollView style={{ maxHeight: 360 }}>
+                {(tieBreakReportModal.tieGroups || []).map((tg) => (
+                  <View
+                    key={tg.key}
+                    style={{
+                      backgroundColor: '#F8FAFC',
+                      borderWidth: 1,
+                      borderColor: '#CBD5E1',
+                      borderRadius: 10,
+                      padding: 10,
+                      marginBottom: 10,
+                    }}
+                  >
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#1E3A8A', marginBottom: 6 }}>
+                      {tg.type === 'h2h'
+                        ? `⚖️ 2팀 동률 (승점 ${tg.tiedPoints}점 · 승자승 적용)`
+                        : `⚖️ ${tg.tiedTeamNames.length}팀 동률 (승점 ${tg.tiedPoints}점 · 동률 팀 간 미니리그 적용)`}
+                    </Text>
+                    {(tg.rows || []).map((r, rIdx) => (
+                      <View
+                        key={`${tg.key}-${rIdx}`}
+                        style={{
+                          backgroundColor: '#FFFFFF',
+                          borderWidth: 1,
+                          borderColor: '#E2E8F0',
+                          borderRadius: 8,
+                          padding: 8,
+                          marginBottom: 5,
+                        }}
+                      >
+                        <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F172A' }}>
+                          {rIdx + 1}. {r.teamName}
+                        </Text>
+                        {tg.type === 'h2h' ? (
+                          <Text style={{ fontSize: 12, color: '#475569', marginTop: 2 }}>
+                            맞대결: {r.h2hResult} · 전체 매치율 {r.matchRatio} · 세트율 {r.setRatio}
+                          </Text>
+                        ) : (
+                          <Text style={{ fontSize: 12, color: '#475569', marginTop: 2, lineHeight: 17 }}>
+                            동률간 전적: {r.subRecord} · 상대 매치율: {r.subMatchDetail}
+                            {'
+'}상대 세트율: {r.subSetDetail} · (조 전체: 매치율 {r.overallMatchRatio})
+                          </Text>
+                        )}
+                      </View>
+                    ))}
+                  </View>
+                ))}
+              </ScrollView>
+              <TouchableOpacity
+                style={[styles.renameSaveBtn, { flex: 0, marginTop: 10 }]}
+                onPress={() => setTieBreakReportModal(null)}
+              >
+                <Text style={styles.renameSaveTxt}>확인</Text>
               </TouchableOpacity>
             </View>
           </View>

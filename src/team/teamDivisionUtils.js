@@ -1,4 +1,7 @@
 // src/team/teamDivisionUtils.js
+// v12 정수 부수 엄격 검증(소수점 입력 차단 + +/- 지원) · 단체전 2면 진행 점수 보존 · 본선 다음 라운드 진행 시 수정 차단
+
+import { parseStrictPublicGrade, hasDecimalGradeError } from '../../appUtils';
 
 // 1. 부수 체계 (선수부 = 0, 1부 = 1, ... 15부 = 15)
 export const MAX_GRADE = 15;
@@ -11,32 +14,36 @@ export const GRADES = [
   })),
 ];
 
-export const getGradeLabel = (value) => {
+export const getGradeLabel = (value, plusMinus = '') => {
   if (value === null || value === undefined || value === '') return '';
+  const pm = plusMinus === true ? '+' : (plusMinus === '+' || plusMinus === '-' ? plusMinus : '');
   const found = GRADES.find((g) => g.value === Number(value));
-  return found ? found.label : `${value}부`;
+  if (found) {
+    return found.value === 0 ? `선수부${pm}` : `${found.value}${pm}부`;
+  }
+  return `${value}${pm}부`;
 };
 
 // 짧은 부수 표기 (선수부 -> 선, 6부 -> 6)
 export const getShortGradeText = (value) => {
   if (value === null || value === undefined || value === '') return '';
   const num = Number(value);
-  if (Number.isNaN(num)) return String(value);
+  if (Number.isNaN(num) || !Number.isInteger(num)) return '';
   return num === 0 ? '선' : String(num);
 };
 
-// 대진표·매칭용 짧은 선수 표기: 박상일(6), 김태민(5+), 홍길동(선)
+// 대진표·매칭용 짧은 선수 표기: 박상일(6), 김태민(5+), 이영희(7-), 홍길동(선)
 export const formatShortPlayerName = (name, grade, plusMinus = '') => {
   const clean = String(name || '').trim();
   if (!clean) return '';
-  // 이미 '(6)' 또는 '(5+)' 또는 '(선)' 형태가 붙어 있으면 그대로 유지
-  if (/\((선\+?\s*|\d+[+-]?)\)$/.test(clean)) return clean;
+  // 이미 '(6)', '(5+)', '(7-)', '(선)', '(6·청마)' 형태가 붙어 있으면 그대로 유지
+  if (/\((?:선|\d{1,2})[+-]?(?:·[^)]+)?\)$/.test(clean)) return clean;
   const gTxt = getShortGradeText(grade);
-  const pm = plusMinus === true ? '+' : String(plusMinus || '');
+  const pm = plusMinus === true ? '+' : (plusMinus === '+' || plusMinus === '-' ? plusMinus : '');
   return gTxt !== '' ? `${clean}(${gTxt}${pm})` : clean;
 };
 
-// 단체전 팀 표기: 팀이름(김태민5+, 박상일6, 신사임당6 · 합17부)
+// 단체전 팀 표기: 팀이름(김태민5+, 박상일6, 신사임당6- · 합17부)
 export const formatTeamWithMembers = (entry) => {
   if (!entry) return '';
   const tName = entry.teamName || entry.name || '팀';
@@ -45,11 +52,17 @@ export const formatTeamWithMembers = (entry) => {
     .map((m) => {
       const rawName = String(m.name || '');
       const pure = String(m.realName || rawName)
-        .replace(/\((선수부|선|\d+[+-]?부?|\d+부?[+-]?)\)\s*$/g, '')
+        .replace(/\((?:선수부|선|\d{1,2})[+-]?부?[+-]?(?:·[^)]+)?\)\s*$/g, '')
         .trim();
       const gTxt = getShortGradeText(m.grade);
       const pm =
-        m.gradePlus === true || m.plusMinus === '+' || rawName.includes('+') ? '+' : '';
+        m.plusMinus === '+' || m.plusMinus === '-'
+          ? m.plusMinus
+          : m.gradePlus === true || rawName.includes('+')
+          ? '+'
+          : rawName.includes('-')
+          ? '-'
+          : '';
       return `${pure}${gTxt}${pm}`;
     })
     .filter(Boolean)
@@ -65,9 +78,24 @@ export const formatTeamWithMembers = (entry) => {
   return tName;
 };
 
+// 엄격한 공개 부수 파싱 (빈값·소수점 차단, 정수 0~15 및 '5+'/'5-'/'선수부' 허용)
+export const parseGradeNumericValue = (gradeValue) => {
+  if (gradeValue === null || gradeValue === undefined || gradeValue === '') return null;
+  if (typeof gradeValue === 'number') {
+    if (!Number.isFinite(gradeValue) || !Number.isInteger(gradeValue)) return null;
+    return gradeValue >= 0 && gradeValue <= MAX_GRADE ? gradeValue : null;
+  }
+  const parsed = parseStrictPublicGrade(String(gradeValue), { required: true });
+  return parsed.ok ? parsed.grade : null;
+};
+
 export const isGradeInRange = (gradeValue, minGrade, maxGrade) => {
-  const v = Number(gradeValue);
-  return v >= Number(minGrade) && v <= Number(maxGrade);
+  const v = parseGradeNumericValue(gradeValue);
+  if (v === null) return false;
+  const minV = Number(minGrade);
+  const maxV = Number(maxGrade);
+  if (Number.isNaN(minV) || Number.isNaN(maxV)) return false;
+  return v >= minV && v <= maxV;
 };
 
 // 2. 성별 모드
@@ -139,33 +167,45 @@ export const getEligibleDivisions = (divisions, eventType, playerGender, playerG
   });
 };
 
-// 6. 단체전 팀 구성 및 부수 합산 제한 검증
+// 6. 단체전 팀 구성 및 부수 합산 제한 엄격 검증 (빈값·소수점·NaN 우회 완전 차단)
 export const validateTeamEntry = (members, division) => {
   const errors = [];
   const cfg = division?.teamConfig || {};
   const minPlayers = cfg.minPlayers || 3;
   const maxPlayers = cfg.maxPlayers || 4;
+  const validNumericGrades = [];
 
   if (members.length < minPlayers || members.length > maxPlayers) {
     errors.push(`팀 인원은 ${minPlayers}~${maxPlayers}명이어야 합니다. (현재 ${members.length}명)`);
   }
 
   members.forEach((m, idx) => {
-    const nameLabel = m.name?.trim() || `${idx + 1}번 선수`;
+    const nameLabel = m.realName?.trim() || m.name?.trim() || `${idx + 1}번 선수`;
     if (division?.gender && division.gender !== 'mixed' && m.gender !== division.gender) {
       const reqLabel = division.gender === 'male' ? '남자' : '여자';
       errors.push(`${nameLabel}: ${reqLabel}부 출전 조건과 맞지 않습니다.`);
     }
-    if (division && !isGradeInRange(m.grade, division.minGrade, division.maxGrade)) {
+
+    if (hasDecimalGradeError(m.grade)) {
+      errors.push(`${nameLabel}: 부수에 소수점(${m.grade})은 입력할 수 없습니다. 선수부 또는 1~15 정수만 입력해 주세요.`);
+      return;
+    }
+
+    const parsedGrade = parseGradeNumericValue(m.grade);
+    if (parsedGrade === null) {
+      errors.push(`${nameLabel}: 부수(선수부 또는 1~15 정수)를 반드시 입력해 주세요.`);
+      return;
+    }
+
+    validNumericGrades.push(parsedGrade);
+    if (division && !isGradeInRange(parsedGrade, division.minGrade, division.maxGrade)) {
       errors.push(
-        `${nameLabel}(${getGradeLabel(m.grade)}): 허용 부수(${getGradeLabel(division.minGrade)}~${getGradeLabel(division.maxGrade)}) 범위 밖입니다.`
+        `${nameLabel}(${getGradeLabel(parsedGrade)}): 허용 부수(${getGradeLabel(division.minGrade)}~${getGradeLabel(division.maxGrade)}) 범위 밖입니다.`
       );
     }
   });
 
-  const sortedGrades = members
-    .map((m) => Number(m.grade))
-    .sort((a, b) => a - b);
+  const sortedGrades = [...validNumericGrades].sort((a, b) => a - b);
 
   const sumConfig = cfg.gradeSumLimit || { enabled: false };
   const targetGrades =
@@ -175,13 +215,13 @@ export const validateTeamEntry = (members, division) => {
 
   const gradeSum = targetGrades.reduce((acc, cur) => acc + cur, 0);
 
-  if (sumConfig.enabled && members.length >= minPlayers) {
-    if (sumConfig.minSum !== null && sumConfig.minSum !== '' && gradeSum < Number(sumConfig.minSum)) {
+  if (sumConfig.enabled && validNumericGrades.length === members.length && members.length >= minPlayers) {
+    if (sumConfig.minSum !== null && sumConfig.minSum !== undefined && sumConfig.minSum !== '' && gradeSum < Number(sumConfig.minSum)) {
       errors.push(
         `팀 부수 합산(${gradeSum}부)이 최소 기준(${sumConfig.minSum}부 이상)보다 낮습니다.`
       );
     }
-    if (sumConfig.maxSum !== null && sumConfig.maxSum !== '' && gradeSum > Number(sumConfig.maxSum)) {
+    if (sumConfig.maxSum !== null && sumConfig.maxSum !== undefined && sumConfig.maxSum !== '' && gradeSum > Number(sumConfig.maxSum)) {
       errors.push(
         `팀 부수 합산(${gradeSum}부)이 최대 기준(${sumConfig.maxSum}부 이하)을 초과합니다.`
       );
@@ -226,7 +266,9 @@ export const createInitialTeamMatch = ({ matchId, stage, groupId = null, teamA, 
   };
 };
 
-// 8. 단체전 세부 경기 결과 -> 팀 스코어 자동 집계 & 조기 종료 처리
+// 8. 단체전 세부 경기 결과 -> 팀 스코어 자동 집계 & 2면 동시 진행 점수 안전 보존
+// - 핵심 수정(2-2): 승부 확정 시에도 이미 점수가 입력된 세부 경기(setScoreA > 0 || setScoreB > 0)는
+//   절대 0:0으로 초기화하지 않고 보존하며, 미진행(0:0) 경기만 isSkipped: true 처리합니다.
 export const evaluateTeamMatch = (match, stopOnDecided = true) => {
   const winTarget = match.winTarget || 2;
   let scoreA = 0;
@@ -234,34 +276,45 @@ export const evaluateTeamMatch = (match, stopOnDecided = true) => {
   let decided = false;
 
   const updatedSubMatches = (match.subMatches || []).map((sub) => {
-    if (decided && stopOnDecided) {
+    const sA = Math.max(0, Number(sub.setScoreA || 0));
+    const sB = Math.max(0, Number(sub.setScoreB || 0));
+    const hasEnteredScore = sA > 0 || sB > 0;
+
+    // 승부가 확정된 뒤에도 이미 점수가 입력된 경기는 지우지 않고 보존 (2면 동시 진행 보호)
+    if (decided && stopOnDecided && !hasEnteredScore) {
       return { ...sub, isSkipped: true, winner: null, setScoreA: 0, setScoreB: 0 };
     }
 
     let winner = null;
-    if (sub.setScoreA > sub.setScoreB && sub.setScoreA > 0) winner = 'A';
-    else if (sub.setScoreB > sub.setScoreA && sub.setScoreB > 0) winner = 'B';
+    if (sA > sB && sA > 0) winner = 'A';
+    else if (sB > sA && sB > 0) winner = 'B';
 
-    if (winner === 'A') scoreA += 1;
-    if (winner === 'B') scoreB += 1;
+    // 이미 승부가 확정된 후 보존된 경기(예: 2면 동시 진행 중 1·2·3경기 모두 점수 있음)는
+    // 입력 중일 수 있으므로 전체 세부 경기 스코어를 정확히 합산하여 반영
+    if (!decided || !stopOnDecided || hasEnteredScore) {
+      if (winner === 'A') scoreA += 1;
+      if (winner === 'B') scoreB += 1;
+    }
 
     if (scoreA >= winTarget || scoreB >= winTarget) {
       decided = true;
     }
 
-    return { ...sub, winner, isSkipped: false };
+    return { ...sub, setScoreA: sA, setScoreB: sB, winner, isSkipped: false };
   });
 
-  const winnerTeamId =
-    scoreA >= winTarget
-      ? match.teamAId
-      : scoreB >= winTarget
-      ? match.teamBId
-      : null;
+  // 2면 동시 진행으로 양쪽이 모두 winTarget 이상일 수 있는 과도기 입력 중에는 더 큰 쪽이 승자
+  let winnerTeamId = null;
+  if (scoreA >= winTarget && scoreA > scoreB) {
+    winnerTeamId = match.teamAId;
+  } else if (scoreB >= winTarget && scoreB > scoreA) {
+    winnerTeamId = match.teamBId;
+  }
 
+  const hasAnySubScore = updatedSubMatches.some((s) => s.setScoreA > 0 || s.setScoreB > 0);
   const status = winnerTeamId
     ? 'finished'
-    : scoreA > 0 || scoreB > 0
+    : scoreA > 0 || scoreB > 0 || hasAnySubScore
     ? 'playing'
     : 'pending';
 
@@ -276,7 +329,6 @@ export const evaluateTeamMatch = (match, stopOnDecided = true) => {
 };
 
 // 9. 대회 개설 부서 + 실제 신청자 수로 초기 경기 구조 자동 생성
-// (v10-2: 신청자가 0명이어도 기본 활성화하여 부서 구조 개설 및 공용 DB 직접 매칭 가능)
 export const buildInitialStructures = (divisions = [], indEntries = [], teamEntries = []) => {
   return divisions.map((div) => {
     const entries =
@@ -349,8 +401,8 @@ export const autoMatchEntriesToGroups = (entries, structure) => {
   if (entries.length === 0) return groups;
 
   const sorted = [...entries].sort((a, b) => {
-    const scoreA = structure.eventType === 'team' ? (a.gradeSum ?? 99) : (a.grade ?? 99);
-    const scoreB = structure.eventType === 'team' ? (b.gradeSum ?? 99) : (b.grade ?? 99);
+    const scoreA = structure.eventType === 'team' ? (a.gradeSum ?? 99) : (parseGradeNumericValue(a.grade) ?? 99);
+    const scoreB = structure.eventType === 'team' ? (b.gradeSum ?? 99) : (parseGradeNumericValue(b.grade) ?? 99);
     if (scoreA !== scoreB) return scoreA - scoreB;
     return (a.clubName || '').localeCompare(b.clubName || '');
   });
@@ -567,8 +619,37 @@ export const generateTeamKnockoutBracket = (advancingTeams = [], structure) => {
   return rounds;
 };
 
-// 14. 본선 경기 결과 저장 시 다음 라운드 자동 진출 처리
+// 14-A. 바로 다음 라운드 경기가 이미 시작·입력되었는지 판별 (2-3 정책: 다음 라운드 진행 전까지만 이전 라운드 수정 허용)
+export const isNextKnockoutRoundStarted = (rounds = [], roundIndex, matchIndex) => {
+  if (!Array.isArray(rounds) || roundIndex + 1 >= rounds.length) return false;
+  const nextMatchIdx = Math.floor(matchIndex / 2);
+  const nextMatch = rounds[roundIndex + 1]?.matches?.[nextMatchIdx];
+  if (!nextMatch) return false;
+  if (nextMatch.status && nextMatch.status !== 'pending') return true;
+  if (nextMatch.winnerTeamId) return true;
+  if ((nextMatch.teamScoreA || 0) > 0 || (nextMatch.teamScoreB || 0) > 0) return true;
+  return (nextMatch.subMatches || []).some(
+    (s) => (s.setScoreA || 0) > 0 || (s.setScoreB || 0) > 0 || Boolean(s.winner)
+  );
+};
+
+// 14-B. 본선 경기 결과 저장 시 다음 라운드 자동 진출 처리
+// - 바로 다음 라운드 경기가 이미 진행되었다면 이전 라운드 결과 변경 차단
 export const applyKnockoutMatchResult = (rounds, roundIndex, matchIndex, savedMatch, formatId) => {
+  const prevMatch = rounds[roundIndex]?.matches?.[matchIndex];
+  const prevWinnerId = prevMatch?.winnerTeamId || null;
+  const nextWinnerId = savedMatch?.winnerTeamId || null;
+
+  if (
+    prevWinnerId &&
+    prevWinnerId !== nextWinnerId &&
+    isNextKnockoutRoundStarted(rounds, roundIndex, matchIndex)
+  ) {
+    const err = new Error('이미 다음 라운드 경기가 진행되어 이전 라운드 결과를 변경할 수 없습니다.');
+    err.code = 'NEXT_ROUND_STARTED';
+    throw err;
+  }
+
   const cloned = rounds.map((r) => ({
     ...r,
     matches: r.matches.map((m) => ({ ...m })),
@@ -591,6 +672,12 @@ export const applyKnockoutMatchResult = (rounds, roundIndex, matchIndex, savedMa
     const prevId = side === 'A' ? nextMatch.teamAId : nextMatch.teamBId;
 
     if (prevId !== winnerId) {
+      if (isNextKnockoutRoundStarted(rounds, roundIndex, matchIndex)) {
+        const err = new Error('이미 다음 라운드 경기가 진행되어 이전 라운드 결과를 변경할 수 없습니다.');
+        err.code = 'NEXT_ROUND_STARTED';
+        throw err;
+      }
+
       const resetMatch = createInitialTeamMatch({
         matchId: nextMatch.matchId,
         stage: 'knockout',
@@ -613,6 +700,20 @@ export const applyKnockoutMatchResult = (rounds, roundIndex, matchIndex, savedMa
             : null,
         formatId: formatId || nextMatch.formatId,
       });
+
+      // 다음 라운드 상대가 이미 기권 대기(withdrawnId) 상태였다면 새로 진출한 팀이 자동 부전승 진출
+      if (nextMatch.withdrawnId && winnerId && nextMatch.withdrawnId !== winnerId) {
+        resetMatch.status = 'finished';
+        resetMatch.isWalkover = true;
+        resetMatch.withdrawnId = nextMatch.withdrawnId;
+        resetMatch.winnerTeamId = winnerId;
+        resetMatch.teamScoreA = side === 'A' ? resetMatch.winTarget : 0;
+        resetMatch.teamScoreB = side === 'B' ? resetMatch.winTarget : 0;
+        resetMatch.subMatches = resetMatch.subMatches.map((sub) => ({ ...sub, isSkipped: true }));
+        cloned[roundIndex + 1].matches[nextMatchIdx] = resetMatch;
+        return applyKnockoutMatchResult(cloned, roundIndex + 1, nextMatchIdx, resetMatch, formatId);
+      }
+
       cloned[roundIndex + 1].matches[nextMatchIdx] = resetMatch;
     }
   }

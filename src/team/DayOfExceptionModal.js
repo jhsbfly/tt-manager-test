@@ -1,4 +1,9 @@
 // src/team/DayOfExceptionModal.js
+// v12 단체전 당일 현장 예외 처리 + [부수 정정] 탭 추가
+// - PC/모바일 웹 완전 호환(window.alert / window.confirm)
+// - 정수 부수(선수부~15부) + (+/- / 없음) 엄격 선택 (소수점 차단)
+// - 경기 진행 중 부수 정정 시 6개 저장소 일괄 동기화 + 팀 합산 제한 초과 경고
+
 import React, { useState, useMemo } from 'react';
 import {
   Modal,
@@ -8,6 +13,7 @@ import {
   TouchableOpacity,
   ScrollView,
   Alert,
+  Platform,
   StyleSheet,
 } from 'react-native';
 import { doc, collection, writeBatch, serverTimestamp } from 'firebase/firestore';
@@ -15,6 +21,7 @@ import { buildMatchesMapPayload } from './firestoreOptimizedUtils';
 import {
   MAX_GRADE,
   getGradeLabel,
+  formatShortPlayerName,
   validateTeamEntry,
 } from './teamDivisionUtils';
 import {
@@ -24,6 +31,33 @@ import {
   appendWalkInToGroup,
   fillKnockoutByeSlot,
 } from './dayOfExceptionUtils';
+import { syncPlayerGradeCorrectionAcrossTournament } from './gradeCorrectionUtils';
+import { hasDecimalGradeError, splitPlayerNameAndGrade } from '../../appUtils';
+
+const notify = (title, msg) => {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    window.alert(`${title}\n\n${msg}`);
+  } else {
+    Alert.alert(title, msg);
+  }
+};
+
+const askConfirm = (title, msg, onYes) => {
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    if (window.confirm(`${title}\n\n${msg}`)) onYes();
+  } else {
+    Alert.alert(title, msg, [
+      { text: '취소', style: 'cancel' },
+      { text: '확인', style: 'destructive', onPress: onYes },
+    ]);
+  }
+};
+
+const PM_OPTIONS = [
+  { val: '', label: '선택안함' },
+  { val: '+', label: '+' },
+  { val: '-', label: '-' },
+];
 
 export default function DayOfExceptionModal({
   visible,
@@ -33,21 +67,32 @@ export default function DayOfExceptionModal({
   groups = [],
   leagueMatches = [],
   bracketRounds = [],
+  actorName = '운영자',
   onClose,
 }) {
-  const [tab, setTab] = useState('withdraw');
+  const [tab, setTab] = useState('withdraw'); // 'withdraw' | 'walkin' | 'roster' | 'grade'
   const [withdrawMode, setWithdrawMode] = useState('remaining_walkover');
 
   const [walkInMode, setWalkInMode] = useState('substitute');
   const [walkInName, setWalkInName] = useState('');
   const [walkInClub, setWalkInClub] = useState('');
   const [walkInGrade, setWalkInGrade] = useState(6);
+  const [walkInPm, setWalkInPm] = useState('');
   const [selectedTargetId, setSelectedTargetId] = useState(null);
 
   const [rosterTeamId, setRosterTeamId] = useState(null);
   const [replaceMemberIdx, setReplaceMemberIdx] = useState(0);
   const [subPlayerName, setSubPlayerName] = useState('');
   const [subPlayerGrade, setSubPlayerGrade] = useState(6);
+  const [subPlayerPm, setSubPlayerPm] = useState('');
+
+  // 부수 정정 탭 상태
+  const [gradeTeamId, setGradeTeamId] = useState(null);
+  const [gradeMemberIdx, setGradeMemberIdx] = useState(0);
+  const [newGradeVal, setNewGradeVal] = useState(6);
+  const [newGradePm, setNewGradePm] = useState('');
+  const [gradeReason, setGradeReason] = useState('부수 이의 제기 정정');
+  const [savingGrade, setSavingGrade] = useState(false);
 
   const isTeamEvent = structure?.eventType === 'team';
   const structureId = structure?.structureId;
@@ -134,28 +179,26 @@ export default function DayOfExceptionModal({
     const label = entry.teamName || entry.name;
 
     if (entry.withdrawn) {
-      Alert.alert('기권 취소 (복구)', `${label}의 기권을 취소하고 경기를 정상 복구할까요?`, [
-        { text: '취소', style: 'cancel' },
-        {
-          text: '복구 실행',
-          onPress: async () => {
-            const nextGroups = groups.map((g) => ({
-              ...g,
-              entries: g.entries.map((e) =>
-                e.id === entry.id ? { ...e, withdrawn: false } : e
-              ),
-            }));
-            const nextMatches = restoreLeagueWithdrawal(leagueMatches, entry.id);
-            await commitChanges({
-              nextGroups,
-              nextMatches,
-              logAction: 'RESTORE_WITHDRAW',
-              logDetail: `${entry.groupName} ${label} 기권 복구`,
-            });
-            Alert.alert('완료', `${label} 복구가 완료되었습니다.`);
-          },
-        },
-      ]);
+      askConfirm('기권 취소 (복구)', `${label}의 기권을 취소하고 경기를 정상 복구할까요?`, async () => {
+        try {
+          const nextGroups = groups.map((g) => ({
+            ...g,
+            entries: g.entries.map((e) =>
+              e.id === entry.id ? { ...e, withdrawn: false } : e
+            ),
+          }));
+          const nextMatches = restoreLeagueWithdrawal(leagueMatches, entry.id);
+          await commitChanges({
+            nextGroups,
+            nextMatches,
+            logAction: 'RESTORE_WITHDRAW',
+            logDetail: `${entry.groupName} ${label} 기권 복구`,
+          });
+          notify('완료', `${label} 복구가 완료되었습니다.`);
+        } catch (err) {
+          notify('오류', err?.message || '복구 처리 중 오류가 발생했습니다.');
+        }
+      });
       return;
     }
 
@@ -164,12 +207,11 @@ export default function DayOfExceptionModal({
         ? '전 경기 무효 처리 (순위표에서 제외)'
         : '잔여 경기 상대 부전승 (기권패 0점)';
 
-    Alert.alert('기권 처리 확인', `${label}을(를) [${modeDesc}] 방식으로 기권 처리할까요?`, [
-      { text: '취소', style: 'cancel' },
-      {
-        text: '기권 확정',
-        style: 'destructive',
-        onPress: async () => {
+    askConfirm(
+      '기권 처리 확인',
+      `${label}을(를) [${modeDesc}] 방식으로 기권 처리할까요?`,
+      async () => {
+        try {
           const nextGroups = groups.map((g) => ({
             ...g,
             entries: g.entries.map((e) =>
@@ -183,30 +225,40 @@ export default function DayOfExceptionModal({
             logAction: 'WITHDRAW',
             logDetail: `${entry.groupName} ${label} 기권 (${withdrawMode})`,
           });
-          Alert.alert('처리 완료', `${label} 기권 및 부전승 반영이 완료되었습니다.`);
-        },
-      },
-    ]);
+          notify('처리 완료', `${label} 기권 및 부전승 반영이 완료되었습니다.`);
+        } catch (err) {
+          notify('오류', err?.message || '기권 처리 중 오류가 발생했습니다.');
+        }
+      }
+    );
   };
 
   const handleAddWalkIn = async () => {
-    if (!walkInName.trim()) {
-      Alert.alert('입력 확인', isTeamEvent ? '현장 등록 팀명을 입력해 주세요.' : '현장 등록 선수명을 입력해 주세요.');
+    const cleanName = walkInName.trim();
+    if (!cleanName) {
+      notify('입력 확인', isTeamEvent ? '현장 등록 팀명을 입력해 주세요.' : '현장 등록 선수명을 입력해 주세요.');
+      return;
+    }
+    if (hasDecimalGradeError(cleanName)) {
+      notify('입력 오류', '이름/부수에 소수점(예: 7.2)은 입력할 수 없습니다.');
       return;
     }
 
     const newEntry = {
       id: `walkin_${Date.now()}`,
-      name: walkInName.trim(),
-      teamName: walkInName.trim(),
+      name: isTeamEvent ? cleanName : formatShortPlayerName(cleanName, walkInGrade, walkInPm),
+      realName: cleanName,
+      teamName: cleanName,
       clubName: walkInClub.trim() || '현장등록',
       grade: walkInGrade,
+      gradePlus: walkInPm === '+',
+      plusMinus: walkInPm,
       gradeSum: isTeamEvent ? walkInGrade * 3 : walkInGrade,
       members: isTeamEvent
         ? [
-            { name: `${walkInName.trim()} 1`, gender: 'male', grade: walkInGrade },
-            { name: `${walkInName.trim()} 2`, gender: 'male', grade: walkInGrade },
-            { name: `${walkInName.trim()} 3`, gender: 'male', grade: walkInGrade },
+            { name: formatShortPlayerName(`${cleanName} 1`, walkInGrade, walkInPm), realName: `${cleanName} 1`, gender: 'male', grade: walkInGrade, plusMinus: walkInPm },
+            { name: formatShortPlayerName(`${cleanName} 2`, walkInGrade, walkInPm), realName: `${cleanName} 2`, gender: 'male', grade: walkInGrade, plusMinus: walkInPm },
+            { name: formatShortPlayerName(`${cleanName} 3`, walkInGrade, walkInPm), realName: `${cleanName} 3`, gender: 'male', grade: walkInGrade, plusMinus: walkInPm },
           ]
         : [],
       isWalkIn: true,
@@ -216,11 +268,11 @@ export default function DayOfExceptionModal({
       if (walkInMode === 'substitute') {
         const oldId = selectedTargetId || replaceableWithdrawn[0]?.id;
         if (!oldId) {
-          Alert.alert('대체 불가', '대체할 수 있는 기권자 자리가 없습니다. [조에 추가 편입]을 선택해 주세요.');
+          notify('대체 불가', '대체할 수 있는 기권자 자리가 없습니다. [조에 추가 편입]을 선택해 주세요.');
           return;
         }
         const res = substituteWithdrawnEntry({ groups, leagueMatches, oldId, newEntry });
-        if (!res.ok) return Alert.alert('처리 불가', res.error);
+        if (!res.ok) return notify('처리 불가', res.error);
 
         await commitChanges({
           nextGroups: res.groups,
@@ -228,7 +280,7 @@ export default function DayOfExceptionModal({
           logAction: 'WALKIN_SUBSTITUTE',
           logDetail: `기권자(${oldId}) 자리에 ${newEntry.teamName} 1:1 대체 투입`,
         });
-        Alert.alert('대체 투입 완료', '기존 대진표 변경 없이 기권자 자리에 교체 투입되었습니다.');
+        notify('대체 투입 완료', '기존 대진표 변경 없이 기권자 자리에 교체 투입되었습니다.');
       } else if (walkInMode === 'append') {
         const groupId = selectedTargetId || sortedGroupsBySize[0]?.groupId;
         const res = appendWalkInToGroup({
@@ -238,7 +290,7 @@ export default function DayOfExceptionModal({
           newEntry,
           structure,
         });
-        if (!res.ok) return Alert.alert('처리 불가', res.error);
+        if (!res.ok) return notify('처리 불가', res.error);
 
         await commitChanges({
           nextGroups: res.groups,
@@ -246,14 +298,14 @@ export default function DayOfExceptionModal({
           logAction: 'WALKIN_APPEND_GROUP',
           logDetail: `${groupId}에 ${newEntry.teamName} 추가 편입 (신규 ${res.addedCount}경기 생성)`,
         });
-        Alert.alert(
+        notify(
           '조 편입 완료',
           `기존 경기 기록은 유지하고 신규 매치 ${res.addedCount}경기만 추가했습니다.`
         );
       } else if (walkInMode === 'fill_bye') {
         const matchIdx = selectedTargetId ?? openByeSlots[0]?.idx;
         if (matchIdx === undefined) {
-          Alert.alert('투입 불가', '비어있는 본선 부전승(BYE) 슬롯이 없습니다.');
+          notify('투입 불가', '비어있는 본선 부전승(BYE) 슬롯이 없습니다.');
           return;
         }
         const res = fillKnockoutByeSlot(
@@ -262,79 +314,174 @@ export default function DayOfExceptionModal({
           newEntry,
           structure?.teamConfig?.formatId
         );
-        if (!res.ok) return Alert.alert('처리 불가', res.error);
+        if (!res.ok) return notify('처리 불가', res.error);
 
         await commitChanges({
           nextRounds: res.rounds,
           logAction: 'WALKIN_FILL_BYE',
           logDetail: `본선 1라운드 ${matchIdx + 1}경기 BYE 슬롯에 ${newEntry.teamName} 투입`,
         });
-        Alert.alert('부전승 슬롯 투입 완료', '본선 1라운드 경기가 정상 생성되었습니다.');
+        notify('부전승 슬롯 투입 완료', '본선 1라운드 경기가 정상 생성되었습니다.');
       }
 
       setWalkInName('');
       setWalkInClub('');
       setSelectedTargetId(null);
     } catch (err) {
-      Alert.alert('저장 오류', err.message);
+      notify('저장 오류', err.message);
     }
   };
 
   const selectedRosterTeam = allEntries.find((e) => e.id === (rosterTeamId || allEntries[0]?.id));
 
   const handleReplaceMember = async () => {
-    if (!selectedRosterTeam || !subPlayerName.trim()) {
-      Alert.alert('확인', '교체 투입할 선수 성명을 입력해 주세요.');
+    const cleanSub = subPlayerName.trim();
+    if (!selectedRosterTeam || !cleanSub) {
+      notify('확인', '교체 투입할 선수 성명을 입력해 주세요.');
+      return;
+    }
+    if (hasDecimalGradeError(cleanSub)) {
+      notify('입력 오류', '선수 성명/부수에 소수점은 입력할 수 없습니다.');
       return;
     }
 
+    const formattedSub = formatShortPlayerName(cleanSub, subPlayerGrade, subPlayerPm);
     const updatedMembers = (selectedRosterTeam.members || []).map((m, idx) =>
       idx === replaceMemberIdx
-        ? { ...m, name: subPlayerName.trim(), grade: subPlayerGrade }
+        ? {
+            ...m,
+            name: formattedSub,
+            realName: cleanSub,
+            grade: subPlayerGrade,
+            gradePlus: subPlayerPm === '+',
+            plusMinus: subPlayerPm,
+          }
         : m
     );
 
     const check = validateTeamEntry(updatedMembers, structure);
     const executeSave = async () => {
-      const nextGroups = groups.map((g) => ({
-        ...g,
-        entries: g.entries.map((e) =>
-          e.id === selectedRosterTeam.id
-            ? { ...e, members: updatedMembers, gradeSum: check.gradeSum }
-            : e
-        ),
-      }));
+      try {
+        const nextGroups = groups.map((g) => ({
+          ...g,
+          entries: g.entries.map((e) =>
+            e.id === selectedRosterTeam.id
+              ? { ...e, members: updatedMembers, gradeSum: check.gradeSum }
+              : e
+          ),
+        }));
 
-      await commitChanges({
-        nextGroups,
-        logAction: 'TEAM_ROSTER_SUB',
-        logDetail: `${selectedRosterTeam.teamName} ${replaceMemberIdx + 1}번 선수 -> ${subPlayerName.trim()}(${getGradeLabel(subPlayerGrade)}) 교체`,
-      });
-      setSubPlayerName('');
-      Alert.alert('팀원 교체 완료', '대진표 변동 없이 팀원 명단이 갱신되었습니다.');
+        await commitChanges({
+          nextGroups,
+          logAction: 'TEAM_ROSTER_SUB',
+          logDetail: `${selectedRosterTeam.teamName} ${replaceMemberIdx + 1}번 선수 -> ${formattedSub}(${getGradeLabel(subPlayerGrade, subPlayerPm)}) 교체`,
+        });
+        setSubPlayerName('');
+        notify('팀원 교체 완료', '대진표 변동 없이 팀원 명단이 갱신되었습니다.');
+      } catch (err) {
+        notify('저장 오류', err?.message || '팀원 교체 중 오류가 발생했습니다.');
+      }
     };
 
     if (!check.isValid) {
-      Alert.alert(
+      askConfirm(
         '부수 합산 기준 초과 경고',
         `${check.errors.join('\n')}\n\n운영자 권한으로 강제 교체하시겠습니까?`,
-        [
-          { text: '취소', style: 'cancel' },
-          { text: '관리자 강제 승인', style: 'destructive', onPress: executeSave },
-        ]
+        executeSave
       );
       return;
     }
     await executeSave();
   };
 
+  // ===== 부수 정정 탭 로직 =====
+  const selectedGradeTeam = allEntries.find((e) => e.id === (gradeTeamId || allEntries[0]?.id));
+  const selectedGradeMember =
+    selectedGradeTeam && Array.isArray(selectedGradeTeam.members)
+      ? selectedGradeTeam.members[gradeMemberIdx] || selectedGradeTeam.members[0] || null
+      : null;
+
+  const selectMemberForGradeFix = (team, idx) => {
+    setGradeTeamId(team.id);
+    setGradeMemberIdx(idx);
+    const mem = (team.members || [])[idx];
+    if (mem) {
+      const parsed = splitPlayerNameAndGrade(mem.name || mem.realName, mem.grade);
+      setNewGradeVal(
+        mem.grade !== null && mem.grade !== undefined && mem.grade !== ''
+          ? Number(mem.grade)
+          : parsed.grade ?? 6
+      );
+      setNewGradePm(mem.plusMinus || (mem.gradePlus ? '+' : parsed.plusMinus || ''));
+    }
+  };
+
+  const gradeFixTeamValidation = useMemo(() => {
+    if (!isTeamEvent || !selectedGradeTeam || !selectedGradeMember) return null;
+    const simulated = (selectedGradeTeam.members || []).map((m, idx) =>
+      idx === gradeMemberIdx
+        ? { ...m, grade: newGradeVal, gradePlus: newGradePm === '+', plusMinus: newGradePm }
+        : m
+    );
+    return validateTeamEntry(simulated, structure);
+  }, [isTeamEvent, selectedGradeTeam, selectedGradeMember, gradeMemberIdx, newGradeVal, newGradePm, structure]);
+
+  const handleApplyGradeCorrection = () => {
+    if (savingGrade || !selectedGradeTeam || !selectedGradeMember) return;
+    const parsedOld = splitPlayerNameAndGrade(selectedGradeMember.name || selectedGradeMember.realName, selectedGradeMember.grade);
+    const cleanReal = String(selectedGradeMember.realName || parsedOld.realName || selectedGradeMember.name || '').trim();
+    const previewNew = formatShortPlayerName(cleanReal, newGradeVal, newGradePm);
+
+    const warnTxt =
+      gradeFixTeamValidation && !gradeFixTeamValidation.isValid
+        ? `\n\n⚠️ [주의] 정정 후 팀 기준 초과:\n${gradeFixTeamValidation.errors.join('\n')}`
+        : '';
+
+    askConfirm(
+      '경기 중 부수 정정 확인',
+      `[${selectedGradeTeam.teamName}] ${selectedGradeMember.name} → ${previewNew}\n진행 중인 점수는 유지되며 선수 DB·조배정·대진표·현황판에 일괄 반영됩니다.${warnTxt}\n\n정정을 적용할까요?`,
+      async () => {
+        setSavingGrade(true);
+        try {
+          const res = await syncPlayerGradeCorrectionAcrossTournament({
+            db,
+            tournamentId,
+            structure,
+            oldDisplayName: selectedGradeMember.name,
+            realName: cleanReal,
+            playerId: selectedGradeMember.playerId || null,
+            teamId: selectedGradeTeam.id,
+            memberIdx: gradeMemberIdx,
+            newGrade: newGradeVal,
+            newPlusMinus: newGradePm,
+            reason: gradeReason.trim() || '부수 이의 제기 정정',
+            actorName,
+            syncGlobalDb: true,
+          });
+          const warnMsg =
+            res.gradeSumWarnings?.length > 0
+              ? `\n\n⚠️ ${res.gradeSumWarnings.join('\n')}`
+              : '';
+          notify(
+            '부수 정정 완료',
+            `${res.oldDisplayName} → ${res.newDisplayName}\n반영 영역: ${res.updatedAreas.join(', ') || '완료'}${warnMsg}`
+          );
+        } catch (err) {
+          notify('부수 정정 오류', err?.message || '부수 정정 중 오류가 발생했습니다.');
+        } finally {
+          setSavingGrade(false);
+        }
+      }
+    );
+  };
+
   return (
-    <Modal visible={visible} animationType="slide" transparent>
+    <Modal visible={visible} animationType="slide" transparent onRequestClose={onClose}>
       <View style={styles.backdrop}>
         <View style={styles.sheet}>
           <View style={styles.header}>
-            <View>
-              <Text style={styles.title}>대회 당일 현장 예외 처리</Text>
+            <View style={{ flex: 1 }}>
+              <Text style={styles.title}>대회 당일 현장 예외 · 부수 정정</Text>
               <Text style={styles.sub}>{structure?.name} · 기존 대진표 무파괴 모드</Text>
             </View>
             <TouchableOpacity onPress={onClose} style={styles.closeBtn}>
@@ -348,7 +495,7 @@ export default function DayOfExceptionModal({
               onPress={() => setTab('withdraw')}
             >
               <Text style={[styles.tabText, tab === 'withdraw' && styles.tabTextActive]}>
-                기권 / 부전승
+                기권/부전승
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
@@ -356,7 +503,7 @@ export default function DayOfExceptionModal({
               onPress={() => setTab('walkin')}
             >
               <Text style={[styles.tabText, tab === 'walkin' && styles.tabTextActive]}>
-                현장 추가 등록
+                현장추가
               </Text>
             </TouchableOpacity>
             {isTeamEvent && (
@@ -365,13 +512,28 @@ export default function DayOfExceptionModal({
                 onPress={() => setTab('roster')}
               >
                 <Text style={[styles.tabText, tab === 'roster' && styles.tabTextActive]}>
-                  팀원 대타 교체
+                  팀원교체
+                </Text>
+              </TouchableOpacity>
+            )}
+            {isTeamEvent && (
+              <TouchableOpacity
+                style={[styles.tab, tab === 'grade' && styles.tabActive]}
+                onPress={() => {
+                  setTab('grade');
+                  if (!gradeTeamId && allEntries[0]) {
+                    selectMemberForGradeFix(allEntries[0], 0);
+                  }
+                }}
+              >
+                <Text style={[styles.tabText, tab === 'grade' && styles.tabTextActive]}>
+                  부수 정정
                 </Text>
               </TouchableOpacity>
             )}
           </View>
 
-          <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 30 }}>
+          <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: 30 }} keyboardShouldPersistTaps="handled">
             {tab === 'withdraw' && (
               <>
                 <Text style={styles.label}>기권 처리 기준 선택</Text>
@@ -465,8 +627,8 @@ export default function DayOfExceptionModal({
                 />
 
                 <View style={styles.stepperRow}>
-                  <Text style={styles.label}>부수: {getGradeLabel(walkInGrade)}</Text>
-                  <View style={{ flexDirection: 'row', gap: 8 }}>
+                  <Text style={styles.label}>정수 부수: {getGradeLabel(walkInGrade, walkInPm)}</Text>
+                  <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
                     <TouchableOpacity
                       style={styles.stepBtn}
                       onPress={() => setWalkInGrade((g) => Math.max(0, g - 1))}
@@ -479,6 +641,15 @@ export default function DayOfExceptionModal({
                     >
                       <Text style={styles.stepTxt}>+</Text>
                     </TouchableOpacity>
+                    {PM_OPTIONS.map((opt) => (
+                      <TouchableOpacity
+                        key={`wi-pm-${opt.val}`}
+                        style={[styles.pmBtn, walkInPm === opt.val && styles.pmBtnActive]}
+                        onPress={() => setWalkInPm(opt.val)}
+                      >
+                        <Text style={[styles.pmTxt, walkInPm === opt.val && { color: '#FFF' }]}>{opt.label}</Text>
+                      </TouchableOpacity>
+                    ))}
                   </View>
                 </View>
 
@@ -582,7 +753,7 @@ export default function DayOfExceptionModal({
                         onPress={() => setReplaceMemberIdx(idx)}
                       >
                         <Text style={styles.rowTitle}>
-                          {idx + 1}번 선수: {m.name} ({getGradeLabel(m.grade)})
+                          {idx + 1}번 선수: {m.name} ({getGradeLabel(m.grade, m.plusMinus || (m.gradePlus ? '+' : ''))})
                         </Text>
                       </TouchableOpacity>
                     ))}
@@ -595,8 +766,8 @@ export default function DayOfExceptionModal({
                       onChangeText={setSubPlayerName}
                     />
                     <View style={styles.stepperRow}>
-                      <Text style={styles.label}>대타 부수: {getGradeLabel(subPlayerGrade)}</Text>
-                      <View style={{ flexDirection: 'row', gap: 8 }}>
+                      <Text style={styles.label}>대타 부수: {getGradeLabel(subPlayerGrade, subPlayerPm)}</Text>
+                      <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
                         <TouchableOpacity
                           style={styles.stepBtn}
                           onPress={() => setSubPlayerGrade((g) => Math.max(0, g - 1))}
@@ -609,12 +780,135 @@ export default function DayOfExceptionModal({
                         >
                           <Text style={styles.stepTxt}>+</Text>
                         </TouchableOpacity>
+                        {PM_OPTIONS.map((opt) => (
+                          <TouchableOpacity
+                            key={`sub-pm-${opt.val}`}
+                            style={[styles.pmBtn, subPlayerPm === opt.val && styles.pmBtnActive]}
+                            onPress={() => setSubPlayerPm(opt.val)}
+                          >
+                            <Text style={[styles.pmTxt, subPlayerPm === opt.val && { color: '#FFF' }]}>{opt.label}</Text>
+                          </TouchableOpacity>
+                        ))}
                       </View>
                     </View>
 
                     <TouchableOpacity style={styles.submitBtn} onPress={handleReplaceMember}>
                       <Text style={styles.submitText}>팀원 교체 및 부수 합산 검증</Text>
                     </TouchableOpacity>
+                  </>
+                )}
+              </>
+            )}
+
+            {tab === 'grade' && isTeamEvent && (
+              <>
+                <Text style={styles.infoNote}>
+                  경기 진행 중 부수 이의가 제기된 선수의 부수(정수 + 선택적 + / -)를 수정하면, 진행 중인 점수를 유지한 채 선수 DB·조배정·오더·본선 대진표·현황판에 일괄 반영됩니다.
+                </Text>
+
+                <Text style={styles.label}>1. 대상 팀 선택</Text>
+                <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
+                  {allEntries.map((t) => {
+                    const active = selectedGradeTeam?.id === t.id;
+                    return (
+                      <TouchableOpacity
+                        key={`gt-${t.id}`}
+                        style={[styles.pill, active && styles.chipActive]}
+                        onPress={() => selectMemberForGradeFix(t, 0)}
+                      >
+                        <Text style={[styles.chipText, active && styles.chipTextActive]}>
+                          [{t.groupName}] {t.teamName}
+                        </Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </ScrollView>
+
+                {selectedGradeTeam && (
+                  <>
+                    <Text style={styles.label}>2. 부수 정정 대상 선수 선택</Text>
+                    {(selectedGradeTeam.members || []).map((m, idx) => (
+                      <TouchableOpacity
+                        key={`gm-${idx}`}
+                        style={[styles.selectCard, gradeMemberIdx === idx && styles.selectCardActive]}
+                        onPress={() => selectMemberForGradeFix(selectedGradeTeam, idx)}
+                      >
+                        <Text style={styles.rowTitle}>
+                          {idx + 1}번 선수: {m.name} (현재 {getGradeLabel(m.grade, m.plusMinus || (m.gradePlus ? '+' : ''))})
+                        </Text>
+                      </TouchableOpacity>
+                    ))}
+
+                    {selectedGradeMember && (
+                      <>
+                        <Text style={[styles.label, { marginTop: 10 }]}>
+                          3. 변경할 부수 선택 (정수 · 소수점 불가)
+                        </Text>
+                        <View style={styles.stepperRow}>
+                          <Text style={styles.label}>
+                            새 부수: {getGradeLabel(newGradeVal, newGradePm)}
+                          </Text>
+                          <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
+                            <TouchableOpacity
+                              style={styles.stepBtn}
+                              onPress={() => setNewGradeVal((g) => Math.max(0, g - 1))}
+                            >
+                              <Text style={styles.stepTxt}>-</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={styles.stepBtn}
+                              onPress={() => setNewGradeVal((g) => Math.min(MAX_GRADE, g + 1))}
+                            >
+                              <Text style={styles.stepTxt}>+</Text>
+                            </TouchableOpacity>
+                            {PM_OPTIONS.map((opt) => (
+                              <TouchableOpacity
+                                key={`fix-pm-${opt.val}`}
+                                style={[styles.pmBtn, newGradePm === opt.val && styles.pmBtnActive]}
+                                onPress={() => setNewGradePm(opt.val)}
+                              >
+                                <Text style={[styles.pmTxt, newGradePm === opt.val && { color: '#FFF' }]}>{opt.label}</Text>
+                              </TouchableOpacity>
+                            ))}
+                          </View>
+                        </View>
+
+                        {gradeFixTeamValidation && (
+                          <View
+                            style={[
+                              styles.validBanner,
+                              gradeFixTeamValidation.isValid ? styles.validOk : styles.validFail,
+                            ]}
+                          >
+                            <Text style={{ fontSize: 12.5, fontWeight: '700', color: gradeFixTeamValidation.isValid ? '#166534' : '#B91C1C' }}>
+                              정정 후 팀 부수 합산: {gradeFixTeamValidation.gradeSum}부 —{' '}
+                              {gradeFixTeamValidation.isValid ? '부서 기준 충족' : '부서 기준 초과/미달 경고'}
+                            </Text>
+                            {gradeFixTeamValidation.errors.map((e, i) => (
+                              <Text key={i} style={{ fontSize: 11.5, color: '#B91C1C', marginTop: 3 }}>• {e}</Text>
+                            ))}
+                          </View>
+                        )}
+
+                        <Text style={[styles.label, { marginTop: 8 }]}>4. 정정 사유 (감사 로그 기록)</Text>
+                        <TextInput
+                          style={styles.input}
+                          placeholder="예: 부수 이의 제기 정정 (실제 5부 확인)"
+                          value={gradeReason}
+                          onChangeText={setGradeReason}
+                        />
+
+                        <TouchableOpacity
+                          disabled={savingGrade}
+                          style={[styles.submitBtn, savingGrade && { opacity: 0.6 }]}
+                          onPress={handleApplyGradeCorrection}
+                        >
+                          <Text style={styles.submitText}>
+                            {savingGrade ? '일괄 반영 중...' : '부수 정정 및 대진표 일괄 반영'}
+                          </Text>
+                        </TouchableOpacity>
+                      </>
+                    )}
                   </>
                 )}
               </>
@@ -637,9 +931,10 @@ const styles = StyleSheet.create({
   tabRow: { flexDirection: 'row', borderBottomWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#F8FAFC' },
   tab: { flex: 1, paddingVertical: 11, alignItems: 'center', borderBottomWidth: 2, borderColor: 'transparent' },
   tabActive: { borderColor: '#1D4ED8', backgroundColor: '#FFF' },
-  tabText: { fontSize: 13, fontWeight: '600', color: '#64748B' },
+  tabText: { fontSize: 12.5, fontWeight: '600', color: '#64748B' },
   tabTextActive: { color: '#1D4ED8', fontWeight: '700' },
   label: { fontSize: 13, fontWeight: '700', color: '#1E293B', marginBottom: 6 },
+  infoNote: { fontSize: 12, color: '#1E40AF', backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#BFDBFE', padding: 10, borderRadius: 8, marginBottom: 12, lineHeight: 18 },
   chipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 12 },
   chip: { flex: 1, minWidth: 100, paddingVertical: 8, paddingHorizontal: 8, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E0', alignItems: 'center', backgroundColor: '#FFF' },
   pill: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 16, borderWidth: 1, borderColor: '#CBD5E0', marginRight: 6, backgroundColor: '#FFF' },
@@ -655,12 +950,18 @@ const styles = StyleSheet.create({
   restoreBtn: { backgroundColor: '#16A34A' },
   actionBtnText: { color: '#FFF', fontSize: 12, fontWeight: '700' },
   input: { borderWidth: 1, borderColor: '#CBD5E0', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 8, marginBottom: 8, backgroundColor: '#FFF' },
-  stepperRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginVertical: 6 },
+  stepperRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginVertical: 6, flexWrap: 'wrap', gap: 6 },
   stepBtn: { width: 32, height: 32, borderRadius: 6, backgroundColor: '#E2E8F0', justifyContent: 'center', alignItems: 'center' },
   stepTxt: { fontSize: 16, fontWeight: '700' },
+  pmBtn: { paddingHorizontal: 8, paddingVertical: 6, borderRadius: 6, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC' },
+  pmBtnActive: { backgroundColor: '#1D4ED8', borderColor: '#1D4ED8' },
+  pmTxt: { fontSize: 11.5, fontWeight: '700', color: '#334155' },
   selectCard: { padding: 10, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E0', marginBottom: 6, backgroundColor: '#FFF' },
   selectCardActive: { borderColor: '#2563EB', backgroundColor: '#EFF6FF' },
   warnText: { fontSize: 12, color: '#B45309', backgroundColor: '#FEF3C7', padding: 10, borderRadius: 8, marginBottom: 8 },
+  validBanner: { padding: 10, borderRadius: 8, borderWidth: 1, marginVertical: 8 },
+  validOk: { backgroundColor: '#DCFCE7', borderColor: '#22C55E' },
+  validFail: { backgroundColor: '#FEE2E2', borderColor: '#EF4444' },
   submitBtn: { backgroundColor: '#1D4ED8', paddingVertical: 13, borderRadius: 10, alignItems: 'center', marginTop: 12 },
   submitText: { color: '#FFF', fontSize: 15, fontWeight: '700' },
 });

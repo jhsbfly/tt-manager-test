@@ -110,6 +110,131 @@ export function computeDdayLabel(dateStr) {
   return null;
 }
 
+// ==========================================
+// ⏱️ 서버 시각 오프셋 보정 (0 Firestore 읽기 — HTTP Date 헤더 기반 기기 시계 오차 보정)
+// ==========================================
+let _serverTimeOffsetMs = 0;
+
+export function getServerNowMs() {
+  return Date.now() + _serverTimeOffsetMs;
+}
+
+export function setServerTimeOffsetMs(offsetMs) {
+  const n = Number(offsetMs);
+  if (!Number.isNaN(n) && Number.isFinite(n)) {
+    _serverTimeOffsetMs = Math.abs(n) > 5000 ? Math.round(n) : 0;
+  }
+}
+
+export function getServerTimeOffsetMs() {
+  return _serverTimeOffsetMs;
+}
+
+export async function syncServerTimeOffset() {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || typeof fetch !== 'function') {
+    return _serverTimeOffsetMs;
+  }
+  try {
+    const t0 = Date.now();
+    const res = await fetch(`${window.location.origin}/?ts=${t0}`, {
+      method: 'HEAD',
+      cache: 'no-store'
+    });
+    const t1 = Date.now();
+    const dateHdr = res.headers?.get?.('date');
+    if (dateHdr) {
+      const serverMs = Date.parse(dateHdr);
+      if (!Number.isNaN(serverMs)) {
+        const midpoint = Math.round((t0 + t1) / 2);
+        setServerTimeOffsetMs(serverMs - midpoint);
+      }
+    }
+  } catch (_) {}
+  return _serverTimeOffsetMs;
+}
+
+// Firestore Timestamp / 직렬화 객체({seconds}) / 숫자 / 문자열 통합 ms 변환
+export function toSafeMs(val) {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (typeof val?.toMillis === 'function') return val.toMillis();
+  if (typeof val?.seconds === 'number') return val.seconds * 1000;
+  if (typeof val?._seconds === 'number') return val._seconds * 1000;
+  const parsed = Date.parse(val);
+  return Number.isNaN(parsed) ? null : parsed;
+}
+
+// ==========================================
+// 🌐 카카오톡 · 네이버 · 밴드 등 인앱 브라우저 감지 및 외부 브라우저 전환
+// ==========================================
+export function detectInAppBrowser() {
+  if (Platform.OS !== 'web' || typeof navigator === 'undefined') {
+    return { isInApp: false, appName: '', isKakao: false, isAndroid: false, isIOS: false };
+  }
+  const ua = navigator.userAgent || '';
+  const isAndroid = /Android/i.test(ua);
+  const isIOS =
+    /iPhone|iPad|iPod/i.test(ua) ||
+    (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const isKakao = /KAKAOTALK/i.test(ua);
+  const isNaver = /NAVER\(|NAVER;/i.test(ua);
+  const isBand = /BAND\//i.test(ua);
+  const isLine = /Line\//i.test(ua);
+  const isInstagram = /Instagram/i.test(ua);
+  const isFacebook = /FBAN|FBAV/i.test(ua);
+
+  const isInApp = isKakao || isNaver || isBand || isLine || isInstagram || isFacebook;
+  const appName = isKakao
+    ? '카카오톡'
+    : isNaver
+    ? '네이버'
+    : isBand
+    ? '네이버 밴드'
+    : isLine
+    ? '라인'
+    : isInstagram
+    ? '인스타그램'
+    : isFacebook
+    ? '페이스북'
+    : '';
+
+  return { isInApp, appName, isKakao, isNaver, isBand, isAndroid, isIOS };
+}
+
+export function openInExternalBrowser(targetUrl = '') {
+  if (Platform.OS !== 'web' || typeof window === 'undefined') {
+    return { opened: false, needsManualGuide: false };
+  }
+  const url = targetUrl || window.location.href;
+  const info = detectInAppBrowser();
+
+  try {
+    // 1) 카카오톡: 공식 외부 브라우저 열기 스킴 (Android & iOS 공통 즉시 동작)
+    if (info.isKakao) {
+      window.location.href = `kakaotalk://web/openExternal?url=${encodeURIComponent(url)}`;
+      return { opened: true, method: 'kakao', needsManualGuide: false };
+    }
+
+    // 2) 안드로이드 기타 인앱 브라우저(네이버·밴드·인스타 등): Chrome Intent 전환
+    if (info.isAndroid) {
+      const stripped = url.replace(/^https?:\/\//i, '');
+      const scheme = /^http:\/\//i.test(url) ? 'http' : 'https';
+      window.location.href = `intent://${stripped}#Intent;scheme=${scheme};package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(url)};end`;
+      return { opened: true, method: 'android_intent', needsManualGuide: false };
+    }
+
+    // 3) iOS 네이버·밴드 등 기타 인앱 브라우저: 시스템 제약으로 우측 하단 Safari 열기 안내 필요
+    return {
+      opened: false,
+      method: 'ios_guide',
+      needsManualGuide: true,
+      appName: info.appName || '인앱 브라우저'
+    };
+  } catch (_) {
+    return { opened: false, method: 'fallback', needsManualGuide: true, appName: info.appName };
+  }
+}
+
 // Firestore 문서 ID 안전 변환 (부서명에 '/' 포함 시 경로 크래시 방지, 기존 한글/영문 부서명 100% 호환)
 export function toSafeDocId(raw) {
   const str = String(raw || 'default').trim();
@@ -508,9 +633,150 @@ export const PLAYER_GRADES = [
   }))
 ];
 
+// 소수점 부수 입력 오류 감지 (공개 부수는 선수부 또는 1~15 정수 + 선택적 +/- 만 허용)
+export function hasDecimalGradeError(raw) {
+  const s = String(raw ?? '').trim();
+  if (!s) return false;
+  return /\d+\.\d+/.test(s);
+}
+
+// 공개 부수 엄격 검증 파서 (선수부=0 또는 정수 1~15, 선택: '+' | '-' | '')
+export function parseStrictPublicGrade(raw, { required = true } = {}) {
+  const s = String(raw ?? '').trim();
+  if (!s) {
+    if (required) {
+      return {
+        ok: false,
+        grade: null,
+        plusMinus: '',
+        error: '부수를 반드시 선택하거나 입력해 주세요. (선수부 또는 1~15 정수)'
+      };
+    }
+    return { ok: true, grade: null, plusMinus: '', error: '' };
+  }
+
+  if (hasDecimalGradeError(s)) {
+    return {
+      ok: false,
+      grade: null,
+      plusMinus: '',
+      error: '부수에는 소수점(예: 7.2)을 입력할 수 없습니다. 선수부 또는 1~15 정수와 + / - 만 입력해 주세요.'
+    };
+  }
+
+  const proMatch = s.match(/^선(?:수부?)?\s*([+-])?$/);
+  if (proMatch) {
+    return { ok: true, grade: 0, plusMinus: proMatch[1] || '', error: '' };
+  }
+
+  const numMatch = s.match(/^(\d{1,2})\s*([+-])?\s*부?\s*([+-])?$/);
+  if (numMatch) {
+    const g = parseInt(numMatch[1], 10);
+    if (g >= 0 && g <= 15) {
+      const pm = numMatch[2] || numMatch[3] || '';
+      return { ok: true, grade: g, plusMinus: pm, error: '' };
+    }
+    return {
+      ok: false,
+      grade: null,
+      plusMinus: '',
+      error: '부수는 선수부(0) 또는 1부~15부 사이의 정수만 입력할 수 있습니다.'
+    };
+  }
+
+  return {
+    ok: false,
+    grade: null,
+    plusMinus: '',
+    error: '올바른 부수 형식이 아닙니다. 선수부 또는 1~15 정수(+ / - 선택)를 입력해 주세요.'
+  };
+}
+
+// 공용 순수 성명 추출기 (PinSelfLoginModal · teamPermissionUtils · App.js · 신청서 단일 기준)
+export function stripGradeSuffix(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  return s
+    .replace(/\((?:선수부|선|\d{1,2})(?:[+-]?부?|부?[+-]?)(?:·[^)]+)?\)\s*$/g, '')
+    .replace(/\s*\d{1,2}[+-]?$/g, '')
+    .replace(/^\d{1,2}[+-]?\s*/g, '')
+    .replace(/\s+/g, '')
+    .trim()
+    .toLowerCase();
+}
+
+// 선수 고유 ID 생성 / 보장 (동명이인 내부 식별용)
+export function generatePlayerId() {
+  return `p_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+}
+
+export function ensurePlayerId(record) {
+  if (record && typeof record === 'object') {
+    if (record.playerId) return String(record.playerId);
+    if (record.id) return String(record.id);
+  }
+  return generatePlayerId();
+}
+
+// 동명이인(동일 성명 + 동일 부수) 자동 구분 표기 맵 생성
+// - 1명이면 그대로 '홍길동(6)'
+// - 2명 이상이면 동호회 약칭 병기 '홍길동(6·청마)', 동호회까지 같으면 '홍길동A(6)' / '홍길동B(6)'
+export function buildHomonymDisplayMap(entries = []) {
+  const buckets = {};
+  (entries || []).forEach((item, idx) => {
+    const parsed = splitPlayerNameAndGrade(item?.name || item?.realName || '', item?.grade);
+    const pureName = (item?.realName || parsed.realName || '').trim();
+    const gKey = parsed.grade !== null ? String(parsed.grade) : 'none';
+    const key = `${pureName.replace(/\s+/g, '').toLowerCase()}__${gKey}`;
+    if (!buckets[key]) buckets[key] = [];
+    buckets[key].push({ item, idx, parsed, pureName });
+  });
+
+  const displayMap = {};
+  Object.values(buckets).forEach((list) => {
+    if (list.length <= 1) return;
+    const clubCounts = {};
+    list.forEach(({ item }) => {
+      const c = String(item?.club || item?.clubName || '').trim();
+      const shortClub =
+        !c || c === DEFAULT_CLUB_KEY || c === '기본동호회' || c === '기본클럽'
+          ? ''
+          : c.replace(/(탁구동호회|탁구클럽|동호회|클럽)$/g, '').trim().slice(0, 3) || c.slice(0, 3);
+      clubCounts[shortClub] = (clubCounts[shortClub] || 0) + 1;
+    });
+
+    const alphaSeq = {};
+    list.forEach(({ item, idx, parsed, pureName }) => {
+      const c = String(item?.club || item?.clubName || '').trim();
+      const shortClub =
+        !c || c === DEFAULT_CLUB_KEY || c === '기본동호회' || c === '기본클럽'
+          ? ''
+          : c.replace(/(탁구동호회|탁구클럽|동호회|클럽)$/g, '').trim().slice(0, 3) || c.slice(0, 3);
+      const pm = item?.plusMinus || (item?.gradePlus ? '+' : parsed.plusMinus || '');
+      const gShort =
+        parsed.grade === null ? '' : parsed.grade === 0 ? `선${pm}` : `${parsed.grade}${pm}`;
+      const idKey = item?.playerId || item?.id || `${pureName}_${idx}`;
+
+      if (shortClub && clubCounts[shortClub] === 1) {
+        displayMap[idKey] = gShort ? `${pureName}(${gShort}·${shortClub})` : `${pureName}(${shortClub})`;
+      } else {
+        const seq = alphaSeq[shortClub] || 0;
+        alphaSeq[shortClub] = seq + 1;
+        const letter = String.fromCharCode(65 + (seq % 26));
+        const suffix = shortClub ? `${shortClub}${letter}` : letter;
+        displayMap[idKey] = gShort ? `${pureName}(${gShort}·${suffix})` : `${pureName}(${suffix})`;
+      }
+    });
+  });
+
+  return displayMap;
+}
+
 // 기존 '박상일6', '조영임8+', '1홍길동', '박상일(6)', '홍길동(선수부)' 등 자동 분리
+// - 소수점 부수(예: '홍길동7.2') 포함 시 hasDecimalError: true 플래그 반환하여 입력 오류 차단 지원
 export function splitPlayerNameAndGrade(rawName, explicitGrade = null) {
   const raw = String(rawName || '').trim();
+  const hasDecimalError = hasDecimalGradeError(raw);
   let realName = raw;
   let grade =
     explicitGrade !== null && explicitGrade !== undefined && explicitGrade !== ''
@@ -518,17 +784,23 @@ export function splitPlayerNameAndGrade(rawName, explicitGrade = null) {
       : null;
   let plusMinus = '';
 
-  if (Number.isNaN(grade)) grade = null;
+  if (Number.isNaN(grade) || (grade !== null && !Number.isInteger(grade))) {
+    grade = null;
+  }
 
-  // 1) 괄호 형태: 박상일(6), 박상일(6부), 박상일(5+부), 박상일(5부+), 박상일(5+), 홍길동(선), 홍길동(선수부)
-  const parenMatch = raw.match(/^(.+?)\s*\(\s*(선수부|선|\d+)\s*([+-])?\s*부?\s*([+-])?\s*\)$/);
+  if (hasDecimalError) {
+    return { realName: raw, grade: null, plusMinus: '', hasDecimalError: true };
+  }
+
+  // 1) 괄호 형태: 박상일(6), 박상일(6부), 박상일(5+부), 박상일(5-), 박상일(6·청마), 홍길동(선), 홍길동(선수부)
+  const parenMatch = raw.match(/^(.+?)\s*\(\s*(선수부|선|\d{1,2})\s*([+-])?\s*부?\s*([+-])?(?:·[^)]+)?\s*\)$/);
   if (parenMatch) {
     realName = parenMatch[1].trim();
     if (grade === null) {
       grade = parenMatch[2].includes('선') ? 0 : Math.min(15, parseInt(parenMatch[2], 10));
     }
     plusMinus = parenMatch[3] || parenMatch[4] || '';
-    return { realName, grade, plusMinus };
+    return { realName, grade, plusMinus, hasDecimalError: false };
   }
 
   // 2) 뒤 숫자 형태: 박상일6, 조영임8+, 김철수10-
@@ -539,7 +811,7 @@ export function splitPlayerNameAndGrade(rawName, explicitGrade = null) {
       grade = Math.min(15, parseInt(suffixMatch[2], 10));
     }
     plusMinus = suffixMatch[3] || '';
-    return { realName, grade, plusMinus };
+    return { realName, grade, plusMinus, hasDecimalError: false };
   }
 
   // 3) 앞 숫자 형태: 1홍길동, 6박상일
@@ -550,10 +822,10 @@ export function splitPlayerNameAndGrade(rawName, explicitGrade = null) {
       grade = Math.min(15, parseInt(prefixMatch[1], 10));
     }
     plusMinus = prefixMatch[2] || '';
-    return { realName, grade, plusMinus };
+    return { realName, grade, plusMinus, hasDecimalError: false };
   }
 
-  return { realName, grade, plusMinus };
+  return { realName, grade, plusMinus, hasDecimalError: false };
 }
 
 // 대진표·리그표용 짧은 표기: 박상일(6), 김태민(5+), 홍길동(선)
@@ -588,12 +860,10 @@ export function formatPlayerDbLabel(playerOrName) {
       : parsed.grade;
   if (gVal === null || Number.isNaN(gVal)) return rName;
   const pm =
-    playerOrName.gradePlus === true
+    playerOrName.plusMinus === '+' || playerOrName.plusMinus === '-'
+      ? playerOrName.plusMinus
+      : playerOrName.gradePlus === true
       ? '+'
-      : playerOrName.gradePlus === false
-      ? ''
-      : playerOrName.plusMinus !== undefined
-      ? String(playerOrName.plusMinus || '')
       : parsed.plusMinus || '';
   const gLabel = gVal === 0 ? `선수부${pm}` : `${gVal}${pm}부`;
   return `${rName}(${gLabel})`;
@@ -626,7 +896,7 @@ export function isPlayerInMatch(match, playerName) {
 }
 
 // 개별 경기 점수 잠금 상태 계산 (운영자 수동 잠금 + 최초 입력 후 N분 자동 잠금 + 운영자 수동 잠금 해제)
-export function getMatchScoreLockState(match, lockMinutes = 5, nowMs = Date.now()) {
+export function getMatchScoreLockState(match, lockMinutes = 5, nowMs = getServerNowMs()) {
   if (!match) {
     return { isLocked: false, reason: null, remainingMs: 0, isManualUnlocked: false, isScored: false };
   }
@@ -642,14 +912,15 @@ export function getMatchScoreLockState(match, lockMinutes = 5, nowMs = Date.now(
   if (!isScored) {
     return { isLocked: false, reason: null, remainingMs: 0, isManualUnlocked: false, isScored: false };
   }
-  if (match.scoreManualUnlocked === true && !match.firstScoredAt) {
+  const firstMs = toSafeMs(match.firstScoredAt);
+  if (match.scoreManualUnlocked === true && !firstMs) {
     return { isLocked: false, reason: 'unlocked', remainingMs: 0, isManualUnlocked: true, isScored: true };
   }
   const mins = Number(lockMinutes);
   if (!mins || mins <= 0) {
     return { isLocked: false, reason: null, remainingMs: 0, isManualUnlocked: false, isScored: true };
   }
-  const anchor = Number(match.firstScoredAt || match.lastScoredAt || 0);
+  const anchor = firstMs || toSafeMs(match.lastScoredAt) || 0;
   if (!anchor) {
     return { isLocked: false, reason: null, remainingMs: 0, isManualUnlocked: false, isScored: true };
   }
@@ -690,7 +961,7 @@ export function canPlayerScoreMatch(match, authState, stage = 'any') {
   // 하이브리드 잠금 검증 (운영자 수동 잠금 또는 최초 점수 입력 후 N분 경과 시 자동 잠금)
   const lockMinutes =
     authState.selfScoreLockMinutes !== undefined ? authState.selfScoreLockMinutes : 5;
-  const lockState = getMatchScoreLockState(match, lockMinutes, authState.nowMs || Date.now());
+  const lockState = getMatchScoreLockState(match, lockMinutes, authState.nowMs || getServerNowMs());
   if (lockState.isLocked) return false;
 
   return true;
@@ -742,6 +1013,7 @@ export function normalizePlayerRecord(item) {
   const cleanPin = String(item?.pin || item?.scorerPin || '').replace(/[^0-9]/g, '').slice(0, 4);
 
   return {
+    playerId: item?.playerId ? String(item.playerId) : (item?.id ? String(item.id) : ''),
     name: finalName,
     realName: finalRealName,
     grade: finalGrade,
@@ -1213,7 +1485,9 @@ export function createDefaultTourneyDetails() {
     matchFormat: '',     // 경기 방식
     eligibility: '',     // 참가자격
     awards: '',          // 시상
-    posterImage: '',            // 대회 요강/포스터 이미지 Data URL
+    posterImage: '',            // (구버전 호환용) 대회 포스터 Data URL — 신규 대회는 assets/poster 서브컬렉션 저장
+    hasSeparatePoster: false,   // assets/poster 서브컬렉션 분리 저장 여부
+    guideLink: '',              // 구글 드라이브 등 외부 대회 요강 문서 링크
     attachmentNote: '',         // 추가 파일·안내 메모
     allowPlayerSelfScore: true, // 참가 선수 본인 출전 경기 점수 입력 허용 (전체 기본값)
     allowLeagueSelfScore: true, // 리그전 참가자 전체 본인 출전 경기 진행자 권한 ON/OFF
@@ -2416,7 +2690,23 @@ export const translations = {
     regEditClosedNoticeMsg: '신청 조회 및 수정·취소가 마감되었습니다. 변경 문의는 운영자에게 연락해 주세요.',
     regControlSavedMsg: '마감 설정이 저장되었습니다.',
     regControlSaveErr: '마감 설정 저장 중 오류가 발생했습니다: {msg}',
-    regDeadlineInvalidMsg: '날짜 형식을 확인해 주세요. (예: 2026-12-25 또는 2026-12-25 18:00)'
+    regDeadlineInvalidMsg: '날짜 형식을 확인해 주세요. (예: 2026-12-25 또는 2026-12-25 18:00)',
+    // --- v12 보안·정수부수·동명이인·외부브라우저·부수정정·입상포스터 ---
+    gradeRequiredErr: '성명과 부수(선수부 또는 1~15 정수)를 반드시 입력해 주세요.',
+    gradeDecimalErr: '부수에는 소수점(예: 7.2)을 입력할 수 없습니다. 선수부 또는 1~15 정수(+ / - 선택)만 입력해 주세요.',
+    inAppBannerTitle: '{app} 내부 브라우저로 접속하셨습니다',
+    inAppBannerDesc: 'PDF 저장·전광판 새 창·인쇄 기능을 원활히 사용하려면 외부 브라우저(Chrome/Safari)로 열어주세요.',
+    inAppOpenExternalBtn: '🌐 외부 브라우저로 열기',
+    inAppIosGuideTitle: 'Safari 외부 브라우저로 여는 방법',
+    inAppIosGuideMsg: '화면 우측 하단(또는 우측 상단)의 [공유 / ⋯] 버튼을 누른 뒤 [Safari로 열기]를 선택해 주세요.',
+    guideLinkLabel: '📎 대회 요강 · 문서 링크 (구글 드라이브 등)',
+    guideLinkPlaceholder: '예: https://drive.google.com/file/d/.../view',
+    guideLinkHelpBtn: '❓ 구글 드라이브 공유 방법',
+    guideLinkOpenBtn: '📄 대회 요강 문서 열기',
+    gradeCorrectionTab: '부수 정정',
+    nextRoundStartedBlockMsg: '이미 다음 라운드 경기가 진행되어 이전 라운드 결과를 변경할 수 없습니다.',
+    tieBreakerReasonBtn: '산출 근거 ?',
+    winnerPosterBtn: '🖼️ 입상 포스터(PNG)'
   },
   en: {
     appName: 'Table Tennis Live Manager',
@@ -3202,7 +3492,23 @@ export const translations = {
     regEditClosedNoticeMsg: 'Registration lookup, editing, and cancellation are closed. Please contact an operator for changes.',
     regControlSavedMsg: 'Closing settings saved.',
     regControlSaveErr: 'Failed to save closing settings: {msg}',
-    regDeadlineInvalidMsg: 'Please check the date format (e.g., 2026-12-25 or 2026-12-25 18:00).'
+    regDeadlineInvalidMsg: 'Please check the date format (e.g., 2026-12-25 or 2026-12-25 18:00).',
+    // --- v12 Security, Integer Grade, Homonyms, External Browser, Grade Correction, Winner Poster ---
+    gradeRequiredErr: 'Please enter both player name and division (Pro or integer 1–15).',
+    gradeDecimalErr: 'Decimal divisions (e.g., 7.2) are not allowed. Use Pro or integer 1–15 with optional +/-.',
+    inAppBannerTitle: 'Opened inside {app} in-app browser',
+    inAppBannerDesc: 'Open in Chrome or Safari for smooth PDF export, scoreboard popup, and printing.',
+    inAppOpenExternalBtn: '🌐 Open in Browser',
+    inAppIosGuideTitle: 'How to Open in Safari',
+    inAppIosGuideMsg: 'Tap the Share / Menu icon at the bottom or top right and select [Open in Safari].',
+    guideLinkLabel: '📎 Official Brochure / Document Link (Google Drive, etc.)',
+    guideLinkPlaceholder: 'e.g., https://drive.google.com/file/d/.../view',
+    guideLinkHelpBtn: '❓ Google Drive Guide',
+    guideLinkOpenBtn: '📄 Open Official Document',
+    gradeCorrectionTab: 'Fix Division',
+    nextRoundStartedBlockMsg: 'Cannot modify this match because the next round has already started.',
+    tieBreakerReasonBtn: 'Tie-break ?',
+    winnerPosterBtn: '🖼️ Podium Card (PNG)'
   }
 };
 

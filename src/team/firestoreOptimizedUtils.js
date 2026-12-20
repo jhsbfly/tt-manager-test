@@ -1,13 +1,17 @@
 // src/team/firestoreOptimizedUtils.js
-// v10-1 동시 입력 덮어쓰기 방지(runTransaction + matchesMap 부분 업데이트) & v9-1 잠금 트랜잭션 이중 검증
+// v12 동시 입력 덮어쓰기 방지(runTransaction + matchesMap 부분 업데이트)
+// - 기권·무효·부전승 매치 참가자 덮어쓰기 차단
+// - 본선 다음 라운드 진행 시 이전 라운드 수정 차단
+// - 서버 시각 오프셋(getServerNowMs) 적용
 
 import { doc, runTransaction, updateDoc, serverTimestamp } from 'firebase/firestore';
-import { applyKnockoutMatchResult } from './teamDivisionUtils';
+import { applyKnockoutMatchResult, isNextKnockoutRoundStarted } from './teamDivisionUtils';
 import {
   prepareMatchScoreSave,
   applyManualLockToMatch,
   DEFAULT_AUTO_LOCK_MINUTES,
 } from './teamLockUtils';
+import { getServerNowMs } from '../../appUtils';
 
 export const extractLeagueMatches = (leagueDocData) => {
   if (!leagueDocData) return [];
@@ -52,10 +56,18 @@ export const saveLeagueMatchWithTransaction = async ({
       tSnap.data()?.autoLockMinutes ??
       tSnap.data()?.details?.selfScoreLockMinutes ??
       autoLockMinutes;
-    const nowMs = Date.now();
+    const nowMs = getServerNowMs();
+
+    const guardProtectedMatch = (prevMatch) => {
+      if (!scope?.isAdmin && (prevMatch.isWalkover || prevMatch.isVoid || prevMatch.isBye)) {
+        throw new Error('운영자가 기권·무효·부전승 처리한 경기는 수정할 수 없습니다.');
+      }
+    };
 
     if (data.matchesMap && data.matchesMap[matchId]) {
       const prevMatch = data.matchesMap[matchId];
+      guardProtectedMatch(prevMatch);
+
       const finalMatch = prepareMatchScoreSave({
         prevMatch,
         nextMatch,
@@ -74,6 +86,7 @@ export const saveLeagueMatchWithTransaction = async ({
     const list = data.matches || [];
     const prevMatch = list.find((m) => m.matchId === matchId);
     if (!prevMatch) throw new Error('대상 경기를 찾을 수 없습니다.');
+    guardProtectedMatch(prevMatch);
 
     const finalMatch = prepareMatchScoreSave({
       prevMatch,
@@ -126,12 +139,27 @@ export const saveKnockoutMatchWithTransaction = async ({
     const prevMatch = rounds[roundIdx]?.matches?.[matchIdx];
     if (!prevMatch) throw new Error('대상 본선 경기를 찾을 수 없습니다.');
 
+    if (!scope?.isAdmin && (prevMatch.isWalkover || prevMatch.isVoid || prevMatch.isBye)) {
+      throw new Error('운영자가 기권·무효·부전승 처리한 경기는 수정할 수 없습니다.');
+    }
+
+    // 바로 다음 라운드 경기가 이미 진행되었다면 이전 라운드 결과 변경 차단
+    if (
+      prevMatch.winnerTeamId &&
+      prevMatch.winnerTeamId !== nextMatch?.winnerTeamId &&
+      isNextKnockoutRoundStarted(rounds, roundIdx, matchIdx)
+    ) {
+      const err = new Error('이미 다음 라운드 경기가 진행되어 이전 라운드 결과를 변경할 수 없습니다.');
+      err.code = 'NEXT_ROUND_STARTED';
+      throw err;
+    }
+
     const finalMatch = prepareMatchScoreSave({
       prevMatch,
       nextMatch,
       scope,
       autoLockMinutes: serverLockMinutes,
-      nowMs: Date.now(),
+      nowMs: getServerNowMs(),
     });
 
     const nextRounds = applyKnockoutMatchResult(

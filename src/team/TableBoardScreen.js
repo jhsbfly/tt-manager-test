@@ -393,8 +393,14 @@ export default function TableBoardScreen({
       } else {
         const init = fallbackInit();
         setBoardData(init);
-        if (canManage) {
-          setDoc(boardRef, sanitizeTableBoardForFirestore(init)).catch(() => {});
+        // 핵심 수정(3차 2-3): 오프라인 캐시 미스(fromCache)로 인한 기존 서버 구조도 덮어쓰기 원천 차단
+        if (canManage && !snap.metadata?.fromCache) {
+          runTransaction(db, async (tx) => {
+            const fresh = await tx.get(boardRef);
+            if (!fresh.exists()) {
+              tx.set(boardRef, sanitizeTableBoardForFirestore(init));
+            }
+          }).catch(() => {});
         }
       }
       setLoadingBoard(false);
@@ -529,14 +535,29 @@ export default function TableBoardScreen({
               );
           const next = mutatorFn(base);
           if (!next) return;
-          tx.set(
-            boardRef,
-            sanitizeTableBoardForFirestore({
-              ...next,
-              updatedAt: Date.now(),
-              updatedBy: actorName || '운영자',
-            })
-          );
+          const nowTs = Date.now();
+          const byName = actorName || '운영자';
+          if (snap.exists() && !canManage) {
+            tx.update(
+              boardRef,
+              sanitizeTableBoardForFirestore({
+                floors: next.floors || [],
+                globalQueue: next.globalQueue || [],
+                recentCalls: next.recentCalls || [],
+                updatedAt: nowTs,
+                updatedBy: byName,
+              })
+            );
+          } else {
+            tx.set(
+              boardRef,
+              sanitizeTableBoardForFirestore({
+                ...next,
+                updatedAt: nowTs,
+                updatedBy: byName,
+              })
+            );
+          }
         });
         return true;
       } catch (err) {
@@ -806,7 +827,12 @@ export default function TableBoardScreen({
       if (primaryCell.currentMatch?.matchKey) assignedKeys.delete(primaryCell.currentMatch.matchKey);
 
       const lastFin = primaryCell.currentMatch
-        ? { ...primaryCell.currentMatch, finishedAt: now }
+        ? {
+            ...primaryCell.currentMatch,
+            finishedAt: now,
+            _prevPairedCellId: primaryCell.pairedCellId || null,
+            _prevPairedTableLabel: primaryCell.pairedTableLabel || '',
+          }
         : primaryCell.lastFinishedMatch;
 
       // 1순위: 테이블(또는 2면 연동 조) 전용 대기열
@@ -928,6 +954,8 @@ export default function TableBoardScreen({
               currentMatch: c.lastFinishedMatch,
               startedAt: now,
               queue: pushedBackQueue,
+              pairedCellId: c.pairedCellId || c.lastFinishedMatch._prevPairedCellId || null,
+              pairedTableLabel: c.pairedTableLabel || c.lastFinishedMatch._prevPairedTableLabel || '',
               lastFinishedMatch: null,
             };
           }),
@@ -979,27 +1007,36 @@ export default function TableBoardScreen({
       let nextRecentCalls = [...(base.recentCalls || [])];
       const nextGlobalQueue = (base.globalQueue || []).filter((q) => q?.matchKey !== snap.matchKey);
 
-      const nextFloors = (base.floors || []).map((fl) => {
-        if (fl.floor !== floorNum) return fl;
-        return {
-          ...fl,
-          cells: (fl.cells || []).map((c) => {
-            if (c.cellId !== cellId) return c;
-            if (mode === 'now' || !c.currentMatch) {
-              nextRecentCalls = appendRecentCall(nextRecentCalls, c, fl, snap, now);
-              return {
-                ...c,
-                status: TABLE_STATUS.CALLING,
-                currentMatch: snap,
-                calledAt: now,
-                startedAt: null,
-              };
-            }
-            const nextQueue = [...(c.queue || []).filter((q) => q.matchKey !== snap.matchKey), snap];
-            return { ...c, queue: nextQueue };
-          }),
-        };
+      let detachedPartnerId = null;
+      (base.floors || []).forEach((fl) => {
+        (fl.cells || []).forEach((c) => {
+          if (c.cellId === cellId && c.pairedCellId) detachedPartnerId = c.pairedCellId;
+        });
       });
+
+      const nextFloors = (base.floors || []).map((fl) => ({
+        ...fl,
+        cells: (fl.cells || []).map((c) => {
+          if (detachedPartnerId && c.cellId === detachedPartnerId) {
+            return { ...c, pairedCellId: null, pairedTableLabel: '' };
+          }
+          if (fl.floor !== floorNum || c.cellId !== cellId) return c;
+          if (mode === 'now' || !c.currentMatch) {
+            nextRecentCalls = appendRecentCall(nextRecentCalls, c, fl, snap, now);
+            return {
+              ...c,
+              status: TABLE_STATUS.CALLING,
+              currentMatch: snap,
+              calledAt: now,
+              startedAt: null,
+              pairedCellId: null,
+              pairedTableLabel: '',
+            };
+          }
+          const nextQueue = [...(c.queue || []).filter((q) => q.matchKey !== snap.matchKey), snap];
+          return { ...c, queue: nextQueue };
+        }),
+      }));
 
       return {
         ...base,
@@ -1016,7 +1053,7 @@ export default function TableBoardScreen({
     const snaps = groupMatches.map(toMatchSnapshot);
     const snapKeySet = new Set(snaps.map((s) => s.matchKey));
 
-    await mutateBoard((base) => {
+    const ok = await mutateBoard((base) => {
       const now = Date.now();
       let nextRecentCalls = [...(base.recentCalls || [])];
       const nextGlobalQueue = (base.globalQueue || []).filter((q) => !snapKeySet.has(q?.matchKey));
@@ -1055,6 +1092,7 @@ export default function TableBoardScreen({
         recentCalls: nextRecentCalls,
       };
     });
+    if (!ok) return;
     setShowGroupEnqueueBox(false);
     notify('일괄 예약 완료', `${snaps.length}경기가 해당 테이블 순서에 배정되었습니다.`);
   };
@@ -1124,7 +1162,7 @@ export default function TableBoardScreen({
   const handleAutoAssignGroups = async (phase, tablesPerGroup) => {
     if (!canManage) return;
     let countRes = 0;
-    await mutateBoard((base) => {
+    const ok = await mutateBoard((base) => {
       const { nextBoard, assignedGroups } = autoAssignGroupsToTables({
         boardData: base,
         allMatches,
@@ -1135,6 +1173,7 @@ export default function TableBoardScreen({
       countRes = assignedGroups;
       return nextBoard;
     });
+    if (!ok) return;
     notify(
       '조별 자동 배정 완료',
       countRes > 0
@@ -1151,7 +1190,7 @@ export default function TableBoardScreen({
   const handleAutoFillAllIdle = async () => {
     if (!canManage) return;
     let countResult = 0;
-    await mutateBoard((base) => {
+    const ok = await mutateBoard((base) => {
       const { nextBoard, assignedCount } = autoFillIdleTables({
         boardData: base,
         allMatches,
@@ -1185,6 +1224,7 @@ export default function TableBoardScreen({
         globalQueue: remainingQueue,
       };
     });
+    if (!ok) return;
     notify(
       '자동 배정 완료',
       countResult > 0
@@ -1227,8 +1267,20 @@ export default function TableBoardScreen({
   // =========================================================
   // 구조도 편집 핸들러 (로컬 임시 편집 -> [완료] 저장 / [취소] 원복)
   // =========================================================
+  // 진행 중이거나 호출 중인 경기가 1건이라도 있으면 구조도 편집 잠금 (3차 3-2)
+  const activeMatchesOnBoardCount = summaryStats.playing + summaryStats.calling;
+  const isLayoutEditLocked = activeMatchesOnBoardCount > 0;
+
   const handleEnterLayoutEditMode = () => {
     if (!canManage || !boardData) return;
+    if (isLayoutEditLocked) {
+      notify(
+        '구조도 편집 잠금',
+        `현재 진행 중(${summaryStats.playing}) 또는 호출 중(${summaryStats.calling})인 경기가 총 ${activeMatchesOnBoardCount}건 있어 구조도를 편집할 수 없습니다.
+진행 중인 경기를 모두 마친 뒤(또는 테이블을 비운 뒤) 구조도를 수정해 주세요.`
+      );
+      return;
+    }
     setEditDraftBoard(JSON.parse(JSON.stringify(boardData)));
     setLayoutEditMode(true);
   };
@@ -1236,7 +1288,43 @@ export default function TableBoardScreen({
   const handleSaveLayoutEdit = async () => {
     if (!canManage) return;
     if (editDraftBoard) {
-      const ok = await mutateBoard(() => editDraftBoard);
+      const ok = await mutateBoard((latestBase) => {
+        // 저장 시점 서버 최신 진행 상태(currentMatch/queue/status) 보존 병합
+        const liveCellById = {};
+        (latestBase?.floors || []).forEach((fl) => {
+          (fl.cells || []).forEach((c) => {
+            if (c.type === CELL_TYPES.TABLE) liveCellById[c.cellId] = c;
+          });
+        });
+        const mergedFloors = (editDraftBoard.floors || []).map((fl) => ({
+          ...fl,
+          cells: (fl.cells || []).map((c) => {
+            if (c.type !== CELL_TYPES.TABLE) return c;
+            const live = liveCellById[c.cellId];
+            if (!live) return c;
+            return {
+              ...c,
+              status: live.status,
+              currentMatch: live.currentMatch,
+              calledAt: live.calledAt,
+              startedAt: live.startedAt,
+              queue: live.queue || [],
+              lastFinishedMatch: live.lastFinishedMatch || null,
+              pairedCellId: live.pairedCellId || null,
+              pairedTableLabel: live.pairedTableLabel || '',
+              assignedGroupKey: live.assignedGroupKey || '',
+              assignedGroupLabel: live.assignedGroupLabel || '',
+            };
+          }),
+        }));
+        return {
+          ...latestBase,
+          ...editDraftBoard,
+          floors: mergedFloors,
+          globalQueue: latestBase?.globalQueue || editDraftBoard.globalQueue || [],
+          recentCalls: latestBase?.recentCalls || editDraftBoard.recentCalls || [],
+        };
+      });
       if (!ok) return;
     }
     setEditDraftBoard(null);
@@ -1413,14 +1501,22 @@ export default function TableBoardScreen({
 
   const handleToggleTableDisabled = async (floorNum, cell) => {
     if (!canManage) return;
-    await mutateBoard((base) => ({
-      ...base,
-      floors: (base.floors || []).map((fl) => {
-        if (fl.floor !== floorNum) return fl;
-        return {
+    await mutateBoard((base) => {
+      let partnerId = null;
+      (base.floors || []).forEach((fl) => {
+        (fl.cells || []).forEach((c) => {
+          if (c.cellId === cell.cellId && c.pairedCellId) partnerId = c.pairedCellId;
+        });
+      });
+      return {
+        ...base,
+        floors: (base.floors || []).map((fl) => ({
           ...fl,
           cells: (fl.cells || []).map((c) => {
-            if (c.cellId !== cell.cellId) return c;
+            if (partnerId && c.cellId === partnerId) {
+              return { ...c, pairedCellId: null, pairedTableLabel: '' };
+            }
+            if (fl.floor !== floorNum || c.cellId !== cell.cellId) return c;
             const nextDisabled = c.status !== TABLE_STATUS.DISABLED;
             return {
               ...c,
@@ -1428,11 +1524,12 @@ export default function TableBoardScreen({
               currentMatch: nextDisabled ? null : c.currentMatch,
               calledAt: nextDisabled ? null : c.calledAt,
               startedAt: nextDisabled ? null : c.startedAt,
+              ...(nextDisabled ? { pairedCellId: null, pairedTableLabel: '' } : {}),
             };
           }),
-        };
-      }),
-    }));
+        })),
+      };
+    });
   };
 
   // 구장 프리셋 저장 / 불러오기
@@ -2207,10 +2304,20 @@ export default function TableBoardScreen({
                   </TouchableOpacity>
 
                   <TouchableOpacity
-                    style={styles.layoutEditBtn}
+                    style={[
+                      styles.layoutEditBtn,
+                      isLayoutEditLocked && { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1', opacity: 0.78 }
+                    ]}
                     onPress={handleEnterLayoutEditMode}
                   >
-                    <Text style={styles.layoutEditTxt}>📐 구조도 편집</Text>
+                    <Text
+                      style={[
+                        styles.layoutEditTxt,
+                        isLayoutEditLocked && { color: '#64748B' }
+                      ]}
+                    >
+                      {isLayoutEditLocked ? '🔒 구조도 편집 잠금' : '📐 구조도 편집'}
+                    </Text>
                   </TouchableOpacity>
 
                   <TouchableOpacity

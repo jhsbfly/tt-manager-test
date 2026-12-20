@@ -31,8 +31,13 @@ import {
   getEligibleDivisions,
   validateTeamEntry,
 } from './teamDivisionUtils';
+import { auth } from '../../firebaseConfig';
 import {
   DEFAULT_CLUB_KEY,
+  hasDecimalGradeError,
+  parseStrictPublicGrade,
+  stripGradeSuffix,
+  ensurePlayerId,
   normalizePlayerRecord,
   formatPlayerDbLabel,
   formatPlayerShortName,
@@ -60,22 +65,7 @@ const askConfirm = (title, msg, onYes) => {
   }
 };
 
-const normPure = (s) =>
-  String(s || '')
-    .replace(/\((선수부|선|\d+부?|\d+[+-]?)\)\s*$/g, '')
-    .replace(/\d+[+-]?$/g, '')
-    .replace(/\s+/g, '')
-    .trim()
-    .toLowerCase();
-
-const parseGradeInput = (raw, fallback = 6) => {
-  const s = String(raw ?? '').trim();
-  if (!s) return fallback;
-  if (s.includes('선')) return 0;
-  const num = parseInt(s.replace(/[^0-9]/g, ''), 10);
-  if (Number.isNaN(num)) return fallback;
-  return Math.max(0, Math.min(MAX_GRADE, num));
-};
+const normPure = (s) => stripGradeSuffix(s);
 
 export default function TournamentRegistrationScreen({
   db,
@@ -285,6 +275,7 @@ export default function TournamentRegistrationScreen({
   const [gender, setGender] = useState('male');
   const [grade, setGrade] = useState(6);
   const [gradePlus, setGradePlus] = useState(false);
+  const [gradePm, setGradePm] = useState('');
   const [gradeText, setGradeText] = useState('6');
   const [showApplicantSuggest, setShowApplicantSuggest] = useState(false);
 
@@ -332,9 +323,11 @@ export default function TournamentRegistrationScreen({
     setRealName(dbPlayer.realName || parsed.realName || dbPlayer.name);
     setClubName(dbPlayer.club && dbPlayer.club !== DEFAULT_CLUB_KEY && dbPlayer.club !== '기본클럽' && dbPlayer.club !== '기본동호회' ? dbPlayer.club : '');
     setGender(dbPlayer.gender === 'female' ? 'female' : 'male');
+    const resolvedPm = dbPlayer.plusMinus === '+' || dbPlayer.plusMinus === '-' ? dbPlayer.plusMinus : (isPlus ? '+' : '');
     setGrade(resolvedGrade);
-    setGradePlus(isPlus);
-    setGradeText(resolvedGrade === 0 ? `선수부${isPlus ? '+' : ''}` : `${resolvedGrade}${isPlus ? '+' : ''}`);
+    setGradePm(resolvedPm);
+    setGradePlus(resolvedPm === '+');
+    setGradeText(resolvedGrade === 0 ? `선수부${resolvedPm}` : `${resolvedGrade}${resolvedPm}`);
     if (dbPlayer.pin || dbPlayer.scorerPin) {
       setPinCode(dbPlayer.pin || dbPlayer.scorerPin);
     }
@@ -388,8 +381,8 @@ export default function TournamentRegistrationScreen({
   );
 
   const applicantShortName = useMemo(
-    () => formatPlayerShortName(realName.trim(), grade, gradePlus ? '+' : ''),
-    [realName, grade, gradePlus]
+    () => formatPlayerShortName(realName.trim(), grade, gradePm),
+    [realName, grade, gradePm]
   );
 
   const allTeamMembers = useMemo(
@@ -467,7 +460,15 @@ export default function TournamentRegistrationScreen({
     const cleanRealName = realName.trim();
     const cleanPin = pinCode.replace(/[^0-9]/g, '').trim();
     if (!cleanRealName) {
-      showMsg('입력 확인', '참가자 성명을 입력해 주세요.');
+      showMsg('입력 확인', '성명과 부수(선수부 또는 1~15 정수)를 반드시 입력해 주세요.');
+      return;
+    }
+    if (hasDecimalGradeError(cleanRealName) || hasDecimalGradeError(gradeText)) {
+      showMsg('입력 오류', '부수에는 소수점(예: 7.2)을 입력할 수 없습니다. 선수부 또는 1~15 정수(+ / - 선택)만 입력해 주세요.');
+      return;
+    }
+    if (grade === null || grade === undefined || !Number.isInteger(Number(grade))) {
+      showMsg('부수 확인', '부수(선수부 또는 1~15 정수)를 반드시 선택하거나 입력해 주세요.');
       return;
     }
     if (cleanPin.length !== 4) {
@@ -479,8 +480,31 @@ export default function TournamentRegistrationScreen({
       return;
     }
 
+    // 동명이인 동일 PIN 충돌 방지 안내
+    const pureApplicant = normPure(cleanRealName);
+    const indPinDup = (individualEntries || []).some(
+      (e) => e.status !== 'rejected' && normPure(e.realName || e.name) === pureApplicant && String(e.pin || '') === cleanPin
+    );
+    const teamPinDup = (teamEntries || []).some(
+      (te) =>
+        te.status !== 'rejected' &&
+        (
+          (normPure(te.captainRealName || te.captainName) === pureApplicant && String(te.captainPin || '') === cleanPin) ||
+          (te.members || []).some((m) => normPure(m.realName || m.name) === pureApplicant && String(m.pin || te.captainPin || '') === cleanPin)
+        )
+    );
+    if (indPinDup || teamPinDup) {
+      showMsg('동명이인 PIN 중복 확인', '같은 성명의 참가자가 동일한 4자리 PIN 번호를 사용 중입니다.
+본인 구분을 위해 다른 4자리 PIN 번호를 입력해 주세요.');
+      return;
+    }
+
     const initialStatus = canApprove ? 'approved' : 'pending';
-    const shortDisplayName = formatPlayerShortName(cleanRealName, grade, gradePlus ? '+' : '');
+    const shortDisplayName = formatPlayerShortName(cleanRealName, grade, gradePm);
+    const currentAuthUid = auth.currentUser?.uid || '';
+    const applicantPlayerId = ensurePlayerId(
+      normalizedDb.find((p) => normPure(p.realName || p.name) === pureApplicant && String(p.pin || p.scorerPin || '') === cleanPin)
+    );
     const playersForDbSync = [];
 
     try {
@@ -495,14 +519,16 @@ export default function TournamentRegistrationScreen({
         await addDoc(collection(db, 'tournaments', tournament.id, 'entries_individual'), {
           divisionId: indDiv.id,
           divisionName: indDiv.name,
+          playerId: applicantPlayerId,
+          createdByUid: currentAuthUid,
           name: shortDisplayName, // 대진표 짧은 표기: 박상일(6)
           realName: cleanRealName,
           clubName: clubName.trim(),
           pin: cleanPin,
           gender,
           grade,
-          gradePlus,
-          plusMinus: gradePlus ? '+' : '',
+          gradePlus: gradePm === '+',
+          plusMinus: gradePm,
           status: initialStatus,
           createdAt: serverTimestamp(),
         });
@@ -545,6 +571,8 @@ export default function TournamentRegistrationScreen({
         }));
 
         await addDoc(collection(db, 'tournaments', tournament.id, 'entries_team'), {
+          createdByUid: currentAuthUid,
+          captainPlayerId: applicantPlayerId,
           divisionId: activeTeamDivision.id,
           divisionName: activeTeamDivision.name,
           teamName: teamName.trim(),
@@ -1014,8 +1042,17 @@ export default function TournamentRegistrationScreen({
                   value={gradeText}
                   onChangeText={(v) => {
                     setGradeText(v);
-                    setGrade(parseGradeInput(v, grade));
-                    setGradePlus(String(v).includes('+'));
+                    const s = String(v || '').trim();
+                    if (!s || hasDecimalGradeError(s)) {
+                      setGrade(null);
+                      return;
+                    }
+                    const parsed = parseStrictPublicGrade(s, { required: true });
+                    if (parsed.ok) {
+                      setGrade(parsed.grade);
+                      setGradePm(parsed.plusMinus);
+                      setGradePlus(parsed.plusMinus === '+');
+                    }
                   }}
                 />
               </View>
@@ -1045,13 +1082,39 @@ export default function TournamentRegistrationScreen({
                     },
                   ]}
                   onPress={() => {
-                    const nextPlus = !gradePlus;
-                    setGradePlus(nextPlus);
-                    setGradeText(grade === 0 ? `선수부${nextPlus ? '+' : ''}` : `${grade}${nextPlus ? '+' : ''}`);
+                    const target = grade === null ? 6 : grade;
+                    const nextPm = gradePm === '+' ? '' : '+';
+                    if (grade === null) setGrade(target);
+                    setGradePm(nextPm);
+                    setGradePlus(nextPm === '+');
+                    setGradeText(target === 0 ? `선수부${nextPm}` : `${target}${nextPm}`);
                   }}
                 >
-                  <Text style={{ fontSize: 13, fontWeight: '800', color: gradePlus ? '#FFF' : '#DC2626' }}>
-                    {gradePlus ? '✓ +' : '+'}
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: gradePm === '+' ? '#FFF' : '#DC2626' }}>
+                    {gradePm === '+' ? '✓ +' : '+'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[
+                    styles.gradePill,
+                    {
+                      marginRight: 0,
+                      paddingHorizontal: 14,
+                      borderColor: '#2563EB',
+                      backgroundColor: gradePm === '-' ? '#2563EB' : '#EFF6FF',
+                    },
+                  ]}
+                  onPress={() => {
+                    const target = grade === null ? 6 : grade;
+                    const nextPm = gradePm === '-' ? '' : '-';
+                    if (grade === null) setGrade(target);
+                    setGradePm(nextPm);
+                    setGradePlus(false);
+                    setGradeText(target === 0 ? `선수부${nextPm}` : `${target}${nextPm}`);
+                  }}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: '800', color: gradePm === '-' ? '#FFF' : '#2563EB' }}>
+                    {gradePm === '-' ? '✓ -' : '-'}
                   </Text>
                 </TouchableOpacity>
               </View>

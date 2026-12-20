@@ -1,11 +1,14 @@
 // src/team/dayOfExceptionUtils.js
+// v12 공식 3자 이상 동률 미니리그 상대전적 + 산출 근거 리포트 + 기권 백업·복구 + 안전 Walk-in ID
+
 import {
   createInitialTeamMatch,
   applyKnockoutMatchResult,
+  isNextKnockoutRoundStarted,
   TEAM_MATCH_FORMATS,
 } from './teamDivisionUtils';
 
-// 1. 예선 리그 기권 처리 (개인전·단체전 공용)
+// 1. 예선 리그 기권 처리 (개인전·단체전 공용, all_void 시 기존 실제 점수 백업 보존)
 export const applyLeagueWithdrawal = (matches = [], targetId, mode = 'remaining_walkover') => {
   return matches.map((m) => {
     const isA = m.teamAId === targetId;
@@ -16,9 +19,28 @@ export const applyLeagueWithdrawal = (matches = [], targetId, mode = 'remaining_
       return m;
     }
 
+    // 기존에 실제 진행된 경기였다면 복구 시 되살릴 수 있도록 원본 백업
+    const hadRealScore =
+      !m.isWalkover &&
+      !m.isVoid &&
+      (m.status === 'finished' || m.status === 'playing' || (m.teamScoreA || 0) > 0 || (m.teamScoreB || 0) > 0);
+    const prevResultBackup =
+      m.prevResultBackup ||
+      (hadRealScore
+        ? {
+            status: m.status,
+            winnerTeamId: m.winnerTeamId || null,
+            teamScoreA: m.teamScoreA || 0,
+            teamScoreB: m.teamScoreB || 0,
+            subMatches: m.subMatches || [],
+            firstScoredAt: m.firstScoredAt || null,
+          }
+        : null);
+
     if (mode === 'all_void') {
       return {
         ...m,
+        prevResultBackup,
         status: 'cancelled',
         isVoid: true,
         isWalkover: false,
@@ -33,6 +55,7 @@ export const applyLeagueWithdrawal = (matches = [], targetId, mode = 'remaining_
     const winTarget = m.winTarget || 2;
     return {
       ...m,
+      prevResultBackup,
       status: 'finished',
       isWalkover: true,
       isVoid: false,
@@ -51,10 +74,29 @@ export const applyLeagueWithdrawal = (matches = [], targetId, mode = 'remaining_
   });
 };
 
-// 2. 기권 오기/지각 도착 시 원상 복구
+// 2. 기권 오기/지각 도착 시 원상 복구 (이전 실제 점수가 백업되어 있으면 복원 + 잠금 상태 초기화)
 export const restoreLeagueWithdrawal = (matches = [], targetId) => {
   return matches.map((m) => {
     if (m.withdrawnId !== targetId) return m;
+
+    if (m.prevResultBackup) {
+      const bk = m.prevResultBackup;
+      return {
+        ...m,
+        status: bk.status || 'pending',
+        isWalkover: false,
+        isVoid: false,
+        withdrawnId: null,
+        winnerTeamId: bk.winnerTeamId || null,
+        teamScoreA: bk.teamScoreA || 0,
+        teamScoreB: bk.teamScoreB || 0,
+        subMatches: Array.isArray(bk.subMatches) ? bk.subMatches : m.subMatches,
+        firstScoredAt: bk.firstScoredAt || null,
+        manualLockState: null,
+        prevResultBackup: null,
+      };
+    }
+
     return {
       ...m,
       status: 'pending',
@@ -64,6 +106,9 @@ export const restoreLeagueWithdrawal = (matches = [], targetId) => {
       winnerTeamId: null,
       teamScoreA: 0,
       teamScoreB: 0,
+      firstScoredAt: null,
+      manualLockState: null,
+      prevResultBackup: null,
       subMatches: (m.subMatches || []).map((sub) => ({
         ...sub,
         isSkipped: false,
@@ -72,14 +117,40 @@ export const restoreLeagueWithdrawal = (matches = [], targetId) => {
   });
 };
 
-// 3. 본선 토너먼트 기권 처리 (상대 자동 부전승 진출)
+// 3. 본선 토너먼트 기권 처리 (소속 검증 + 상대 TBD 대기 안전 처리 + 다음 라운드 진행 차단)
 export const applyKnockoutWithdrawal = (rounds, roundIdx, matchIdx, withdrawnId, formatId) => {
-  const targetMatch = rounds[roundIdx]?.matches[matchIdx];
+  const targetMatch = rounds[roundIdx]?.matches?.[matchIdx];
   if (!targetMatch) return rounds;
 
   const isA = targetMatch.teamAId === withdrawnId;
+  const isB = targetMatch.teamBId === withdrawnId;
+  if (!isA && !isB) return rounds;
+
+  if (isNextKnockoutRoundStarted(rounds, roundIdx, matchIdx)) {
+    const err = new Error('이미 다음 라운드 경기가 진행되어 이전 라운드 기권 처리를 할 수 없습니다.');
+    err.code = 'NEXT_ROUND_STARTED';
+    throw err;
+  }
+
   const winnerId = isA ? targetMatch.teamBId : targetMatch.teamAId;
   const winTarget = targetMatch.winTarget || 2;
+
+  // 상대가 아직 TBD(미정)인 상태에서 한 팀이 기권한 경우:
+  // finished로 조기 마감하지 않고 기권 표식(withdrawnId)만 남겨 상대 진출 시 자동 부전승 연결
+  if (!winnerId) {
+    const cloned = rounds.map((r) => ({
+      ...r,
+      matches: r.matches.map((m) => ({ ...m })),
+    }));
+    cloned[roundIdx].matches[matchIdx] = {
+      ...targetMatch,
+      status: 'pending',
+      isWalkover: true,
+      withdrawnId,
+      winnerTeamId: null,
+    };
+    return cloned;
+  }
 
   const walkoverMatch = {
     ...targetMatch,
@@ -141,6 +212,9 @@ export const substituteWithdrawnEntry = ({ groups, leagueMatches, oldId, newEntr
       winnerTeamId: null,
       teamScoreA: 0,
       teamScoreB: 0,
+      firstScoredAt: null,
+      manualLockState: null,
+      prevResultBackup: null,
       subMatches: (m.subMatches || []).map((sub) => ({
         ...sub,
         isSkipped: false,
@@ -156,7 +230,7 @@ export const substituteWithdrawnEntry = ({ groups, leagueMatches, oldId, newEntr
   return { ok: true, groups: nextGroups, leagueMatches: nextMatches };
 };
 
-// 5. [현장추가 2순위] 기존 예선 조에 추가 편입 (기존 매치 100% 보존, 신규 매치만 후미 추가)
+// 5. [현장추가 2순위] 기존 예선 조에 추가 편입 (충돌 없는 maxSeq ID + 기권자 상대 subMatches isSkipped 보장)
 export const appendWalkInToGroup = ({ groups, leagueMatches, targetGroupId, newEntry, structure }) => {
   const formatId = structure?.teamConfig?.formatId || 'BO3_SSS';
   const targetGroup = groups.find((g) => g.groupId === targetGroupId);
@@ -169,8 +243,17 @@ export const appendWalkInToGroup = ({ groups, leagueMatches, targetGroupId, newE
       : g
   );
 
+  // 삭제·재추가 후에도 matchId가 절대 충돌하지 않도록 기존 최대 순번 + 1 계산
   const existingGroupMatches = leagueMatches.filter((m) => m.groupId === targetGroupId);
-  let nextSeq = existingGroupMatches.length + 1;
+  let maxSeq = existingGroupMatches.length;
+  existingGroupMatches.forEach((m) => {
+    const hit = String(m.matchId || '').match(/_M(\d+)/);
+    if (hit) {
+      const n = parseInt(hit[1], 10);
+      if (!Number.isNaN(n) && n > maxSeq) maxSeq = n;
+    }
+  });
+  let nextSeq = maxSeq + 1;
 
   const addedMatches = existingEntries.map((opponent) => {
     const match = createInitialTeamMatch({
@@ -192,6 +275,13 @@ export const appendWalkInToGroup = ({ groups, leagueMatches, targetGroupId, newE
         winnerTeamId: newEntry.id,
         teamScoreA: 0,
         teamScoreB: match.winTarget || 2,
+        subMatches: (match.subMatches || []).map((sub) => ({
+          ...sub,
+          isSkipped: true,
+          winner: null,
+          setScoreA: 0,
+          setScoreB: 0,
+        })),
       };
     }
     return match;
@@ -213,12 +303,11 @@ export const fillKnockoutByeSlot = (rounds, matchIdx, newEntry, formatId) => {
     return { ok: false, error: '부전승(BYE) 슬롯이 아닙니다.' };
   }
 
-  const nextMatchIdx = Math.floor(matchIdx / 2);
-  const r2Match = rounds[1]?.matches[nextMatchIdx];
-  if (r2Match && r2Match.status !== 'pending') {
+  if (isNextKnockoutRoundStarted(rounds, 0, matchIdx)) {
     return { ok: false, error: '이미 2라운드 경기가 진행되어 해당 부전승 자리에 투입할 수 없습니다.' };
   }
 
+  const nextMatchIdx = Math.floor(matchIdx / 2);
   const cloned = rounds.map((r) => ({
     ...r,
     matches: r.matches.map((m) => ({ ...m })),
@@ -255,7 +344,13 @@ export const fillKnockoutByeSlot = (rounds, matchIdx, newEntry, formatId) => {
   return { ok: true, rounds: cloned };
 };
 
-// 7. 기권(0점 패배·무효 경기)을 반영한 예선 순위표 계산
+// =========================================================
+// 7. 공식 탁구 규정 예선 순위표 계산 (2자 승자승 · 3자 이상 동률 팀 간 미니리그 우선)
+//    + 산출 근거 팝업용 tieBreakInfo 첨부
+// =========================================================
+const safeRatio = (w, l) => (l === 0 ? (w > 0 ? 999 : 0) : w / l);
+const fmtRatioText = (val) => (val >= 999 ? '∞' : Number(val || 0).toFixed(2));
+
 export const calculateStandingsWithExceptions = (entries = [], groupMatches = []) => {
   const statsMap = {};
   entries.forEach((e) => {
@@ -272,86 +367,257 @@ export const calculateStandingsWithExceptions = (entries = [], groupMatches = []
       matchesLost: 0,
       setsWon: 0,
       setsLost: 0,
+      tieBreakInfo: null,
     };
   });
 
-  groupMatches
-    .filter((m) => m.status === 'finished' && !m.isVoid)
-    .forEach((m) => {
-      const a = statsMap[m.teamAId];
-      const b = statsMap[m.teamBId];
-      if (!a || !b) return;
+  const validMatches = (groupMatches || []).filter((m) => m && m.status === 'finished' && !m.isVoid);
 
-      a.played += 1;
-      b.played += 1;
+  validMatches.forEach((m) => {
+    const a = statsMap[m.teamAId];
+    const b = statsMap[m.teamBId];
+    if (!a || !b) return;
 
-      const aWon = m.winnerTeamId === m.teamAId;
-      if (aWon) {
-        a.wins += 1;
-        a.points += 2;
-        b.losses += 1;
-        if (m.isWalkover && m.withdrawnId === m.teamBId) {
-          b.walkoverLosses += 1;
-          b.points += 0;
-        } else {
-          b.points += 1;
+    a.played += 1;
+    b.played += 1;
+
+    const aWon = m.winnerTeamId === m.teamAId;
+    if (aWon) {
+      a.wins += 1;
+      a.points += 2;
+      b.losses += 1;
+      if (m.isWalkover && m.withdrawnId === m.teamBId) {
+        b.walkoverLosses += 1;
+        b.points += 0;
+      } else {
+        b.points += 1;
+      }
+    } else if (m.winnerTeamId === m.teamBId) {
+      b.wins += 1;
+      b.points += 2;
+      a.losses += 1;
+      if (m.isWalkover && m.withdrawnId === m.teamAId) {
+        a.walkoverLosses += 1;
+        a.points += 0;
+      } else {
+        a.points += 1;
+      }
+    }
+
+    a.matchesWon += Number(m.teamScoreA || 0);
+    a.matchesLost += Number(m.teamScoreB || 0);
+    b.matchesWon += Number(m.teamScoreB || 0);
+    b.matchesLost += Number(m.teamScoreA || 0);
+
+    if (!m.isWalkover) {
+      (m.subMatches || []).forEach((sub) => {
+        if (!sub.isSkipped) {
+          a.setsWon += Number(sub.setScoreA || 0);
+          a.setsLost += Number(sub.setScoreB || 0);
+          b.setsWon += Number(sub.setScoreB || 0);
+          b.setsLost += Number(sub.setScoreA || 0);
         }
-      } else if (m.winnerTeamId === m.teamBId) {
-        b.wins += 1;
-        b.points += 2;
-        a.losses += 1;
-        if (m.isWalkover && m.withdrawnId === m.teamAId) {
-          a.walkoverLosses += 1;
-          a.points += 0;
-        } else {
-          a.points += 1;
-        }
+      });
+    }
+  });
+
+  const allStats = Object.values(statsMap).map((s) => ({
+    ...s,
+    matchRatio: safeRatio(s.matchesWon, s.matchesLost),
+    setRatio: safeRatio(s.setsWon, s.setsLost),
+  }));
+
+  const activeTeams = allStats.filter((s) => !s.withdrawn);
+  const withdrawnTeams = allStats.filter((s) => s.withdrawn);
+
+  // 승점(points) 기준으로 동률 그룹 분할
+  const pointBuckets = {};
+  activeTeams.forEach((t) => {
+    const k = String(t.points);
+    if (!pointBuckets[k]) pointBuckets[k] = [];
+    pointBuckets[k].push(t);
+  });
+
+  const sortedPoints = Object.keys(pointBuckets)
+    .map(Number)
+    .sort((a, b) => b - a);
+
+  const rankedActive = [];
+
+  sortedPoints.forEach((pt) => {
+    const group = pointBuckets[String(pt)];
+
+    if (group.length === 1) {
+      rankedActive.push(group[0]);
+      return;
+    }
+
+    // 2팀 동률: 승자승(H2H) 최우선
+    if (group.length === 2) {
+      const [tA, tB] = group;
+      const h2h = validMatches.find(
+        (m) =>
+          (m.teamAId === tA.teamId && m.teamBId === tB.teamId) ||
+          (m.teamAId === tB.teamId && m.teamBId === tA.teamId)
+      );
+
+      if (h2h && h2h.winnerTeamId) {
+        const winner = h2h.winnerTeamId === tA.teamId ? tA : tB;
+        const loser = winner === tA ? tB : tA;
+        const winScore = h2h.winnerTeamId === h2h.teamAId ? h2h.teamScoreA : h2h.teamScoreB;
+        const loseScore = h2h.winnerTeamId === h2h.teamAId ? h2h.teamScoreB : h2h.teamScoreA;
+
+        winner.tieBreakInfo = {
+          type: 'h2h',
+          tiedPoints: pt,
+          tiedTeamNames: [winner.teamName, loser.teamName],
+          reasonText: `2팀 동률(승점 ${pt}) — 승자승 우위 (${loser.teamName} 상대 ${winScore}:${loseScore} 승)`,
+          rows: [
+            { teamName: winner.teamName, h2hResult: `승 (${winScore}:${loseScore})`, matchRatio: fmtRatioText(winner.matchRatio), setRatio: fmtRatioText(winner.setRatio) },
+            { teamName: loser.teamName, h2hResult: `패 (${loseScore}:${winScore})`, matchRatio: fmtRatioText(loser.matchRatio), setRatio: fmtRatioText(loser.setRatio) },
+          ],
+        };
+        loser.tieBreakInfo = {
+          ...winner.tieBreakInfo,
+          reasonText: `2팀 동률(승점 ${pt}) — 승자승 열위 (${winner.teamName} 상대 ${loseScore}:${winScore} 패)`,
+        };
+
+        rankedActive.push(winner, loser);
+        return;
       }
 
-      a.matchesWon += m.teamScoreA;
-      a.matchesLost += m.teamScoreB;
-      b.matchesWon += m.teamScoreB;
-      b.matchesLost += m.teamScoreA;
+      // 미경기 시 전체 매치득실률 -> 세트득실률
+      group.sort((a, b) => {
+        if (b.matchRatio !== a.matchRatio) return b.matchRatio - a.matchRatio;
+        return b.setRatio - a.setRatio;
+      });
+      rankedActive.push(...group);
+      return;
+    }
+
+    // 3팀 이상 동률: 공식 탁구 규정 — 동률 팀들 간의 맞대결(미니리그) 매치득실률 -> 세트득실률 우선!
+    const tiedIdSet = new Set(group.map((t) => t.teamId));
+    const miniStats = {};
+    group.forEach((t) => {
+      miniStats[t.teamId] = {
+        teamId: t.teamId,
+        teamName: t.teamName,
+        subWins: 0,
+        subLosses: 0,
+        subMatchesWon: 0,
+        subMatchesLost: 0,
+        subSetsWon: 0,
+        subSetsLost: 0,
+      };
+    });
+
+    const miniMatches = validMatches.filter(
+      (m) => tiedIdSet.has(m.teamAId) && tiedIdSet.has(m.teamBId)
+    );
+
+    miniMatches.forEach((m) => {
+      const ma = miniStats[m.teamAId];
+      const mb = miniStats[m.teamBId];
+      if (!ma || !mb) return;
+
+      if (m.winnerTeamId === m.teamAId) {
+        ma.subWins += 1;
+        mb.subLosses += 1;
+      } else if (m.winnerTeamId === m.teamBId) {
+        mb.subWins += 1;
+        ma.subLosses += 1;
+      }
+
+      ma.subMatchesWon += Number(m.teamScoreA || 0);
+      ma.subMatchesLost += Number(m.teamScoreB || 0);
+      mb.subMatchesWon += Number(m.teamScoreB || 0);
+      mb.subMatchesLost += Number(m.teamScoreA || 0);
 
       if (!m.isWalkover) {
         (m.subMatches || []).forEach((sub) => {
           if (!sub.isSkipped) {
-            a.setsWon += Number(sub.setScoreA || 0);
-            a.setsLost += Number(sub.setScoreB || 0);
-            b.setsWon += Number(sub.setScoreB || 0);
-            b.setsLost += Number(sub.setScoreA || 0);
+            ma.subSetsWon += Number(sub.setScoreA || 0);
+            ma.subSetsLost += Number(sub.setScoreB || 0);
+            mb.subSetsWon += Number(sub.setScoreB || 0);
+            mb.subSetsLost += Number(sub.setScoreA || 0);
           }
         });
       }
     });
 
-  const ratio = (w, l) => (l === 0 ? (w > 0 ? 999 : 0) : w / l);
+    Object.values(miniStats).forEach((ms) => {
+      ms.subMatchRatio = safeRatio(ms.subMatchesWon, ms.subMatchesLost);
+      ms.subSetRatio = safeRatio(ms.subSetsWon, ms.subSetsLost);
+    });
 
-  const list = Object.values(statsMap).map((s) => ({
-    ...s,
-    matchRatio: ratio(s.matchesWon, s.matchesLost),
-    setRatio: ratio(s.setsWon, s.setsLost),
-  }));
+    group.sort((a, b) => {
+      const ma = miniStats[a.teamId];
+      const mb = miniStats[b.teamId];
+      if (mb.subMatchRatio !== ma.subMatchRatio) return mb.subMatchRatio - ma.subMatchRatio;
+      if (mb.subSetRatio !== ma.subSetRatio) return mb.subSetRatio - ma.subSetRatio;
+      if (b.matchRatio !== a.matchRatio) return b.matchRatio - a.matchRatio;
+      if (b.setRatio !== a.setRatio) return b.setRatio - a.setRatio;
+      return String(a.teamName || '').localeCompare(String(b.teamName || ''), 'ko');
+    });
 
-  list.sort((a, b) => {
-    if (a.withdrawn !== b.withdrawn) return a.withdrawn ? 1 : -1;
-    if (b.points !== a.points) return b.points - a.points;
+    const summaryRows = group.map((t) => {
+      const ms = miniStats[t.teamId];
+      return {
+        teamId: t.teamId,
+        teamName: t.teamName,
+        subRecord: `${ms.subWins}승 ${ms.subLosses}패`,
+        subMatchDetail: `${ms.subMatchesWon}:${ms.subMatchesLost} (${fmtRatioText(ms.subMatchRatio)})`,
+        subSetDetail: `${ms.subSetsWon}:${ms.subSetsLost} (${fmtRatioText(ms.subSetRatio)})`,
+        overallMatchRatio: fmtRatioText(t.matchRatio),
+        overallSetRatio: fmtRatioText(t.setRatio),
+      };
+    });
 
-    const samePointCount = list.filter((x) => !x.withdrawn && x.points === a.points).length;
-    if (samePointCount === 2) {
-      const h2h = groupMatches.find(
-        (m) =>
-          m.status === 'finished' &&
-          !m.isVoid &&
-          ((m.teamAId === a.teamId && m.teamBId === b.teamId) ||
-            (m.teamAId === b.teamId && m.teamBId === a.teamId))
-      );
-      if (h2h) return h2h.winnerTeamId === a.teamId ? -1 : 1;
-    }
+    const tiedNames = group.map((t) => t.teamName);
+    group.forEach((t) => {
+      const ms = miniStats[t.teamId];
+      t.subMatchRatio = ms.subMatchRatio;
+      t.subSetRatio = ms.subSetRatio;
+      t.tieBreakInfo = {
+        type: 'multi_mini_league',
+        tiedPoints: pt,
+        tiedTeamNames: tiedNames,
+        reasonText: `${group.length}팀 동률(승점 ${pt}) — 동률 팀 간 상대 매치득실률(${ms.subMatchesWon}/${ms.subMatchesLost}=${fmtRatioText(ms.subMatchRatio)}) → 상대 세트득실률(${ms.subSetsWon}/${ms.subSetsLost}=${fmtRatioText(ms.subSetRatio)}) 기준`,
+        rows: summaryRows,
+      };
+    });
 
-    if (b.matchRatio !== a.matchRatio) return b.matchRatio - a.matchRatio;
-    return b.setRatio - a.setRatio;
+    rankedActive.push(...group);
   });
 
-  return list.map((item, idx) => ({ ...item, rank: idx + 1 }));
+  // 기권 팀은 항상 최하위 정렬
+  withdrawnTeams.sort((a, b) => b.points - a.points);
+
+  return [...rankedActive, ...withdrawnTeams].map((item, idx) => ({
+    ...item,
+    rank: idx + 1,
+  }));
+};
+
+// 동률 순위 산출 근거 팝업용 요약 리포트 생성기
+export const buildStandingsTieBreakReport = (entries = [], groupMatches = []) => {
+  const ranked = calculateStandingsWithExceptions(entries, groupMatches);
+  const groups = [];
+  const seenKeys = new Set();
+
+  ranked.forEach((row) => {
+    if (!row.tieBreakInfo) return;
+    const key = `${row.tieBreakInfo.type}::${row.tieBreakInfo.tiedPoints}::${row.tieBreakInfo.tiedTeamNames.join('|')}`;
+    if (seenKeys.has(key)) return;
+    seenKeys.add(key);
+    groups.push({
+      key,
+      type: row.tieBreakInfo.type,
+      tiedPoints: row.tieBreakInfo.tiedPoints,
+      tiedTeamNames: row.tieBreakInfo.tiedTeamNames,
+      rows: row.tieBreakInfo.rows || [],
+    });
+  });
+
+  return { ranked, tieGroups: groups };
 };

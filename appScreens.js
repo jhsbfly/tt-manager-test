@@ -63,7 +63,12 @@ import {
   AuthContext,
   TournamentContext,
   styles,
-  confirmAction
+  confirmAction,
+  getServerNowMs,
+  hasDecimalGradeError,
+  parseStrictPublicGrade,
+  ensurePlayerId,
+  stripGradeSuffix
 } from './appUtils';
 import { exportScorecardsToA4Pdf } from './src/team/pdfDriver';
 import PrecisionBracketBoard from './src/team/PrecisionBracketBoard';
@@ -483,8 +488,9 @@ export function PlayerManagerScreen(props) {
   const [playerModalVisible, setPlayerModalVisible] = useState(false);
   const [editingTarget, setEditingTarget] = useState(null); // null이면 신규 등록, 객체면 수정
   const [inputRealName, setInputRealName] = useState('');
-  const [inputGrade, setInputGrade] = useState(6);          // null 또는 0(선수부)~15(15부)
+  const [inputGrade, setInputGrade] = useState(6);          // 필수: 0(선수부)~15(15부) 정수
   const [inputGradePlus, setInputGradePlus] = useState(false); // true면 '+' 최상위 (예: 5+ = 5.0)
+  const [inputGradePm, setInputGradePm] = useState('');     // '' | '+' | '-'
   const [inputGradeText, setInputGradeText] = useState('6');
   const [inputGender, setInputGender] = useState('male');   // 'male' | 'female'
   const [inputClub, setInputClub] = useState('');
@@ -562,6 +568,7 @@ export function PlayerManagerScreen(props) {
       realName,
       grade,
       gradePlus = false,
+      plusMinus = '',
       gender = 'male',
       club = '',
       teamName = '',
@@ -577,8 +584,11 @@ export function PlayerManagerScreen(props) {
         grade !== null && grade !== undefined && grade !== '' && !Number.isNaN(Number(grade))
           ? Math.max(0, Math.min(15, Number(grade)))
           : null;
-      const finalPlus = resolvedGrade !== null && Boolean(gradePlus);
-      const trimmedName = formatPlayerShortName(cleanReal, resolvedGrade, finalPlus ? '+' : '');
+      const finalPm = resolvedGrade !== null
+        ? (plusMinus === '+' || plusMinus === '-' ? plusMinus : (gradePlus ? '+' : ''))
+        : '';
+      const finalPlus = finalPm === '+';
+      const trimmedName = formatPlayerShortName(cleanReal, resolvedGrade, finalPm);
       const rawClub = String(club || '').trim();
       const finalClub =
         !rawClub || rawClub === DEFAULT_CLUB_KEY || rawClub === '기본클럽' || rawClub === '기본동호회' || rawClub === t('defaultClub')
@@ -591,11 +601,12 @@ export function PlayerManagerScreen(props) {
       const cleanPin = String(pin || '').replace(/[^0-9]/g, '').slice(0, 4);
 
       return normalizePlayerRecord({
+        playerId: fallbackExisting?.playerId || ensurePlayerId(null),
         name: trimmedName,
         realName: cleanReal,
         grade: resolvedGrade,
         gradePlus: finalPlus,
-        plusMinus: finalPlus ? '+' : '',
+        plusMinus: finalPm,
         gender: gender === 'female' ? 'female' : 'male',
         club: finalClub,
         teamName: String(teamName || '').trim(),
@@ -667,6 +678,7 @@ export function PlayerManagerScreen(props) {
     setInputRealName('');
     setInputGrade(6);
     setInputGradePlus(false);
+    setInputGradePm('');
     setInputGradeText('6');
     setInputGender('male');
     setInputClub(
@@ -713,14 +725,21 @@ export function PlayerManagerScreen(props) {
         : parsed.plusMinus === '+';
     setEditingTarget(player);
     setInputRealName(player.realName || parsed.realName || player.name);
+    const resolvedPm =
+      player.plusMinus === '+' || player.plusMinus === '-'
+        ? player.plusMinus
+        : resolvedPlus
+        ? '+'
+        : parsed.plusMinus || '';
     setInputGrade(resolvedG);
-    setInputGradePlus(resolvedPlus);
+    setInputGradePlus(resolvedPm === '+');
+    setInputGradePm(resolvedPm);
     setInputGradeText(
       resolvedG === null
         ? ''
         : resolvedG === 0
-        ? `선수부${resolvedPlus ? '+' : ''}`
-        : `${resolvedG}${resolvedPlus ? '+' : ''}`
+        ? `선수부${resolvedPm}`
+        : `${resolvedG}${resolvedPm}`
     );
     setInputGender(player.gender === 'female' ? 'female' : 'male');
     setInputClub(player.club === DEFAULT_CLUB_KEY ? '' : player.club);
@@ -733,11 +752,19 @@ export function PlayerManagerScreen(props) {
     setPlayerModalVisible(true);
   };
 
-  // 선수 등록 또는 수정 저장 처리 (성명 + 부수 분리 저장, name은 대진표용 짧은 표기 '박상일(6)')
+  // 선수 등록 또는 수정 저장 처리 (성명 + 정수 부수 필수 · 소수점 차단 · 트랜잭션 안전 저장)
   const handleSavePlayerModal = async () => {
     const cleanReal = inputRealName.trim();
     if (!cleanReal) {
-      showNotice(t('notice'), t('enterName'));
+      showNotice(t('inputCheckTitle'), t('gradeRequiredErr'));
+      return;
+    }
+    if (hasDecimalGradeError(cleanReal) || hasDecimalGradeError(inputGradeText)) {
+      showNotice(t('inputCheckTitle'), t('gradeDecimalErr'));
+      return;
+    }
+    if (inputGrade === null || inputGrade === undefined || !Number.isInteger(Number(inputGrade))) {
+      showNotice(t('inputCheckTitle'), t('gradeRequiredErr'));
       return;
     }
 
@@ -749,8 +776,9 @@ export function PlayerManagerScreen(props) {
 
     const updatedRecord = buildSyncedPlayerRecord({
       realName: cleanReal,
-      grade: inputGrade,
-      gradePlus: inputGradePlus,
+      grade: Number(inputGrade),
+      gradePlus: inputGradePm === '+',
+      plusMinus: inputGradePm,
       gender: inputGender,
       club: inputClub,
       teamName: inputTeamName,
@@ -761,6 +789,23 @@ export function PlayerManagerScreen(props) {
       scorerScope: inputScorerScope,
       fallbackExisting: editingTarget
     });
+
+    // 동명이인 동일 PIN 충돌 경고 (동명이인이 같은 4자리 PIN을 쓰면 인증 혼동 방지)
+    if (finalScorerPin.length === 4) {
+      const sameNamePinDup = normalizedPlayers.find((p) => {
+        if (editingTarget && normalizeName(p.name) === normalizeName(editingTarget.name)) return false;
+        const pPin = String(p.pin || p.scorerPin || '').replace(/[^0-9]/g, '');
+        return stripGradeSuffix(p.realName || p.name) === stripGradeSuffix(cleanReal) && pPin === finalScorerPin;
+      });
+      if (sameNamePinDup) {
+        showNotice(
+          '동명이인 PIN 중복 확인',
+          `동명이인 [${sameNamePinDup.name}] 선수가 동일한 PIN(${finalScorerPin})을 사용 중입니다.
+구분을 위해 다른 4자리 PIN 번호를 입력해 주세요.`
+        );
+        return;
+      }
+    }
 
     // 중복 이름 검사 (수정 중인 본인 제외)
     const isDuplicate = normalizedPlayers.some((p) => {
@@ -775,22 +820,22 @@ export function PlayerManagerScreen(props) {
       return;
     }
 
-    // 새 동호회명이 입력된 경우 동호회 목록에도 자동 추가
+    // 새 동호회명이 입력된 경우 함수형 트랜잭션으로 안전 추가
     if (updatedRecord.club !== DEFAULT_CLUB_KEY && !allClubs.includes(updatedRecord.club) && setGlobalClubs) {
-      await setGlobalClubs([...allClubs.filter((c) => c !== DEFAULT_CLUB_KEY), updatedRecord.club]);
+      await setGlobalClubs((serverClubs) => [...(serverClubs || []), updatedRecord.club]);
     }
 
-    let nextList;
-    if (editingTarget) {
-      nextList = normalizedPlayers.map((p) =>
-        normalizeName(p.name) === normalizeName(editingTarget.name) ? updatedRecord : p
-      );
-    } else {
-      nextList = [...normalizedPlayers, updatedRecord];
-    }
-
+    // 핵심 수정(3차 3-3): 함수형 업데이터(트랜잭션)로 동시 등록·승인 유실 원천 차단
     if (setGlobalPlayers) {
-      await setGlobalPlayers(sortPlayers(nextList));
+      await setGlobalPlayers((serverPlayers) => {
+        const base = (serverPlayers || []).map(normalizePlayerRecord).filter((p) => p.name);
+        if (editingTarget) {
+          const targetNorm = normalizeName(editingTarget.name);
+          const replaced = base.map((p) => (normalizeName(p.name) === targetNorm ? updatedRecord : p));
+          return sortPlayers(replaced);
+        }
+        return sortPlayers([...base, updatedRecord]);
+      });
     }
 
     // 이름(부수)이나 동호회 변경 시 전체 대회 대진표·참가 명단에도 자동 동기화
@@ -828,7 +873,7 @@ export function PlayerManagerScreen(props) {
     const trimmed = newClubName.trim();
     if (!trimmed) return;
     if (!allClubs.includes(trimmed) && setGlobalClubs) {
-      setGlobalClubs([...allClubs.filter((c) => c !== DEFAULT_CLUB_KEY), trimmed]);
+      setGlobalClubs((serverClubs) => [...(serverClubs || []), trimmed]);
     }
     setSelectedClub(trimmed);
     setNewClubName('');
@@ -888,10 +933,9 @@ export function PlayerManagerScreen(props) {
       if (/^선(수부?)?\s*\+?$/i.test(s)) {
         return { grade: 0, gradePlus: hasPlus, detailRating: hasPlus ? '0.0' : '', matched: true };
       }
-      const decMatch = s.match(/^(\d{1,2})\.(\d)\s*부?$/);
-      if (decMatch) {
-        const g = Math.max(0, Math.min(15, parseInt(decMatch[1], 10)));
-        return { grade: g, gradePlus: false, detailRating: `${g}.${decMatch[2]}`, matched: true };
+      // 공개 부수 소수점 입력은 오류로 차단 (세부 부수는 별도 세부부수 열에서만 허용)
+      if (/\d+\.\d+/.test(s)) {
+        return { grade: null, gradePlus: false, detailRating: '', matched: false, hasDecimalError: true };
       }
       const intMatch = s.match(/^(\d{1,2})\s*(\+)?\s*부?\s*(\+)?$/);
       if (intMatch) {
@@ -1813,22 +1857,22 @@ export function PlayerManagerScreen(props) {
                   onChangeText={(txt) => {
                     setInputGradeText(txt);
                     const s = txt.trim();
-                    const hasPlus = s.includes('+');
                     if (!s) {
                       setInputGrade(null);
                       setInputGradePlus(false);
-                    } else if (s.includes('선')) {
-                      setInputGrade(0);
-                      setInputGradePlus(hasPlus);
-                      if (hasPlus) setInputDetailRating('0.0');
-                    } else {
-                      const n = parseInt(s.replace(/[^0-9]/g, ''), 10);
-                      if (!Number.isNaN(n)) {
-                        const clamped = Math.max(0, Math.min(15, n));
-                        setInputGrade(clamped);
-                        setInputGradePlus(hasPlus);
-                        if (hasPlus) setInputDetailRating(`${clamped}.0`);
-                      }
+                      setInputGradePm('');
+                      return;
+                    }
+                    if (hasDecimalGradeError(s)) {
+                      setInputGrade(null);
+                      return;
+                    }
+                    const parsed = parseStrictPublicGrade(s, { required: true });
+                    if (parsed.ok) {
+                      setInputGrade(parsed.grade);
+                      setInputGradePm(parsed.plusMinus);
+                      setInputGradePlus(parsed.plusMinus === '+');
+                      if (parsed.plusMinus === '+') setInputDetailRating(`${parsed.grade}.0`);
                     }
                   }}
                 />
@@ -1892,15 +1936,16 @@ export function PlayerManagerScreen(props) {
                   ]}
                   onPress={() => {
                     const targetGrade = inputGrade === null ? 6 : inputGrade;
-                    const nextPlus = !inputGradePlus;
+                    const nextPm = inputGradePm === '+' ? '' : '+';
                     if (inputGrade === null) setInputGrade(targetGrade);
-                    setInputGradePlus(nextPlus);
+                    setInputGradePm(nextPm);
+                    setInputGradePlus(nextPm === '+');
                     setInputGradeText(
                       targetGrade === 0
-                        ? `선수부${nextPlus ? '+' : ''}`
-                        : `${targetGrade}${nextPlus ? '+' : ''}`
+                        ? `선수부${nextPm}`
+                        : `${targetGrade}${nextPm}`
                     );
-                    if (nextPlus) {
+                    if (nextPm === '+') {
                       setInputDetailRating(`${targetGrade}.0`);
                     } else if (inputDetailRating === `${targetGrade}.0`) {
                       setInputDetailRating('');
@@ -1911,10 +1956,47 @@ export function PlayerManagerScreen(props) {
                     style={{
                       fontSize: 13,
                       fontWeight: '800',
-                      color: inputGradePlus ? '#FFFFFF' : '#DC2626'
+                      color: inputGradePm === '+' ? '#FFFFFF' : '#DC2626'
                     }}
                   >
-                    {inputGradePlus ? '✓ +' : '+'}
+                    {inputGradePm === '+' ? '✓ +' : '+'}
+                  </Text>
+                </TouchableOpacity>
+                {/* 부수 하위(-) 토글 버튼 */}
+                <TouchableOpacity
+                  style={[
+                    styles.smallTag,
+                    {
+                      marginRight: 0,
+                      paddingHorizontal: 14,
+                      borderColor: '#2563EB',
+                      backgroundColor: inputGradePm === '-' ? '#2563EB' : '#EFF6FF'
+                    }
+                  ]}
+                  onPress={() => {
+                    const targetGrade = inputGrade === null ? 6 : inputGrade;
+                    const nextPm = inputGradePm === '-' ? '' : '-';
+                    if (inputGrade === null) setInputGrade(targetGrade);
+                    setInputGradePm(nextPm);
+                    setInputGradePlus(false);
+                    setInputGradeText(
+                      targetGrade === 0
+                        ? `선수부${nextPm}`
+                        : `${targetGrade}${nextPm}`
+                    );
+                    if (inputDetailRating === `${targetGrade}.0`) {
+                      setInputDetailRating('');
+                    }
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 13,
+                      fontWeight: '800',
+                      color: inputGradePm === '-' ? '#FFFFFF' : '#2563EB'
+                    }}
+                  >
+                    {inputGradePm === '-' ? '✓ -' : '-'}
                   </Text>
                 </TouchableOpacity>
               </View>
@@ -2940,10 +3022,10 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
   );
 
   const lockMinutes = selfScoreLockMinutes !== undefined ? Number(selfScoreLockMinutes) : 5;
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [nowMs, setNowMs] = useState(() => getServerNowMs());
   useEffect(() => {
     if (isClosed || lockMinutes <= 0) return;
-    const timer = setInterval(() => setNowMs(Date.now()), 10000);
+    const timer = setInterval(() => setNowMs(getServerNowMs()), 10000);
     return () => clearInterval(timer);
   }, [isClosed, lockMinutes]);
 
@@ -3143,7 +3225,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
         setSyncStatus('error');
       }
     },
-    [canScore, activeTourneyId]
+    [isClosed, canScore, activeTourneyId, getTargetTourneyDocRef, getScopedBracketDocId]
   );
 
   // 특정 세션 업데이트 헬퍼
@@ -3642,23 +3724,21 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     const finalS2 = hasScoreInput ? (cleanS2 === '' ? '0' : cleanS2) : '';
 
     const oldWinner = targetMatch?.winner;
-    let isDownstreamPlayed = false;
-    if (oldWinner && oldWinner !== winnerName) {
-      let tempR = rIdx + 1;
-      let tempM = Math.floor(mIdx / 2);
-      while (tempR < activeRounds.length) {
-        if (activeRounds[tempR]?.[tempM]?.winner === oldWinner) {
-          isDownstreamPlayed = true;
-          break;
-        }
-        tempM = Math.floor(tempM / 2);
-        tempR++;
-      }
-    }
+    // 핵심 정책(2차 2-3): 바로 다음 라운드 경기가 이미 진행(점수·승자 기록)되었다면 이전 라운드 결과 변경 전면 차단
+    const nextRoundMatch = rIdx + 1 < activeRounds.length
+      ? activeRounds[rIdx + 1]?.[Math.floor(mIdx / 2)]
+      : null;
+    const isImmediateNextStarted = Boolean(
+      nextRoundMatch &&
+      (
+        (nextRoundMatch.winner && nextRoundMatch.winner !== 'BYE' && nextRoundMatch.winner !== 'WAITING') ||
+        (nextRoundMatch.s1 !== undefined && nextRoundMatch.s1 !== null && String(nextRoundMatch.s1).trim() !== '') ||
+        (nextRoundMatch.s2 !== undefined && nextRoundMatch.s2 !== null && String(nextRoundMatch.s2).trim() !== '')
+      )
+    );
 
-    // 본인 경기 입력 선수가 이미 다음 라운드가 진행된 결과를 번복하지 못하도록 보호
-    if (isDownstreamPlayed && !isAdmin && !isStaffScorer && playerScorer?.scope === 'own') {
-      showNotice(t('notice'), t('ownScorerDownstreamBlocked'));
+    if (oldWinner && oldWinner !== winnerName && isImmediateNextStarted) {
+      showNotice(t('notice'), t('nextRoundStartedBlockMsg'));
       return;
     }
 
@@ -3669,15 +3749,38 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
       try {
         const tourneyRef = getTargetTourneyDocRef();
         let committedSession = null;
+        let deniedReason = null;
 
         await runTransaction(db, async (tx) => {
           const snap = await tx.get(tourneyRef);
-          if (!snap.exists() || isClosed || snap.data()?.isClosed) return;
+          if (!snap.exists() || isClosed || snap.data()?.isClosed) {
+            deniedReason = 'closed';
+            return;
+          }
+          const nowServer = getServerNowMs();
           const serverSessions = deserializeTourneySessionsFromFirestore(snap.data().tourneySessions);
           const nextSessions = serverSessions.map((s) => {
             if (s.id !== activeSession.id) return s;
             const freshRounds = JSON.parse(JSON.stringify(s.rounds || []));
-            if (!freshRounds[rIdx]?.[mIdx] || !canScoreMatch(freshRounds[rIdx][mIdx], 'tournament')) {
+            const freshTarget = freshRounds[rIdx]?.[mIdx];
+            if (!freshTarget || !canScoreMatch(freshTarget, 'tournament', nowServer)) {
+              const ls = getMatchScoreLockState(freshTarget, lockMinutes, nowServer);
+              deniedReason = ls.isLocked ? ls.reason : 'permission';
+              return s;
+            }
+            const freshNext = rIdx + 1 < freshRounds.length
+              ? freshRounds[rIdx + 1]?.[Math.floor(mIdx / 2)]
+              : null;
+            const freshNextStarted = Boolean(
+              freshNext &&
+              (
+                (freshNext.winner && freshNext.winner !== 'BYE' && freshNext.winner !== 'WAITING') ||
+                (freshNext.s1 !== undefined && freshNext.s1 !== null && String(freshNext.s1).trim() !== '') ||
+                (freshNext.s2 !== undefined && freshNext.s2 !== null && String(freshNext.s2).trim() !== '')
+              )
+            );
+            if (freshTarget.winner && freshTarget.winner !== winnerName && freshNextStarted) {
+              deniedReason = 'next_started';
               return s;
             }
 
@@ -3775,10 +3878,23 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
         }
 
         setSyncStatus('saved');
+        if (!committedSession || deniedReason) {
+          if (deniedReason === 'next_started') {
+            showNotice(t('notice'), t('nextRoundStartedBlockMsg'));
+          } else if (deniedReason === 'auto') {
+            showNotice(t('matchScoreLockedTitle'), t('matchScoreLockedAlert', { mins: lockMinutes }));
+          } else if (deniedReason === 'manual') {
+            showNotice(t('matchScoreLockedTitle'), t('matchScoreLockedManualAlert'));
+          } else if (deniedReason === 'closed') {
+            showNotice(t('notice'), t('tourneyClosedNotice'));
+          } else {
+            showNotice(t('notice'), t('firestorePermErr'));
+          }
+          return;
+        }
         showSaveToast?.(t('savedToastMsg'));
         if (
-          committedSession &&
-          (activeTournament?.enableTableBoard || activeTournament?.details?.enableTableBoard)
+          activeTournament?.enableTableBoard || activeTournament?.details?.enableTableBoard
         ) {
           notifyTableBoardMatchFinished({
             db,
@@ -3804,17 +3920,7 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
       }
     };
 
-    if (isDownstreamPlayed) {
-      confirmAction(
-        t('overrideWinnerWarnTitle'),
-        t('overrideWinnerWarnMsg'),
-        applyWinTransactional,
-        t('apply'),
-        t('cancel')
-      );
-    } else {
-      applyWinTransactional();
-    }
+    applyWinTransactional();
   };
 
   // 운영자 전용: 토너먼트 개별 경기 수동 잠금 / 잠금 해제 (하이브리드 제어)
@@ -5435,6 +5541,10 @@ const LeagueMatchCard = React.memo(({
     latestScoresRef.current = { s1: nextS1, s2: nextS2 };
     dirtyRef.current = true;
     if (debounceRef.current) clearTimeout(debounceRef.current);
+    // 한쪽만 입력 중일 때는 조기 완료·현황판 오호출을 막기 위해 양쪽 입력 또는 양쪽 비움 시에만 자동 저장
+    const bothFilled = String(nextS1 ?? '').trim() !== '' && String(nextS2 ?? '').trim() !== '';
+    const bothEmpty = String(nextS1 ?? '').trim() === '' && String(nextS2 ?? '').trim() === '';
+    if (!bothFilled && !bothEmpty) return;
     debounceRef.current = setTimeout(() => {
       dirtyRef.current = false;
       updateScoreRef.current(matchInfo.id, nextS1, nextS2);
@@ -6970,10 +7080,10 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
   } = useContext(TournamentContext);
 
   const lockMinutes = selfScoreLockMinutes !== undefined ? Number(selfScoreLockMinutes) : 5;
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [nowMs, setNowMs] = useState(() => getServerNowMs());
   useEffect(() => {
     if (isClosed || lockMinutes <= 0) return;
-    const timer = setInterval(() => setNowMs(Date.now()), 10000);
+    const timer = setInterval(() => setNowMs(getServerNowMs()), 10000);
     return () => clearInterval(timer);
   }, [isClosed, lockMinutes]);
 
@@ -7000,6 +7110,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
 
   const [isSummaryModal, setIsSummaryModal] = useState(false);
   const [isLeagueSaveModal, setIsLeagueSaveModal] = useState(false);
+  const [mountPrintableScorecards, setMountPrintableScorecards] = useState(false);
   const [isTieBreakerModal, setIsTieBreakerModal] = useState(false);
 
   const gridCaptureRef = useRef();
@@ -8430,7 +8541,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
               </TouchableOpacity>
               <TouchableOpacity
                 style={[styles.actionBtn3, { backgroundColor: '#2563EB' }]}
-                onPress={() => setIsLeagueSaveModal(true)}
+                onPress={() => { setMountPrintableScorecards(true); setIsLeagueSaveModal(true); }}
               >
                 <Text style={styles.actionBtn3Text}>{t('saveImageBtn')}</Text>
               </TouchableOpacity>
@@ -8575,7 +8686,8 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
         {renderSummaryModal()}
         {renderRenameSessionModal()}
 
-        {/* 숨겨진 심판 기록지 출력용 영역 */}
+        {/* 숨겨진 심판 기록지 출력용 영역 (성능 최적화: 저장 모달 오픈 시에만 지연 마운트) */}
+        {mountPrintableScorecards && (
         <View pointerEvents="none" style={{ position: 'absolute', top: -10000, left: 0, opacity: 0 }}>
           <View ref={printableScorecardsRef} collapsable={false} style={{ width: 800, backgroundColor: '#fff', padding: 20 }}>
             <View style={{ alignItems: 'center', marginBottom: 20, paddingBottom: 12, borderBottomWidth: 1.5, borderColor: '#CBD5E1' }}>
@@ -8662,6 +8774,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
             </View>
           </View>
         </View>
+        )}
       </View>
     );
   }

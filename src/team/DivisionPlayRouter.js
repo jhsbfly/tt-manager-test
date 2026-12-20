@@ -4,7 +4,7 @@
 // - 개인전 부서 -> ind_divisions/{structureId} 전용 TournamentContext 브릿지로 기존 v9-1 League/Tournament 화면 100% 재사용
 //   (2단계 매칭에서 확정한 1조, 2조, 3조가 그대로 기본 로드되며 수정 후 경기 시작 가능)
 
-import React, { useState, useEffect, useMemo, useCallback, useContext } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useContext, useRef } from 'react';
 import { View, Text, TouchableOpacity, ActivityIndicator, StyleSheet } from 'react-native';
 import {
   doc,
@@ -36,6 +36,7 @@ import {
   serializeTourneySessionsForFirestore,
   deserializeTourneySessionsFromFirestore,
   showNotice,
+  getServerNowMs,
 } from '../../appUtils';
 
 
@@ -104,6 +105,10 @@ function IndividualDivisionBridge({
   }, [assignedGroups]);
 
   const fallbackTourneySessions = useMemo(() => createDefaultTourneySessions(t), [t]);
+  const fallbackLeagueRef = useRef(fallbackLeagueSessions);
+  fallbackLeagueRef.current = fallbackLeagueSessions;
+  const fallbackTourneyRef = useRef(fallbackTourneySessions);
+  fallbackTourneyRef.current = fallbackTourneySessions;
 
   useEffect(() => {
     if (!db || !tournamentId || !structureId) {
@@ -120,18 +125,18 @@ function IndividualDivisionBridge({
           leagueSessions:
             Array.isArray(d.leagueSessions) && d.leagueSessions.length > 0
               ? d.leagueSessions
-              : fallbackLeagueSessions,
+              : fallbackLeagueRef.current,
           tourneySessions: (() => {
             const ds = deserializeTourneySessionsFromFirestore(d.tourneySessions);
-            return ds.length > 0 ? ds : fallbackTourneySessions;
+            return ds.length > 0 ? ds : fallbackTourneyRef.current;
           })(),
         });
       } else {
         setDivDoc({
           structureId,
           divisionName: structure.name,
-          leagueSessions: fallbackLeagueSessions,
-          tourneySessions: fallbackTourneySessions,
+          leagueSessions: fallbackLeagueRef.current,
+          tourneySessions: fallbackTourneyRef.current,
           rankingSystem: tournament?.rankingSystem || 'wins',
           savedBrackets: [],
         });
@@ -159,7 +164,7 @@ function IndividualDivisionBridge({
       () => setLoading(false)
     );
     return () => unsub();
-  }, [db, tournamentId, structureId, shouldUseLiveSync, lastTourneySyncAt, fallbackLeagueSessions, fallbackTourneySessions]);
+  }, [db, tournamentId, structureId, shouldUseLiveSync, lastTourneySyncAt]);
 
   const leagueSessions = divDoc?.leagueSessions || fallbackLeagueSessions;
   const tourneySessions = divDoc?.tourneySessions || fallbackTourneySessions;
@@ -192,11 +197,42 @@ function IndividualDivisionBridge({
 
   const handleUpdateLeagueSessions = useCallback(
     async (updater) => {
-      const next = typeof updater === 'function' ? updater(leagueSessions) : updater;
-      setDivDoc((prev) => ({ ...(prev || {}), leagueSessions: next }));
-      await ensureAndUpdateIndDoc({ leagueSessions: next });
+      if (!tournamentId || !structureId || tournament?.isClosed) return;
+      if (typeof updater === 'function') {
+        setDivSyncStatus('saving');
+        try {
+          const indRef = doc(db, 'tournaments', tournamentId, 'ind_divisions', structureId);
+          let committed = null;
+          await runTransaction(db, async (tx) => {
+            const snap = await tx.get(indRef);
+            const serverCurrent =
+              snap.exists() && Array.isArray(snap.data().leagueSessions)
+                ? snap.data().leagueSessions
+                : leagueSessions;
+            committed = updater(serverCurrent);
+            tx.set(
+              indRef,
+              sanitizeFirestoreData({
+                structureId,
+                divisionName: structure.name || '',
+                leagueSessions: committed,
+                updatedAt: Date.now(),
+              }),
+              { merge: true }
+            );
+          });
+          if (committed) setDivDoc((prev) => ({ ...(prev || {}), leagueSessions: committed }));
+          setDivSyncStatus('saved');
+        } catch (e) {
+          setDivSyncStatus('error');
+          parentCtx.showSaveToast?.(t('offlineRetryMsg'), 'error');
+        }
+        return;
+      }
+      setDivDoc((prev) => ({ ...(prev || {}), leagueSessions: updater }));
+      await ensureAndUpdateIndDoc({ leagueSessions: updater });
     },
-    [leagueSessions, ensureAndUpdateIndDoc]
+    [db, tournamentId, structureId, structure?.name, tournament?.isClosed, leagueSessions, ensureAndUpdateIndDoc, parentCtx, t]
   );
 
   const handleUpdateTourneySessions = useCallback(
@@ -239,7 +275,7 @@ function IndividualDivisionBridge({
 
         await runTransaction(db, async (tx) => {
           const snap = await tx.get(indRef);
-          const now = Date.now();
+          const now = getServerNowMs();
           const current = snap.exists() && Array.isArray(snap.data().leagueSessions)
             ? snap.data().leagueSessions
             : leagueSessions;
@@ -253,9 +289,10 @@ function IndividualDivisionBridge({
                 deniedReason = ls.isLocked ? ls.reason : 'permission';
                 return m;
               }
-              const nextS1 = String(s1 ?? '');
-              const nextS2 = String(s2 ?? '');
-              const isNowCompleted = nextS1 !== '' || nextS2 !== '';
+              const nextS1 = String(s1 ?? '').trim();
+              const nextS2 = String(s2 ?? '').trim();
+              // 핵심 수정(3차 2-2): 양쪽 점수가 모두 입력되었을 때만 완료 처리 및 현황판 다음 경기 자동 호출
+              const isNowCompleted = nextS1 !== '' && nextS2 !== '';
               return {
                 ...m,
                 s1: nextS1,
@@ -274,12 +311,12 @@ function IndividualDivisionBridge({
           if (deniedReason) return;
           tx.set(
             indRef,
-            {
+            sanitizeFirestoreData({
               structureId,
-              divisionName: structure.name,
+              divisionName: structure.name || '',
               leagueSessions: next,
               updatedAt: now,
-            },
+            }),
             { merge: true }
           );
         });
@@ -287,7 +324,7 @@ function IndividualDivisionBridge({
         setDivSyncStatus('saved');
         if (!deniedReason) {
           parentCtx.showSaveToast?.(t('savedToastMsg'));
-          const isCompletedScore = String(s1 ?? '') !== '' || String(s2 ?? '') !== '';
+          const isCompletedScore = String(s1 ?? '').trim() !== '' && String(s2 ?? '').trim() !== '';
           if (
             isCompletedScore &&
             (tournament?.enableTableBoard || tournament?.details?.enableTableBoard)
@@ -644,6 +681,7 @@ function IndividualDivisionBridge({
           tournamentId={tournamentId}
           structure={structure}
           leagueSessions={leagueSessions}
+          actorName={authCtx.scorerDisplayName || '운영자'}
           onUpdateLeagueSessions={handleUpdateLeagueSessions}
           onClose={() => setShowIndExceptionModal(false)}
         />
@@ -671,11 +709,34 @@ export default function DivisionPlayRouter({
   onToggleMenuCollapsed = null,
 }) {
   const tourneyCtx = useContext(TournamentContext) || {};
+  const authCtx = useContext(AuthContext) || {};
   const tableLookupMap = tourneyCtx.tableLookupMap || {};
   const tableBoardHasTwoFloors = Boolean(tourneyCtx.tableBoardHasTwoFloors);
   const [forceOpenEmptyInd, setForceOpenEmptyInd] = useState(false);
   const [indStageTab, setIndStageTab] = useState(
     initialViewMode === 'bracket' ? 'tournament' : 'league'
+  );
+
+  // 핵심 수정(2차 2-1): 모든 Hook을 조건부 return 위로 올려 React Rules of Hooks 준수
+  const activeStructures = useMemo(() => {
+    const list = tournament?.matchStructures || [];
+    return list.filter((s) => s.isActive !== false);
+  }, [tournament?.matchStructures]);
+
+  // 이미 매칭이 확정된 부서를 우선 기본 선택
+  const [selectedStructureId, setSelectedStructureId] = useState(() => {
+    const withAssigned = activeStructures.find(
+      (s) => (groupAssignmentsMap?.[s.structureId]?.groups || []).length > 0
+    );
+    return withAssigned?.structureId || activeStructures[0]?.structureId || null;
+  });
+
+  const canManageAdmin = Boolean(
+    authCtx.isAdmin ||
+    userRoleDoc?.isAdmin === true ||
+    userRoleDoc?.role === 'admin' ||
+    userRoleDoc?.role === 'superAdmin' ||
+    userRoleDoc?.role === 'superadmin'
   );
 
   if (!isEnhancedTournament) {
@@ -686,19 +747,6 @@ export default function DivisionPlayRouter({
       <LegacyIndividualLeagueScreen onBack={onBackToHub} />
     ) : null;
   }
-
-  const activeStructures = useMemo(() => {
-    const list = tournament.matchStructures || [];
-    return list.filter((s) => s.isActive !== false);
-  }, [tournament.matchStructures]);
-
-  // 이미 매칭이 확정된 부서를 우선 기본 선택
-  const [selectedStructureId, setSelectedStructureId] = useState(() => {
-    const withAssigned = activeStructures.find(
-      (s) => (groupAssignmentsMap?.[s.structureId]?.groups || []).length > 0
-    );
-    return withAssigned?.structureId || activeStructures[0]?.structureId || null;
-  });
 
   const currentStructure =
     activeStructures.find((s) => s.structureId === selectedStructureId) ||
@@ -720,13 +768,14 @@ export default function DivisionPlayRouter({
   const tourneyName = tournament.name || tournament.title || '탁구대회';
   const tourneyDate = tournament.details?.eventDate || tournament.date || '';
 
-  const handlePrintTeamLeague = async (leagueMatches, targetGroupId = null) => {
+  const handlePrintTeamLeague = async (leagueMatches, targetGroupId = null, manualOverrides = {}) => {
     const html = buildGroupLeagueScorecardsHtml({
       tournamentTitle: tourneyName,
       tournamentDate: tourneyDate,
       structure: currentStructure,
       groups,
       leagueMatches,
+      manualOverrides,
       targetGroupId,
       tableLookupMap,
       hasTwoFloors: tableBoardHasTwoFloors,
@@ -795,7 +844,7 @@ export default function DivisionPlayRouter({
             [{currentStructure.name}]의 조편성 매칭이 아직 확정되지 않았습니다.{'\n'}
             운영자는 아래 버튼으로 바로 선수·팀 조편성을 진행해 주세요.
           </Text>
-          {userRoleDoc?.isAdmin && (
+          {canManageAdmin && (
             <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 16, justifyContent: 'center' }}>
               {onGoToMatching && (
                 <TouchableOpacity
