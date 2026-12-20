@@ -173,6 +173,21 @@ export default function TableBoardScreen({
   const [floorViewTab, setFloorViewTab] = useState(initialFloorTab || 'all'); // 'all' (기본) | '1' | '2'
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [urlCopiedNotice, setUrlCopiedNotice] = useState(false);
+  const [scoreboardDark, setScoreboardDark] = useState(() => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      try {
+        const params = new URLSearchParams(window.location.search || '');
+        const tParam = params.get('theme');
+        if (tParam === 'light') return false;
+        if (tParam === 'dark') return true;
+        const saved = window.localStorage?.getItem('tt_scoreboard_theme');
+        if (saved === 'light') return false;
+        if (saved === 'dark') return true;
+      } catch (_) {}
+    }
+    return true; // 대형 TV/모니터 눈부심 방지를 위해 전광판 기본값은 다크 테마
+  });
+  const isDarkBoard = Boolean(scoreboardMode && scoreboardDark);
 
   useEffect(() => {
     if (initialFloorTab) {
@@ -301,6 +316,25 @@ export default function TableBoardScreen({
     [standaloneScoreboard, tournamentId]
   );
 
+  const handleToggleScoreboardTheme = useCallback(() => {
+    setScoreboardDark((prev) => {
+      const next = !prev;
+      if (Platform.OS === 'web' && typeof window !== 'undefined') {
+        try {
+          window.localStorage?.setItem('tt_scoreboard_theme', next ? 'dark' : 'light');
+          if (standaloneScoreboard && tournamentId) {
+            const params = new URLSearchParams(window.location.search || '');
+            params.set('scoreboard', '1');
+            params.set('tid', tournamentId);
+            params.set('theme', next ? 'dark' : 'light');
+            window.history?.replaceState?.(null, '', `${window.location.pathname}?${params.toString()}`);
+          }
+        } catch (_) {}
+      }
+      return next;
+    });
+  }, [standaloneScoreboard, tournamentId]);
+
   const handleCopyScoreboardUrl = useCallback(async () => {
     if (Platform.OS !== 'web' || typeof window === 'undefined' || !tournamentId) return;
     try {
@@ -310,6 +344,9 @@ export default function TableBoardScreen({
       params.set('tid', tournamentId);
       if (floorViewTab && floorViewTab !== 'all') {
         params.set('floor', String(floorViewTab));
+      }
+      if (!scoreboardDark) {
+        params.set('theme', 'light');
       }
       const shareUrl = `${base}?${params.toString()}`;
       let copied = false;
@@ -338,7 +375,7 @@ export default function TableBoardScreen({
         notify('전광판 주소', shareUrl);
       }
     } catch (_) {}
-  }, [tournamentId, floorViewTab]);
+  }, [tournamentId, floorViewTab, scoreboardDark]);
 
   // 1) table_board/main 구독 (미존재 시 운영자면 자동 초기화, 관전자면 초기 프리뷰 표시)
   useEffect(() => {
@@ -1465,12 +1502,16 @@ export default function TableBoardScreen({
     return (
       <View
         key={`floor-${floorObj.floor}`}
-        style={[styles.floorPanel, compactSplit && { flex: 1, minWidth: 360 }]}
+        style={[
+          styles.floorPanel,
+          isDarkBoard && styles.floorPanelDark,
+          compactSplit && { flex: 1, minWidth: 360 },
+        ]}
       >
         {/* 구장 헤더 (층 구분 없이 구장명 자유 표시·수정) */}
-        <View style={styles.floorHeader}>
+        <View style={[styles.floorHeader, isDarkBoard && { borderColor: '#1E293B' }]}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 7, flexShrink: 1, flexWrap: 'wrap' }}>
-            <View style={[styles.hallDot, floorObj.floor === 2 && { backgroundColor: '#7C3AED' }]} />
+            <View style={[styles.hallDot, floorObj.floor === 2 && { backgroundColor: '#7C3AED' }, isDarkBoard && { backgroundColor: floorObj.floor === 2 ? '#A78BFA' : '#38BDF8' }]} />
             {layoutEditMode && canManage ? (
               <TextInput
                 style={styles.hallNameInput}
@@ -1482,7 +1523,7 @@ export default function TableBoardScreen({
               />
             ) : (
               <>
-                <Text style={styles.floorTitle}>
+                <Text style={[styles.floorTitle, isDarkBoard && { color: '#F8FAFC', fontSize: 16.5 }]}>
                   {floorObj.name || (floorObj.floor === 1 ? '주경기장' : '보조구장')}
                 </Text>
                 {canManage && !scoreboardMode && (
@@ -1499,7 +1540,7 @@ export default function TableBoardScreen({
                 )}
               </>
             )}
-            <Text style={styles.floorMeta}>
+            <Text style={[styles.floorMeta, isDarkBoard && { color: '#94A3B8' }]}>
               ({cols}×{rows} · 탁구대 {tableCount}대)
             </Text>
           </View>
@@ -1556,16 +1597,19 @@ export default function TableBoardScreen({
                         onPress={() => openTableModal(floorObj, cell)}
                         style={[
                           styles.gridCellWrap,
+                          scoreboardMode && styles.gridCellWrapScoreboard,
                           styles.nonTableCell,
-                          cell.type === CELL_TYPES.HQ && styles.hqCell,
-                          cell.type === CELL_TYPES.ENTRANCE && styles.entranceCell,
+                          isDarkBoard && styles.nonTableCellDark,
+                          cell.type === CELL_TYPES.HQ && (isDarkBoard ? styles.hqCellDark : styles.hqCell),
+                          cell.type === CELL_TYPES.ENTRANCE && (isDarkBoard ? styles.entranceCellDark : styles.entranceCell),
                           layoutEditMode && styles.editOutline,
                         ]}
                       >
                         <Text
                           style={[
                             styles.nonTableTxt,
-                            cell.type === CELL_TYPES.AISLE && { color: '#94A3B8', fontWeight: '500' },
+                            isDarkBoard && { color: '#CBD5E1' },
+                            cell.type === CELL_TYPES.AISLE && { color: isDarkBoard ? '#64748B' : '#94A3B8', fontWeight: '500' },
                           ]}
                         >
                           {icon}
@@ -1588,6 +1632,26 @@ export default function TableBoardScreen({
                   const scoreB = liveMatch ? liveMatch.scoreB : curMatch?.scoreB || '';
                   const hasScore = scoreA !== '' || scoreB !== '';
                   const liveAlreadyDone = Boolean(liveMatch && liveMatch.status === 'finished');
+                  const cardBgColor = isDarkBoard
+                    ? cell.status === TABLE_STATUS.CALLING
+                      ? '#431407'
+                      : cell.status === TABLE_STATUS.PLAYING
+                      ? '#0F172A'
+                      : cell.status === TABLE_STATUS.FINISHED_WAIT
+                      ? '#052E16'
+                      : cell.status === TABLE_STATUS.DISABLED
+                      ? '#0B1120'
+                      : '#1E293B'
+                    : stMeta.bg;
+                  const cardBorderColor = isSearchHit
+                    ? '#FACC15'
+                    : cell.status === TABLE_STATUS.CALLING
+                    ? '#F97316'
+                    : cell.status === TABLE_STATUS.PLAYING && phaseMeta
+                    ? phaseMeta.color
+                    : isDarkBoard
+                    ? '#334155'
+                    : stMeta.border;
 
                   return (
                     <TouchableOpacity
@@ -1599,13 +1663,15 @@ export default function TableBoardScreen({
                         scoreboardMode && styles.gridCellWrapScoreboard,
                         styles.tableCard,
                         {
-                          backgroundColor: stMeta.bg,
-                          borderColor: isSearchHit
-                            ? '#EAB308'
-                            : cell.status === TABLE_STATUS.PLAYING && phaseMeta
-                            ? phaseMeta.color
-                            : stMeta.border,
-                          borderWidth: isSearchHit ? 3 : cell.status === TABLE_STATUS.CALLING ? 2 : 1.5,
+                          backgroundColor: cardBgColor,
+                          borderColor: cardBorderColor,
+                          borderWidth: isSearchHit
+                            ? 3
+                            : cell.status === TABLE_STATUS.CALLING
+                            ? 2.5
+                            : isDarkBoard && cell.status === TABLE_STATUS.PLAYING
+                            ? 2
+                            : 1.5,
                         },
                         layoutEditMode && styles.editOutline,
                       ]}
@@ -1631,7 +1697,11 @@ export default function TableBoardScreen({
                       <View style={styles.tableCardHead}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 }}>
                           <Text
-                            style={[styles.tableNoTxt, scoreboardMode && styles.tableNoTxtScoreboard]}
+                            style={[
+                              styles.tableNoTxt,
+                              scoreboardMode && styles.tableNoTxtScoreboard,
+                              isDarkBoard && { color: '#F8FAFC' },
+                            ]}
                             numberOfLines={1}
                           >
                             {cell.label || `${cell.tableNo}번`}
@@ -1674,13 +1744,13 @@ export default function TableBoardScreen({
                               numberOfLines={1}
                               style={[
                                 styles.matchPhaseTag,
-                                { color: phaseMeta?.color || '#1D4ED8' },
+                                { color: isDarkBoard ? '#93C5FD' : phaseMeta?.color || '#1D4ED8' },
                               ]}
                             >
                               {phaseMeta?.label} · {curMatch.groupName}
                             </Text>
                             {cell.status === TABLE_STATUS.PLAYING && cell.startedAt && (
-                              <Text style={styles.timerTxt}>
+                              <Text style={[styles.timerTxt, isDarkBoard && { color: '#CBD5E1' }]}>
                                 ⏱{formatElapsed(cell.startedAt, nowMs)}
                               </Text>
                             )}
@@ -1690,14 +1760,18 @@ export default function TableBoardScreen({
                           <View style={styles.vsBlock}>
                             <Text
                               numberOfLines={1}
-                              style={[styles.playerLine, scoreboardMode && styles.playerLineScoreboard]}
+                              style={[
+                                styles.playerLine,
+                                scoreboardMode && styles.playerLineScoreboard,
+                                isDarkBoard && { color: '#FFFFFF' },
+                              ]}
                             >
                               {curMatch.sideA}
                             </Text>
                             <View style={styles.vsScoreRow}>
-                              <Text style={styles.vsSmall}>vs</Text>
+                              <Text style={[styles.vsSmall, isDarkBoard && { color: '#94A3B8' }]}>vs</Text>
                               {hasScore && (
-                                <View style={styles.liveScorePill}>
+                                <View style={[styles.liveScorePill, isDarkBoard && { backgroundColor: '#2563EB' }]}>
                                   <Text
                                     style={[
                                       styles.liveScoreTxt,
@@ -1711,7 +1785,11 @@ export default function TableBoardScreen({
                             </View>
                             <Text
                               numberOfLines={1}
-                              style={[styles.playerLine, scoreboardMode && styles.playerLineScoreboard]}
+                              style={[
+                                styles.playerLine,
+                                scoreboardMode && styles.playerLineScoreboard,
+                                isDarkBoard && { color: '#FFFFFF' },
+                              ]}
                             >
                               {curMatch.sideB}
                             </Text>
@@ -1762,8 +1840,8 @@ export default function TableBoardScreen({
 
                       {/* 하단 다음 순서(Next Up) 미리보기 바 */}
                       {nextUp && cell.status !== TABLE_STATUS.DISABLED && (
-                        <View style={styles.nextUpStrip}>
-                          <Text numberOfLines={1} style={styles.nextUpTxt}>
+                        <View style={[styles.nextUpStrip, isDarkBoard && styles.nextUpStripDark]}>
+                          <Text numberOfLines={1} style={[styles.nextUpTxt, isDarkBoard && { color: '#CBD5E1' }]}>
                             다음: {nextUp.sideA} vs {nextUp.sideB}
                             {(cell.queue || []).length > 1 ? ` (+${cell.queue.length - 1})` : ''}
                           </Text>
@@ -1811,7 +1889,7 @@ export default function TableBoardScreen({
   });
 
   return (
-    <View style={styles.container}>
+    <View style={[styles.container, isDarkBoard && { backgroundColor: '#0B1120' }]}>
       {/* ========================================================= */}
       {/* 대형 모니터 전용 전광판 상단 헤더 바 (scoreboardMode 전용) */}
       {/* ========================================================= */}
@@ -1876,6 +1954,12 @@ export default function TableBoardScreen({
             <View style={styles.sbClockPill}>
               <Text style={styles.sbClockTxt}>🕒 {formatClockShort(nowMs)}</Text>
             </View>
+
+            <TouchableOpacity style={styles.sbActionBtn} onPress={handleToggleScoreboardTheme}>
+              <Text style={styles.sbActionBtnTxt}>
+                {scoreboardDark ? '☀️ 라이트' : '🌙 다크'}
+              </Text>
+            </TouchableOpacity>
 
             {Platform.OS === 'web' && (
               <TouchableOpacity style={styles.sbActionBtn} onPress={handleCopyScoreboardUrl}>
@@ -2247,13 +2331,13 @@ export default function TableBoardScreen({
       {/* ========================================================= */}
       {/* 하단 범례 바 */}
       {/* ========================================================= */}
-      <View style={styles.legendBar}>
-        <Text style={styles.legendItem}>🟧 호출 중</Text>
-        <Text style={[styles.legendItem, { color: '#0D9488' }]}>■ 개인 예선</Text>
-        <Text style={[styles.legendItem, { color: '#2563EB' }]}>■ 개인 본선</Text>
-        <Text style={[styles.legendItem, { color: '#7C3AED' }]}>■ 단체 예선</Text>
-        <Text style={[styles.legendItem, { color: '#DC2626' }]}>■ 단체 본선</Text>
-        <Text style={styles.legendHint}>
+      <View style={[styles.legendBar, isDarkBoard && styles.legendBarDark]}>
+        <Text style={[styles.legendItem, isDarkBoard && { color: '#FDBA74' }]}>🟧 호출 중</Text>
+        <Text style={[styles.legendItem, { color: isDarkBoard ? '#2DD4BF' : '#0D9488' }]}>■ 개인 예선</Text>
+        <Text style={[styles.legendItem, { color: isDarkBoard ? '#60A5FA' : '#2563EB' }]}>■ 개인 본선</Text>
+        <Text style={[styles.legendItem, { color: isDarkBoard ? '#C084FC' : '#7C3AED' }]}>■ 단체 예선</Text>
+        <Text style={[styles.legendItem, { color: isDarkBoard ? '#F87171' : '#DC2626' }]}>■ 단체 본선</Text>
+        <Text style={[styles.legendHint, isDarkBoard && { color: '#94A3B8' }]}>
           {canStartMatch
             ? '※ 호출 중 테이블의 [▶ 경기 시작] 1클릭 · 결과 저장 시 다음 경기 자동 호출'
             : '※ 실시간 테이블 현황 및 다음 예정 경기 안내'}
@@ -3338,6 +3422,12 @@ const styles = StyleSheet.create({
   tableNoTxtScoreboard: { fontSize: 15 },
   playerLineScoreboard: { fontSize: 14 },
   liveScoreTxtScoreboard: { fontSize: 13 },
+  floorPanelDark: { backgroundColor: '#111827', borderColor: '#1E293B' },
+  nonTableCellDark: { backgroundColor: '#1E293B', borderColor: '#334155' },
+  hqCellDark: { backgroundColor: '#1E1B4B', borderColor: '#6366F1', borderStyle: 'solid' },
+  entranceCellDark: { backgroundColor: '#064E3B', borderColor: '#10B981', borderStyle: 'solid' },
+  nextUpStripDark: { backgroundColor: '#0B1120', borderColor: '#334155' },
+  legendBarDark: { backgroundColor: '#020617', borderColor: '#1E293B' },
   tickerLabel: { color: '#FDE047', fontSize: 12, fontWeight: '800', flexShrink: 0 },
   tickerEmpty: { color: '#94A3B8', fontSize: 12 },
   tickerChip: {

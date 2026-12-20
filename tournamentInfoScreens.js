@@ -12,7 +12,8 @@ import {
   Alert,
   ActivityIndicator,
   Keyboard,
-  Platform
+  Platform,
+  useWindowDimensions
 } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as MediaLibrary from 'expo-media-library';
@@ -20,6 +21,8 @@ import { collection, getDocs, onSnapshot } from 'firebase/firestore';
 import { db } from './firebaseConfig';
 import {
   DEFAULT_CLUB_KEY,
+  computeDdayLabel,
+  copyTextToClipboard,
   toSafeDocId,
   parseDeadlineMs,
   getRegistrationCloseState,
@@ -68,6 +71,8 @@ export function TournamentTopNavBar({
   enableTableBoard
 }) {
   const { t } = useContext(TranslationContext);
+  const { width: winWidth } = useWindowDimensions();
+  const isWideNav = winWidth >= 780;
   const authCtx = useContext(AuthContext) || {};
   const tourneyCtx = useContext(TournamentContext) || {};
   const closed = isClosed !== undefined ? Boolean(isClosed) : Boolean(tourneyCtx.isTournamentClosed);
@@ -90,114 +95,162 @@ export function TournamentTopNavBar({
   };
 
   const tabs = [
-    { key: 'overview', label: t('navOverview') },
+    { key: 'overview', icon: '🏠', label: t('navOverview') },
     {
       key: 'registration',
+      icon: '✍️',
       label:
         !closed && pendingCount > 0
           ? t('navRegistrationPending', { count: pendingCount })
           : t('navRegistration')
     },
-    ...(isAdmin && isEnhanced && !closed ? [{ key: 'operation', label: t('navOperation') }] : []),
-    { key: 'bracketOverview', label: t('navBracketOverview') },
-    { key: 'play', label: t('navPlay') },
-    ...(hasTableBoard ? [{ key: 'tableBoard', label: t('navTableBoard') }] : []),
-    { key: 'results', label: t('navResults') }
+    ...(isAdmin && isEnhanced && !closed ? [{ key: 'operation', icon: '🧩', label: t('navOperation') }] : []),
+    { key: 'bracketOverview', icon: '📊', label: t('navBracketOverview') },
+    { key: 'play', icon: '🏓', label: t('navPlay') },
+    ...(hasTableBoard ? [{ key: 'tableBoard', icon: '📋', label: t('navTableBoard') }] : []),
+    { key: 'results', icon: '🏆', label: t('navResults') }
   ];
 
   return (
-    <View style={{ backgroundColor: '#FFFFFF', borderBottomWidth: 1, borderColor: '#E2E8F0' }}>
-      <View style={{ width: '100%', maxWidth: 960, alignSelf: 'center' }}>
-      {/* 최상단 대회 제목 & 목록 복귀 헤더 */}
-      <View style={[styles.header, { paddingVertical: 10, paddingHorizontal: 14, borderBottomWidth: 0 }]}>
-        <TouchableOpacity onPress={onBackToList} style={{ paddingRight: 8 }}>
-          <Text style={styles.backBtn}>{t('backToTournaments')}</Text>
-        </TouchableOpacity>
-        <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 4 }}>
-          <Text
-            numberOfLines={1}
-            style={[styles.headerTitle, { fontSize: 16, flexShrink: 1 }]}
-          >
-            {tournamentName || t('tourneyDetailDefault')}
-          </Text>
-          {closed && (
-            <View style={styles.statusBadgeClosed}>
-              <Text style={{ fontSize: 10, fontWeight: '700', color: '#FFFFFF' }}>
-                {t('closedBadge')}
-              </Text>
-            </View>
-          )}
-        </View>
-        {closed ? (
-          <View style={{ width: 64 }} />
-        ) : authCtx.isPlayerScorer ? (
+    <View
+      style={{
+        backgroundColor: '#FFFFFF',
+        borderBottomWidth: 1,
+        borderColor: '#E2E8F0',
+        shadowColor: '#0F172A',
+        shadowOffset: { width: 0, height: 1 },
+        shadowOpacity: 0.04,
+        shadowRadius: 5,
+        elevation: 2
+      }}
+    >
+      <View style={{ width: '100%', maxWidth: 1040, alignSelf: 'center' }}>
+        {/* 최상단 대회 제목 & 목록 복귀 헤더 */}
+        <View style={[styles.header, { paddingVertical: 10, paddingHorizontal: 14, borderBottomWidth: 0 }]}>
           <TouchableOpacity
+            onPress={onBackToList}
             style={{
-              backgroundColor: '#ECFDF5',
+              backgroundColor: '#F1F5F9',
               borderWidth: 1,
-              borderColor: '#6EE7B7',
-              paddingVertical: 4,
-              paddingHorizontal: 8,
+              borderColor: '#E2E8F0',
+              paddingVertical: 6,
+              paddingHorizontal: 10,
               borderRadius: 999
             }}
-            onPress={() =>
-              confirmAction(
-                t('notice'),
-                t('playerLogoutConfirm', { name: authCtx.playerScorer?.name || '' }),
-                () => authCtx.logoutPlayerScorer?.(),
-                t('confirm'),
-                t('cancel')
-              )
-            }
           >
-            <Text style={{ fontSize: 11, fontWeight: '700', color: '#047857' }}>
-              🎯 {authCtx.playerScorer?.name} ✕
+            <Text style={{ fontSize: 12.5, color: '#1E293B', fontWeight: '700' }}>
+              {t('backToTournaments')}
             </Text>
           </TouchableOpacity>
-        ) : !authCtx.isAdmin && !authCtx.isStaffScorer && authCtx.openLoginModal ? (
-          <TouchableOpacity
-            style={{
-              backgroundColor: '#ECFDF5',
-              borderWidth: 1,
-              borderColor: '#6EE7B7',
-              paddingVertical: 5,
-              paddingHorizontal: 8,
-              borderRadius: 999,
-              flexShrink: 1,
-              maxWidth: '52%'
-            }}
-            onPress={() => authCtx.openLoginModal('player')}
-          >
-            <Text numberOfLines={1} style={{ fontSize: 10.5, fontWeight: '700', color: '#047857' }}>
-              {t('playerQuickLoginBtn')}
-            </Text>
-          </TouchableOpacity>
-        ) : (
-          <View style={{ width: 64 }} />
-        )}
-      </View>
-
-      {/* 5대 핵심 메뉴 탭 바 (메인 / 신청·조회·수정 / 전체 대진표 현황 / 대회보기 / 대회 결과) */}
-      <View style={styles.topNavBar}>
-        {tabs.map((tab) => {
-          const isActive = activeTab === tab.key;
-          return (
-            <TouchableOpacity
-              key={tab.key}
-              style={[styles.topNavTab, isActive && styles.topNavTabActive]}
-              onPress={() => onSelectTab(tab.key)}
+          <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6, paddingHorizontal: 8 }}>
+            <Text
+              numberOfLines={1}
+              style={[styles.headerTitle, { fontSize: 16.5, fontWeight: '800', flexShrink: 1 }]}
             >
-              <Text
-                numberOfLines={1}
-                adjustsFontSizeToFit={Platform.OS !== 'web'}
-                style={[styles.topNavTabText, isActive && styles.topNavTabTextActive]}
-              >
-                {tab.label}
+              {tournamentName || t('tourneyDetailDefault')}
+            </Text>
+            {closed && (
+              <View style={styles.statusBadgeClosed}>
+                <Text style={{ fontSize: 10, fontWeight: '700', color: '#FFFFFF' }}>
+                  {t('closedBadge')}
+                </Text>
+              </View>
+            )}
+          </View>
+          {closed ? (
+            <View style={{ width: 64 }} />
+          ) : authCtx.isPlayerScorer ? (
+            <TouchableOpacity
+              style={{
+                backgroundColor: '#ECFDF5',
+                borderWidth: 1,
+                borderColor: '#6EE7B7',
+                paddingVertical: 5,
+                paddingHorizontal: 9,
+                borderRadius: 999
+              }}
+              onPress={() =>
+                confirmAction(
+                  t('notice'),
+                  t('playerLogoutConfirm', { name: authCtx.playerScorer?.name || '' }),
+                  () => authCtx.logoutPlayerScorer?.(),
+                  t('confirm'),
+                  t('cancel')
+                )
+              }
+            >
+              <Text style={{ fontSize: 11, fontWeight: '700', color: '#047857' }}>
+                🎯 {authCtx.playerScorer?.name} ✕
               </Text>
             </TouchableOpacity>
-          );
-        })}
-      </View>
+          ) : !authCtx.isAdmin && !authCtx.isStaffScorer && authCtx.openLoginModal ? (
+            <TouchableOpacity
+              style={{
+                backgroundColor: '#ECFDF5',
+                borderWidth: 1,
+                borderColor: '#6EE7B7',
+                paddingVertical: 5,
+                paddingHorizontal: 9,
+                borderRadius: 999,
+                flexShrink: 1,
+                maxWidth: '52%'
+              }}
+              onPress={() => authCtx.openLoginModal('player')}
+            >
+              <Text numberOfLines={1} style={{ fontSize: 10.5, fontWeight: '700', color: '#047857' }}>
+                {t('playerQuickLoginBtn')}
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            <View style={{ width: 64 }} />
+          )}
+        </View>
+
+        {/* 반응형 가로 스크롤 + 세그먼트 탭 바 (모바일 7개 탭 잘림 완전 방지) */}
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={{ marginHorizontal: 12, marginBottom: 8 }}
+          contentContainerStyle={{
+            flexGrow: 1,
+            flexDirection: 'row',
+            backgroundColor: '#EEF2F7',
+            padding: 4,
+            borderRadius: 13,
+            borderWidth: 1,
+            borderColor: '#E2E8F0',
+            gap: 4
+          }}
+        >
+          {tabs.map((tab) => {
+            const isActive = activeTab === tab.key;
+            return (
+              <TouchableOpacity
+                key={tab.key}
+                style={[
+                  styles.topNavTab,
+                  {
+                    flex: isWideNav ? 1 : 0,
+                    paddingHorizontal: isWideNav ? 8 : 13,
+                    paddingVertical: 8.5,
+                    flexDirection: 'row',
+                    gap: 4
+                  },
+                  isActive && styles.topNavTabActive
+                ]}
+                onPress={() => onSelectTab(tab.key)}
+              >
+                <Text style={{ fontSize: 12 }}>{tab.icon}</Text>
+                <Text
+                  numberOfLines={1}
+                  style={[styles.topNavTabText, { fontSize: 12.5 }, isActive && styles.topNavTabTextActive]}
+                >
+                  {tab.label}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
       </View>
 
       {/* v10-1 최적화: 관전자 전용 수동 새로고침(getDoc) & 실시간 ON/OFF 절감 바 */}
@@ -214,7 +267,7 @@ export function TournamentTopNavBar({
           <View
             style={{
               width: '100%',
-              maxWidth: 960,
+              maxWidth: 1040,
               alignSelf: 'center',
               flexDirection: 'row',
               alignItems: 'center',
@@ -931,12 +984,16 @@ export function TournamentOverviewScreen({
   onSelectTab,
   onBackToList
 }) {
-  const { t } = useContext(TranslationContext);
+  const { t, lang } = useContext(TranslationContext);
+  const { width: winWidth } = useWindowDimensions();
+  const isWideOverview = winWidth >= 768;
   const authCtx = useContext(AuthContext) || {};
   const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
   const isClosed = Boolean(tournament?.isClosed);
   const closeState = useMemo(() => getRegistrationCloseState(tournament), [tournament]);
   const [editModalVisible, setEditModalVisible] = useState(false);
+  const [posterZoomVisible, setPosterZoomVisible] = useState(false);
+  const [bankCopied, setBankCopied] = useState(false);
 
   const details = useMemo(
     () => ({
@@ -949,16 +1006,67 @@ export function TournamentOverviewScreen({
   const registrations = Array.isArray(tournament?.registrations) ? tournament.registrations : [];
   const approvedCount = registrations.filter((r) => r.status === 'approved').length;
   const pendingCount = registrations.filter((r) => r.status === 'pending').length;
+  const dday = !isClosed ? computeDdayLabel(details.eventDate) : null;
+  const isRecruiting = !isClosed && !closeState.isRegClosed;
 
-  const renderInfoRow = (label, value) => {
+  const handleCopyBankAccount = async () => {
+    if (!details.bankAccount) return;
+    try {
+      await copyTextToClipboard(details.bankAccount);
+      setBankCopied(true);
+      setTimeout(() => setBankCopied(false), 2000);
+    } catch (_) {
+      showNotice(t('labelBankAccount'), details.bankAccount);
+    }
+  };
+
+  const renderInfoRow = (label, value, extraAction = null) => {
     if (!value) return null;
     return (
       <View style={styles.infoFieldRow}>
         <Text style={styles.infoFieldLabel}>{label}</Text>
-        <Text style={styles.infoFieldValue}>{value}</Text>
+        <View style={{ flex: 1 }}>
+          <Text style={styles.infoFieldValue}>{value}</Text>
+          {extraAction}
+        </View>
       </View>
     );
   };
+
+  const summaryTiles = [
+    {
+      icon: '📅',
+      label: t('labelEventDate'),
+      value: details.eventDate || t('notEntered'),
+      accentBg: '#EFF6FF',
+      accentText: '#1D4ED8'
+    },
+    {
+      icon: '📍',
+      label: t('labelVenue'),
+      value: details.venue || t('notEntered'),
+      accentBg: '#F0FDFA',
+      accentText: '#0F766E'
+    },
+    {
+      icon: '💳',
+      label: t('labelEntryFee'),
+      value: details.entryFee || t('notEntered'),
+      accentBg: '#FFFBEB',
+      accentText: '#B45309'
+    },
+    {
+      icon: '🗓️',
+      label: t('labelRegPeriod'),
+      value: details.regPeriod || closeState.regDeadline || t('notEntered'),
+      accentBg: '#F5F3FF',
+      accentText: '#6D28D9'
+    }
+  ];
+
+  const hasHostSec = Boolean(details.host || details.organizer || details.sponsor || details.supporter);
+  const hasFeeSec = Boolean(details.entryFee || details.bankAccount || details.contactInfo);
+  const hasRulesSec = Boolean(details.events || details.matchFormat || details.eligibility || details.awards);
 
   return (
     <View style={styles.screenContainer}>
@@ -971,81 +1079,165 @@ export function TournamentOverviewScreen({
       />
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.pageContentWrap}>
-        {/* 상단 요약 배너 및 운영자 수정 버튼 */}
-        <View style={styles.infoSectionCard}>
+        {/* 1. 딥 네이비 히어로 요약 배너 */}
+        <View
+          style={{
+            backgroundColor: '#0F172A',
+            borderRadius: 20,
+            borderWidth: 1,
+            borderColor: '#1E293B',
+            padding: 22,
+            marginBottom: 14,
+            shadowColor: '#0F172A',
+            shadowOffset: { width: 0, height: 6 },
+            shadowOpacity: 0.14,
+            shadowRadius: 14,
+            elevation: 4
+          }}
+        >
           <View
             style={{
               flexDirection: 'row',
               justifyContent: 'space-between',
               alignItems: 'flex-start',
-              gap: 10
+              flexWrap: 'wrap',
+              gap: 12
             }}
           >
-            <View style={{ flex: 1 }}>
-              <Text style={{ fontSize: 20, fontWeight: 'bold', color: '#222', marginBottom: 6 }}>
-                🏆 {tournament?.name}
-              </Text>
-              {Boolean(details.summary) && (
-                <Text style={{ fontSize: 14, color: '#555', lineHeight: 20, marginBottom: 10 }}>
-                  {details.summary}
-                </Text>
-              )}
-              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+            <View style={{ flex: 1, minWidth: 220 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 7, marginBottom: 8 }}>
                 {isClosed ? (
-                  <View style={styles.statusBadgeClosed}>
-                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
+                  <View style={{ backgroundColor: '#475569', paddingHorizontal: 9, paddingVertical: 3, borderRadius: 999 }}>
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#FFFFFF' }}>
                       {t('closedBadge')}
                     </Text>
                   </View>
+                ) : isRecruiting ? (
+                  <View
+                    style={{
+                      backgroundColor: 'rgba(16, 185, 129, 0.2)',
+                      borderWidth: 1,
+                      borderColor: 'rgba(52, 211, 153, 0.5)',
+                      paddingHorizontal: 9,
+                      paddingVertical: 3,
+                      borderRadius: 999
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#6EE7B7' }}>
+                      {lang === 'en' ? '● Registration Open' : '● 참가 신청 중'}
+                    </Text>
+                  </View>
                 ) : (
-                  <>
-                    {closeState.isRegClosed && (
-                      <View style={styles.statusBadgeRejected}>
-                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#DC2626' }}>
-                          {t('regClosedBadge')}
-                        </Text>
-                      </View>
-                    )}
-                    {closeState.isEditClosed && (
-                      <View style={styles.statusBadgePending}>
-                        <Text style={{ fontSize: 11, fontWeight: '700', color: '#B45309' }}>
-                          {t('regEditClosedBadge')}
-                        </Text>
-                      </View>
-                    )}
-                  </>
+                  <View
+                    style={{
+                      backgroundColor: 'rgba(239, 68, 68, 0.2)',
+                      borderWidth: 1,
+                      borderColor: 'rgba(248, 113, 113, 0.5)',
+                      paddingHorizontal: 9,
+                      paddingVertical: 3,
+                      borderRadius: 999
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#FCA5A5' }}>
+                      {t('regClosedBadge')}
+                    </Text>
+                  </View>
                 )}
-                <View style={styles.statusBadgeApproved}>
-                  <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#2E7D32' }}>
-                    {t('overviewApprovedBadge', { count: approvedCount })}
+
+                {!isClosed && closeState.isEditClosed && (
+                  <View
+                    style={{
+                      backgroundColor: 'rgba(245, 158, 11, 0.2)',
+                      borderWidth: 1,
+                      borderColor: 'rgba(251, 191, 36, 0.45)',
+                      paddingHorizontal: 9,
+                      paddingVertical: 3,
+                      borderRadius: 999
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#FDE68A' }}>
+                      {t('regEditClosedBadge')}
+                    </Text>
+                  </View>
+                )}
+
+                {dday && (
+                  <View
+                    style={{
+                      backgroundColor: dday.isToday ? '#DC2626' : '#2563EB',
+                      paddingHorizontal: 9,
+                      paddingVertical: 3,
+                      borderRadius: 999
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '800', color: '#FFFFFF' }}>
+                      {dday.label}
+                    </Text>
+                  </View>
+                )}
+              </View>
+
+              <Text style={{ fontSize: 22, fontWeight: '800', color: '#FFFFFF', letterSpacing: -0.3, marginBottom: 6 }}>
+                🏆 {tournament?.name}
+              </Text>
+
+              {Boolean(details.summary) && (
+                <Text style={{ fontSize: 13.5, color: '#CBD5E1', lineHeight: 21, marginBottom: 12 }}>
+                  {details.summary}
+                </Text>
+              )}
+
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 7, marginTop: details.summary ? 0 : 6 }}>
+                <View
+                  style={{
+                    backgroundColor: 'rgba(255,255,255,0.1)',
+                    paddingHorizontal: 10,
+                    paddingVertical: 4,
+                    borderRadius: 999
+                  }}
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#E2E8F0' }}>
+                    {tournament?.entrySummary
+                      ? `👥 확정 개인 ${tournament.entrySummary.individual || 0}명${
+                          (tournament.entrySummary.team || 0) > 0 || tournament.enableTeam
+                            ? ` · 단체 ${tournament.entrySummary.team || 0}팀`
+                            : ''
+                        }`
+                      : t('overviewApprovedBadge', { count: approvedCount })}
                   </Text>
                 </View>
+
                 {pendingCount > 0 && (
-                  <View style={styles.statusBadgePending}>
-                    <Text style={{ fontSize: 12, fontWeight: 'bold', color: '#E65100' }}>
+                  <View
+                    style={{
+                      backgroundColor: 'rgba(251, 191, 36, 0.2)',
+                      paddingHorizontal: 10,
+                      paddingVertical: 4,
+                      borderRadius: 999
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#FDE68A' }}>
                       {t('overviewPendingBadge', { count: pendingCount })}
                     </Text>
                   </View>
                 )}
+
                 <View
-                  style={
-                    details.allowPlayerSelfScore !== false
-                      ? styles.statusBadgeApproved
-                      : {
-                          backgroundColor: '#f1f3f4',
-                          borderColor: '#ddd',
-                          borderWidth: 1,
-                          paddingHorizontal: 8,
-                          paddingVertical: 3,
-                          borderRadius: 12
-                        }
-                  }
+                  style={{
+                    backgroundColor:
+                      details.allowPlayerSelfScore !== false
+                        ? 'rgba(16, 185, 129, 0.18)'
+                        : 'rgba(148, 163, 184, 0.16)',
+                    paddingHorizontal: 10,
+                    paddingVertical: 4,
+                    borderRadius: 999
+                  }}
                 >
                   <Text
                     style={{
-                      fontSize: 11,
-                      fontWeight: 'bold',
-                      color: details.allowPlayerSelfScore !== false ? '#2E7D32' : '#666'
+                      fontSize: 11.5,
+                      fontWeight: '700',
+                      color: details.allowPlayerSelfScore !== false ? '#6EE7B7' : '#CBD5E1'
                     }}
                   >
                     {details.allowPlayerSelfScore !== false
@@ -1053,18 +1245,17 @@ export function TournamentOverviewScreen({
                       : t('overviewSelfScoreOff')}
                   </Text>
                 </View>
+
                 {Boolean(tournament?.enableTableBoard || details.enableTableBoard) && (
                   <View
                     style={{
-                      backgroundColor: '#EFF6FF',
-                      borderColor: '#93C5FD',
-                      borderWidth: 1,
-                      paddingHorizontal: 8,
-                      paddingVertical: 3,
-                      borderRadius: 12
+                      backgroundColor: 'rgba(56, 189, 248, 0.18)',
+                      paddingHorizontal: 10,
+                      paddingVertical: 4,
+                      borderRadius: 999
                     }}
                   >
-                    <Text style={{ fontSize: 11, fontWeight: 'bold', color: '#1D4ED8' }}>
+                    <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#7DD3FC' }}>
                       {t('overviewTableBoardOn')}
                     </Text>
                   </View>
@@ -1076,13 +1267,13 @@ export function TournamentOverviewScreen({
               <TouchableOpacity
                 style={{
                   backgroundColor: '#2563EB',
-                  paddingVertical: 8,
-                  paddingHorizontal: 12,
-                  borderRadius: 9
+                  paddingVertical: 9,
+                  paddingHorizontal: 14,
+                  borderRadius: 10
                 }}
                 onPress={() => setEditModalVisible(true)}
               >
-                <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '700' }}>
+                <Text style={{ color: '#FFFFFF', fontSize: 12.5, fontWeight: '800' }}>
                   {t('overviewEditBtn')}
                 </Text>
               </TouchableOpacity>
@@ -1090,68 +1281,188 @@ export function TournamentOverviewScreen({
           </View>
         </View>
 
-        {/* 섹션 1: 일시 및 장소 */}
-        <View style={styles.infoSectionCard}>
-          <Text style={styles.infoSectionHeader}>{t('overviewSec1')}</Text>
-          {renderInfoRow(t('labelEventDate'), details.eventDate || t('notEntered'))}
-          {renderInfoRow(t('labelRegPeriod'), details.regPeriod || t('notEntered'))}
-          {renderInfoRow(t('regDeadlineLabel'), closeState.regDeadline)}
-          {renderInfoRow(t('regEditDeadlineLabel'), closeState.editDeadline)}
-          {renderInfoRow(t('labelVenue'), details.venue || t('notEntered'))}
-          {renderInfoRow(t('labelAddress'), details.address)}
+        {/* 2. 핵심 요약 4칸 타일 (PC 4열 / 모바일 2×2 그리드) */}
+        <View
+          style={{
+            flexDirection: 'row',
+            flexWrap: 'wrap',
+            justifyContent: 'space-between',
+            gap: 10,
+            marginBottom: 14
+          }}
+        >
+          {summaryTiles.map((tile, idx) => (
+            <View
+              key={`tile-${idx}`}
+              style={{
+                width: isWideOverview ? '23.8%' : '48.3%',
+                backgroundColor: '#FFFFFF',
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: '#E2E8F0',
+                padding: 14,
+                shadowColor: '#0F172A',
+                shadowOffset: { width: 0, height: 2 },
+                shadowOpacity: 0.04,
+                shadowRadius: 6,
+                elevation: 1
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 }}>
+                <View
+                  style={{
+                    backgroundColor: tile.accentBg,
+                    paddingHorizontal: 7,
+                    paddingVertical: 3,
+                    borderRadius: 7
+                  }}
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: tile.accentText }}>
+                    {tile.icon} {tile.label}
+                  </Text>
+                </View>
+              </View>
+              <Text
+                numberOfLines={2}
+                style={{
+                  fontSize: 13.5,
+                  fontWeight: '700',
+                  color: tile.value === t('notEntered') ? '#94A3B8' : '#0F172A',
+                  lineHeight: 19
+                }}
+              >
+                {tile.value}
+              </Text>
+            </View>
+          ))}
         </View>
 
-        {/* 섹션 2: 주최·주관·후원·협찬 */}
-        {(details.host || details.organizer || details.sponsor || details.supporter) && (
-          <View style={styles.infoSectionCard}>
-            <Text style={styles.infoSectionHeader}>{t('overviewSec2')}</Text>
-            {renderInfoRow(t('labelHost'), details.host)}
-            {renderInfoRow(t('labelOrganizer'), details.organizer)}
-            {renderInfoRow(t('labelSponsor'), details.sponsor)}
-            {renderInfoRow(t('labelSupporter'), details.supporter)}
+        {/* 3. 상세 정보 섹션 (PC 2열 배치 / 모바일 1열) */}
+        <View
+          style={{
+            flexDirection: isWideOverview ? 'row' : 'column',
+            flexWrap: 'wrap',
+            justifyContent: 'space-between',
+            alignItems: 'stretch',
+            gap: 14
+          }}
+        >
+          {/* 섹션 1: 일시 및 장소 */}
+          <View style={[styles.infoSectionCard, { width: isWideOverview ? '48.8%' : '100%', marginBottom: 0 }]}>
+            <Text style={styles.infoSectionHeader}>{t('overviewSec1')}</Text>
+            {renderInfoRow(t('labelEventDate'), details.eventDate || t('notEntered'))}
+            {renderInfoRow(t('labelRegPeriod'), details.regPeriod || t('notEntered'))}
+            {renderInfoRow(t('regDeadlineLabel'), closeState.regDeadline)}
+            {renderInfoRow(t('regEditDeadlineLabel'), closeState.editDeadline)}
+            {renderInfoRow(t('labelVenue'), details.venue || t('notEntered'))}
+            {renderInfoRow(t('labelAddress'), details.address)}
           </View>
-        )}
 
-        {/* 섹션 3: 참가비·계좌번호·담당자 정보 */}
-        {(details.entryFee || details.bankAccount || details.contactInfo) && (
-          <View style={styles.infoSectionCard}>
-            <Text style={styles.infoSectionHeader}>{t('overviewSec3')}</Text>
-            {renderInfoRow(t('labelEntryFee'), details.entryFee)}
-            {renderInfoRow(t('labelBankAccount'), details.bankAccount)}
-            {renderInfoRow(t('labelContactInfo'), details.contactInfo)}
-          </View>
-        )}
+          {/* 섹션 3: 참가비·계좌번호(원터치 복사)·담당자 정보 */}
+          {hasFeeSec && (
+            <View style={[styles.infoSectionCard, { width: isWideOverview ? '48.8%' : '100%', marginBottom: 0 }]}>
+              <Text style={styles.infoSectionHeader}>{t('overviewSec3')}</Text>
+              {renderInfoRow(t('labelEntryFee'), details.entryFee)}
+              {renderInfoRow(
+                t('labelBankAccount'),
+                details.bankAccount,
+                Boolean(details.bankAccount) && (
+                  <TouchableOpacity
+                    onPress={handleCopyBankAccount}
+                    style={{
+                      alignSelf: 'flex-start',
+                      marginTop: 6,
+                      backgroundColor: bankCopied ? '#ECFDF5' : '#EFF6FF',
+                      borderWidth: 1,
+                      borderColor: bankCopied ? '#6EE7B7' : '#BFDBFE',
+                      paddingHorizontal: 9,
+                      paddingVertical: 4,
+                      borderRadius: 7
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 11.5,
+                        fontWeight: '700',
+                        color: bankCopied ? '#047857' : '#1D4ED8'
+                      }}
+                    >
+                      {bankCopied ? '✅ 계좌번호 복사됨' : '📋 계좌번호 복사'}
+                    </Text>
+                  </TouchableOpacity>
+                )
+              )}
+              {renderInfoRow(t('labelContactInfo'), details.contactInfo)}
+            </View>
+          )}
 
-        {/* 섹션 4: 경기종목·경기 방식·참가자격·시상 */}
-        {(details.events || details.matchFormat || details.eligibility || details.awards) && (
-          <View style={styles.infoSectionCard}>
-            <Text style={styles.infoSectionHeader}>{t('overviewSec4')}</Text>
-            {renderInfoRow(t('labelEvents'), details.events)}
-            {renderInfoRow(t('labelMatchFormat'), details.matchFormat)}
-            {renderInfoRow(t('labelEligibility'), details.eligibility)}
-            {renderInfoRow(t('labelAwards'), details.awards)}
-          </View>
-        )}
+          {/* 섹션 2: 주최·주관·후원·협찬 */}
+          {hasHostSec && (
+            <View style={[styles.infoSectionCard, { width: isWideOverview && hasRulesSec ? '48.8%' : '100%', marginBottom: 0 }]}>
+              <Text style={styles.infoSectionHeader}>{t('overviewSec2')}</Text>
+              {renderInfoRow(t('labelHost'), details.host)}
+              {renderInfoRow(t('labelOrganizer'), details.organizer)}
+              {renderInfoRow(t('labelSponsor'), details.sponsor)}
+              {renderInfoRow(t('labelSupporter'), details.supporter)}
+            </View>
+          )}
 
-        {/* 섹션 5: 첨부 이미지 / 요강 안내 */}
+          {/* 섹션 4: 경기종목·경기 방식·참가자격·시상 */}
+          {hasRulesSec && (
+            <View style={[styles.infoSectionCard, { width: isWideOverview && hasHostSec ? '48.8%' : '100%', marginBottom: 0 }]}>
+              <Text style={styles.infoSectionHeader}>{t('overviewSec4')}</Text>
+              {renderInfoRow(t('labelEvents'), details.events)}
+              {renderInfoRow(t('labelMatchFormat'), details.matchFormat)}
+              {renderInfoRow(t('labelEligibility'), details.eligibility)}
+              {renderInfoRow(t('labelAwards'), details.awards)}
+            </View>
+          )}
+        </View>
+
+        {/* 섹션 5: 첨부 이미지(탭 시 확대) / 요강 안내 */}
         {(details.posterImage || details.attachmentNote) && (
-          <View style={styles.infoSectionCard}>
-            <Text style={styles.infoSectionHeader}>{t('overviewSec5')}</Text>
+          <View style={[styles.infoSectionCard, { marginTop: 14 }]}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <Text style={[styles.infoSectionHeader, { marginBottom: 0, paddingBottom: 0, borderBottomWidth: 0 }]}>
+                {t('overviewSec5')}
+              </Text>
+              {Boolean(details.posterImage) && (
+                <TouchableOpacity
+                  onPress={() => setPosterZoomVisible(true)}
+                  style={{
+                    backgroundColor: '#F1F5F9',
+                    borderWidth: 1,
+                    borderColor: '#CBD5E1',
+                    paddingHorizontal: 9,
+                    paddingVertical: 4,
+                    borderRadius: 999
+                  }}
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '700', color: '#334155' }}>
+                    🔍 크게 보기
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
             {Boolean(details.posterImage) && (
-              <Image
-                source={{ uri: details.posterImage }}
-                style={{
-                  width: '100%',
-                  height: 360,
-                  borderRadius: 8,
-                  backgroundColor: '#f8f9fa',
-                  marginBottom: details.attachmentNote ? 10 : 0
-                }}
-                resizeMode="contain"
-              />
+              <TouchableOpacity activeOpacity={0.9} onPress={() => setPosterZoomVisible(true)}>
+                <Image
+                  source={{ uri: details.posterImage }}
+                  style={{
+                    width: '100%',
+                    height: 380,
+                    borderRadius: 12,
+                    backgroundColor: '#F8FAFC',
+                    borderWidth: 1,
+                    borderColor: '#E2E8F0',
+                    marginBottom: details.attachmentNote ? 12 : 0
+                  }}
+                  resizeMode="contain"
+                />
+              </TouchableOpacity>
             )}
             {Boolean(details.attachmentNote) && (
-              <Text style={{ fontSize: 13, color: '#333', lineHeight: 20 }}>
+              <Text style={{ fontSize: 13.5, color: '#334155', lineHeight: 21 }}>
                 {details.attachmentNote}
               </Text>
             )}
@@ -1159,31 +1470,31 @@ export function TournamentOverviewScreen({
         )}
 
         {/* 하단 빠른 이동 버튼 */}
-        <View style={{ flexDirection: 'row', gap: 10, marginTop: 4 }}>
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, marginTop: 16 }}>
           {isClosed ? (
             <TouchableOpacity
-              style={[styles.genBtn, { flex: 1, backgroundColor: '#059669', paddingVertical: 14 }]}
+              style={[styles.genBtn, { flex: 1, minWidth: 150, backgroundColor: '#059669', paddingVertical: 14 }]}
               onPress={() => onSelectTab('results')}
             >
               <Text style={[styles.genBtnText, { fontSize: 14 }]}>{t('goToResultsBtn')}</Text>
             </TouchableOpacity>
           ) : (
             <TouchableOpacity
-              style={[styles.genBtn, { flex: 1, backgroundColor: '#059669', paddingVertical: 14 }]}
+              style={[styles.genBtn, { flex: 1, minWidth: 150, backgroundColor: '#059669', paddingVertical: 14 }]}
               onPress={() => onSelectTab('registration')}
             >
               <Text style={[styles.genBtnText, { fontSize: 14 }]}>{t('quickRegBtn')}</Text>
             </TouchableOpacity>
           )}
           <TouchableOpacity
-            style={[styles.genBtn, { flex: 1, backgroundColor: '#2563EB', paddingVertical: 14 }]}
+            style={[styles.genBtn, { flex: 1, minWidth: 150, backgroundColor: '#2563EB', paddingVertical: 14 }]}
             onPress={() => onSelectTab('play')}
           >
             <Text style={[styles.genBtnText, { fontSize: 14 }]}>{t('quickPlayBtn')}</Text>
           </TouchableOpacity>
           {Boolean(tournament?.enableTableBoard || details.enableTableBoard) && (
             <TouchableOpacity
-              style={[styles.genBtn, { flex: 1, backgroundColor: '#0F172A', paddingVertical: 14 }]}
+              style={[styles.genBtn, { flex: 1, minWidth: 150, backgroundColor: '#0F172A', paddingVertical: 14 }]}
               onPress={() => onSelectTab('tableBoard')}
             >
               <Text style={[styles.genBtnText, { fontSize: 14 }]}>🏓 {t('navTableBoard')}</Text>
@@ -1191,6 +1502,42 @@ export function TournamentOverviewScreen({
           )}
         </View>
       </ScrollView>
+
+      {/* 포스터 전체화면 확대 모달 */}
+      {Boolean(details.posterImage) && posterZoomVisible && (
+        <Modal visible={true} transparent animationType="fade" onRequestClose={() => setPosterZoomVisible(false)}>
+          <View
+            style={{
+              flex: 1,
+              backgroundColor: 'rgba(2, 6, 23, 0.9)',
+              justifyContent: 'center',
+              alignItems: 'center',
+              padding: 16
+            }}
+          >
+            <TouchableOpacity
+              onPress={() => setPosterZoomVisible(false)}
+              style={{
+                position: 'absolute',
+                top: 22,
+                right: 22,
+                zIndex: 10,
+                backgroundColor: 'rgba(255,255,255,0.16)',
+                paddingHorizontal: 14,
+                paddingVertical: 8,
+                borderRadius: 999
+              }}
+            >
+              <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>✕ 닫기</Text>
+            </TouchableOpacity>
+            <Image
+              source={{ uri: details.posterImage }}
+              style={{ width: '100%', height: '86%', maxWidth: 960 }}
+              resizeMode="contain"
+            />
+          </View>
+        </Modal>
+      )}
 
       {/* 운영자 전용 대회 현황 수정 모달 */}
       <TournamentFormModal
@@ -4108,44 +4455,79 @@ export function TournamentResultsScreen({
           collapsable={false}
           style={{ backgroundColor: '#F1F5F9', padding: 2 }}
         >
-          {/* 상단 대회 결과 요약 배너 */}
-          <View style={styles.infoSectionCard}>
+          {/* 상단 대회 결과 딥 네이비 히어로 배너 */}
+          <View
+            style={{
+              backgroundColor: '#0F172A',
+              borderRadius: 20,
+              borderWidth: 1,
+              borderColor: '#1E293B',
+              padding: 22,
+              marginBottom: 14,
+              shadowColor: '#0F172A',
+              shadowOffset: { width: 0, height: 6 },
+              shadowOpacity: 0.14,
+              shadowRadius: 14,
+              elevation: 4
+            }}
+          >
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: 10 }}>
               <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 19, fontWeight: '800', color: '#0F172A', marginBottom: 4 }}>
+                <Text style={{ fontSize: 11, fontWeight: '800', color: '#FBBF24', letterSpacing: 0.5, marginBottom: 4 }}>
+                  OFFICIAL PODIUM RESULTS
+                </Text>
+                <Text style={{ fontSize: 21, fontWeight: '800', color: '#FFFFFF', marginBottom: 4 }}>
                   {t('tourneyResultsPageTitle')}
                 </Text>
-                <Text style={{ fontSize: 15, fontWeight: '700', color: '#2563EB', marginBottom: 6 }}>
+                <Text style={{ fontSize: 15, fontWeight: '700', color: '#38BDF8', marginBottom: 6 }}>
                   {tournament?.name}
                 </Text>
-                <Text style={{ fontSize: 12, color: '#64748B', lineHeight: 18 }}>
+                <Text style={{ fontSize: 12.5, color: '#94A3B8', lineHeight: 18 }}>
                   {t('tourneyResultsPageSub')}
                 </Text>
               </View>
 
-              <View style={isClosed ? styles.statusBadgeClosed : styles.statusBadgeApproved}>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: isClosed ? '#FFFFFF' : '#047857' }}>
+              <View
+                style={{
+                  backgroundColor: isClosed ? '#475569' : 'rgba(16, 185, 129, 0.2)',
+                  borderWidth: 1,
+                  borderColor: isClosed ? '#64748B' : 'rgba(52, 211, 153, 0.5)',
+                  paddingHorizontal: 11,
+                  paddingVertical: 4,
+                  borderRadius: 999
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '800', color: isClosed ? '#FFFFFF' : '#6EE7B7' }}>
                   {isClosed ? t('closedBadge') : t('ongoingBadge')}
                 </Text>
               </View>
             </View>
 
-            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 14 }}>
               {Boolean(details.eventDate) && (
-                <View style={{ backgroundColor: '#EFF6FF', paddingVertical: 4, paddingHorizontal: 10, borderRadius: 999 }}>
-                  <Text style={{ fontSize: 12, fontWeight: '600', color: '#1D4ED8' }}>
+                <View style={{ backgroundColor: 'rgba(255,255,255,0.1)', paddingVertical: 4.5, paddingHorizontal: 11, borderRadius: 999 }}>
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#E2E8F0' }}>
                     📅 {details.eventDate}
                   </Text>
                 </View>
               )}
               {Boolean(details.venue) && (
-                <View style={{ backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', paddingVertical: 4, paddingHorizontal: 10, borderRadius: 999 }}>
-                  <Text style={{ fontSize: 12, color: '#475569' }}>📍 {details.venue}</Text>
+                <View style={{ backgroundColor: 'rgba(255,255,255,0.1)', paddingVertical: 4.5, paddingHorizontal: 11, borderRadius: 999 }}>
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: '#CBD5E1' }}>📍 {details.venue}</Text>
                 </View>
               )}
-              <View style={{ backgroundColor: '#ECFDF5', paddingVertical: 4, paddingHorizontal: 10, borderRadius: 999 }}>
-                <Text style={{ fontSize: 12, fontWeight: '700', color: '#047857' }}>
-                  ✅ {completedDivisionsCount} / {divisionResults.length}
+              <View
+                style={{
+                  backgroundColor: 'rgba(16, 185, 129, 0.18)',
+                  borderWidth: 1,
+                  borderColor: 'rgba(52, 211, 153, 0.4)',
+                  paddingVertical: 4.5,
+                  paddingHorizontal: 11,
+                  borderRadius: 999
+                }}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#6EE7B7' }}>
+                  ✅ 완료 {completedDivisionsCount} / {divisionResults.length}
                 </Text>
               </View>
             </View>
@@ -4174,137 +4556,179 @@ export function TournamentResultsScreen({
               const badgeTxt = div.stageBadge || (div.size > 0 && !isWaiting ? t('roundOf', { size: div.size }) : '');
 
               return (
-                <View key={div.id || `res-div-${idx}`} style={styles.cardBox}>
+                <View
+                  key={div.id || `res-div-${idx}`}
+                  style={[styles.cardBox, { padding: 0, overflow: 'hidden' }]}
+                >
+                  {/* 종목 구분 상단 컬러 바 (단체전 딥 인디고 / 개인전 딥 틸) */}
                   <View
                     style={{
-                      flexDirection: 'row',
-                      justifyContent: 'space-between',
-                      alignItems: 'center',
-                      paddingBottom: 10,
-                      marginBottom: 12,
-                      borderBottomWidth: 1,
-                      borderColor: '#F1F5F9',
-                      gap: 8
+                      height: 4,
+                      width: '100%',
+                      backgroundColor: isTeamDiv ? '#1E3A8A' : '#0F766E'
                     }}
-                  >
-                    <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, flexShrink: 1 }}>
-                      {isEnhanced && (
-                        <View
-                          style={{
-                            backgroundColor: isTeamDiv ? '#F3E8FF' : '#EFF6FF',
-                            paddingVertical: 2,
-                            paddingHorizontal: 7,
-                            borderRadius: 6
-                          }}
-                        >
-                          <Text
+                  />
+                  <View style={{ padding: 18 }}>
+                    <View
+                      style={{
+                        flexDirection: 'row',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        paddingBottom: 11,
+                        marginBottom: 12,
+                        borderBottomWidth: 1,
+                        borderColor: '#F1F5F9',
+                        gap: 8
+                      }}
+                    >
+                      <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6, flexShrink: 1 }}>
+                        {isEnhanced && (
+                          <View
                             style={{
-                              fontSize: 11,
-                              fontWeight: '800',
-                              color: isTeamDiv ? '#7C3AED' : '#1D4ED8'
+                              backgroundColor: isTeamDiv ? '#EFF6FF' : '#F0FDFA',
+                              borderWidth: 1,
+                              borderColor: isTeamDiv ? '#BFDBFE' : '#99F6E4',
+                              paddingVertical: 2.5,
+                              paddingHorizontal: 8,
+                              borderRadius: 999
                             }}
                           >
-                            {isTeamDiv ? '단체전' : '개인전'}
-                          </Text>
-                        </View>
-                      )}
-                      <Text style={{ fontSize: 16, fontWeight: '800', color: '#0F172A' }}>
-                        📌 {div.name}
-                      </Text>
-                      {Boolean(badgeTxt) && (
-                        <View style={{ backgroundColor: '#EFF6FF', paddingVertical: 2, paddingHorizontal: 8, borderRadius: 999 }}>
-                          <Text style={{ fontSize: 11, fontWeight: '700', color: '#1D4ED8' }}>
-                            {badgeTxt}
-                          </Text>
-                        </View>
-                      )}
-                    </View>
-
-                    <View
-                      style={
-                        isCompleted
-                          ? styles.statusBadgeApproved
-                          : isWaiting
-                          ? {
-                              backgroundColor: '#F1F5F9',
-                              borderWidth: 1,
-                              borderColor: '#E2E8F0',
-                              paddingHorizontal: 9,
-                              paddingVertical: 3,
-                              borderRadius: 999
-                            }
-                          : styles.statusBadgePending
-                      }
-                    >
-                      <Text
-                        style={{
-                          fontSize: 11,
-                          fontWeight: '700',
-                          color: isCompleted ? '#047857' : isWaiting ? '#64748B' : '#B45309'
-                        }}
-                      >
-                        {isCompleted
-                          ? t('divStatusCompleted')
-                          : isWaiting
-                          ? t('divStatusWaiting')
-                          : t('divStatusInProgress')}
-                      </Text>
-                    </View>
-                  </View>
-
-                  {isWaiting ? (
-                    <Text style={{ fontSize: 13, color: '#64748B', paddingVertical: 8, lineHeight: 20 }}>
-                      {div.waitingMessage || t('bracketOvTourneyWaiting')}
-                    </Text>
-                  ) : (
-                    <View>
-                      {/* 1위 (우승) */}
-                      <View
-                        style={[
-                          styles.podiumRow,
-                          { backgroundColor: '#FFFBEB', borderColor: '#FDE68A' }
-                        ]}
-                      >
-                        <Text style={{ width: 96, fontSize: 13, fontWeight: '800', color: '#B45309' }}>
-                          🥇 {t('rank1Label')}
+                            <Text
+                              style={{
+                                fontSize: 11,
+                                fontWeight: '800',
+                                color: isTeamDiv ? '#1E3A8A' : '#0F766E'
+                              }}
+                            >
+                              {isTeamDiv ? '단체전' : '개인전'}
+                            </Text>
+                          </View>
+                        )}
+                        <Text style={{ fontSize: 16.5, fontWeight: '800', color: '#0F172A' }}>
+                          {div.name}
                         </Text>
-                        <Text style={{ flex: 1, fontSize: 15, fontWeight: '800', color: '#0F172A', lineHeight: 21 }}>
-                          {div.winner || t('divStatusInProgress')}
-                        </Text>
-                        {Boolean(div.finalScore) && (
-                          <View style={{ backgroundColor: '#FEF3C7', paddingVertical: 3, paddingHorizontal: 8, borderRadius: 999, marginLeft: 6 }}>
-                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#92400E' }}>
-                              {div.isFullLeague
-                                ? div.finalScore
-                                : t('finalScoreLabel', { score: div.finalScore })}
+                        {Boolean(badgeTxt) && (
+                          <View style={{ backgroundColor: '#F1F5F9', paddingVertical: 2.5, paddingHorizontal: 8, borderRadius: 999 }}>
+                            <Text style={{ fontSize: 11, fontWeight: '700', color: '#334155' }}>
+                              {badgeTxt}
                             </Text>
                           </View>
                         )}
                       </View>
 
-                      {/* 2위 (준우승) */}
-                      <View style={styles.podiumRow}>
-                        <Text style={{ width: 96, fontSize: 13, fontWeight: '700', color: '#475569' }}>
-                          🥈 {t('rank2Label')}
-                        </Text>
-                        <Text style={{ flex: 1, fontSize: 14.5, fontWeight: '700', color: '#1E293B', lineHeight: 20 }}>
-                          {div.runnerUp || t('divStatusInProgress')}
+                      <View
+                        style={
+                          isCompleted
+                            ? styles.statusBadgeApproved
+                            : isWaiting
+                            ? {
+                                backgroundColor: '#F1F5F9',
+                                borderWidth: 1,
+                                borderColor: '#E2E8F0',
+                                paddingHorizontal: 9,
+                                paddingVertical: 3,
+                                borderRadius: 999
+                              }
+                            : styles.statusBadgePending
+                        }
+                      >
+                        <Text
+                          style={{
+                            fontSize: 11,
+                            fontWeight: '700',
+                            color: isCompleted ? '#047857' : isWaiting ? '#64748B' : '#B45309'
+                          }}
+                        >
+                          {isCompleted
+                            ? t('divStatusCompleted')
+                            : isWaiting
+                            ? t('divStatusWaiting')
+                            : t('divStatusInProgress')}
                         </Text>
                       </View>
+                    </View>
 
-                      {/* 3위 (공동 또는 풀리그 3위) */}
-                      {showThirdRow && (
-                        <View style={[styles.podiumRow, { marginBottom: 0 }]}>
-                          <Text style={{ width: 96, fontSize: 13, fontWeight: '700', color: '#9A3412' }}>
-                            🥉 {div.isFullLeague ? '3위' : t('rank3Label')}
+                    {isWaiting ? (
+                      <Text style={{ fontSize: 13, color: '#64748B', paddingVertical: 8, lineHeight: 20 }}>
+                        {div.waitingMessage || t('bracketOvTourneyWaiting')}
+                      </Text>
+                    ) : (
+                      <View>
+                        {/* 1위 (우승 · 골드 강조) */}
+                        <View
+                          style={[
+                            styles.podiumRow,
+                            {
+                              backgroundColor: '#FFFBEB',
+                              borderColor: '#FDE68A',
+                              borderLeftWidth: 4,
+                              borderLeftColor: '#F59E0B',
+                              paddingVertical: 13
+                            }
+                          ]}
+                        >
+                          <Text style={{ width: 98, fontSize: 13, fontWeight: '800', color: '#B45309' }}>
+                            🥇 {t('rank1Label')}
                           </Text>
-                          <Text style={{ flex: 1, fontSize: 14, fontWeight: '600', color: '#334155', lineHeight: 20 }}>
-                            {div.thirds.length > 0 ? div.thirds.join('\n') : t('divStatusInProgress')}
+                          <Text style={{ flex: 1, fontSize: 15.5, fontWeight: '800', color: '#0F172A', lineHeight: 22 }}>
+                            {div.winner || t('divStatusInProgress')}
+                          </Text>
+                          {Boolean(div.finalScore) && (
+                            <View style={{ backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#FCD34D', paddingVertical: 3, paddingHorizontal: 9, borderRadius: 999, marginLeft: 6 }}>
+                              <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#92400E' }}>
+                                {div.isFullLeague
+                                  ? div.finalScore
+                                  : t('finalScoreLabel', { score: div.finalScore })}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+
+                        {/* 2위 (준우승 · 실버 강조) */}
+                        <View
+                          style={[
+                            styles.podiumRow,
+                            {
+                              backgroundColor: '#F8FAFC',
+                              borderColor: '#CBD5E1',
+                              borderLeftWidth: 4,
+                              borderLeftColor: '#94A3B8'
+                            }
+                          ]}
+                        >
+                          <Text style={{ width: 98, fontSize: 13, fontWeight: '700', color: '#475569' }}>
+                            🥈 {t('rank2Label')}
+                          </Text>
+                          <Text style={{ flex: 1, fontSize: 14.5, fontWeight: '700', color: '#1E293B', lineHeight: 20 }}>
+                            {div.runnerUp || t('divStatusInProgress')}
                           </Text>
                         </View>
-                      )}
-                    </View>
-                  )}
+
+                        {/* 3위 (공동 또는 풀리그 3위 · 브론즈 강조) */}
+                        {showThirdRow && (
+                          <View
+                            style={[
+                              styles.podiumRow,
+                              {
+                                marginBottom: 0,
+                                backgroundColor: '#FFF7ED',
+                                borderColor: '#FED7AA',
+                                borderLeftWidth: 4,
+                                borderLeftColor: '#EA580C'
+                              }
+                            ]}
+                          >
+                            <Text style={{ width: 98, fontSize: 13, fontWeight: '700', color: '#9A3412' }}>
+                              🥉 {div.isFullLeague ? '3위' : t('rank3Label')}
+                            </Text>
+                            <Text style={{ flex: 1, fontSize: 14, fontWeight: '600', color: '#334155', lineHeight: 20 }}>
+                              {div.thirds.length > 0 ? div.thirds.join('\n') : t('divStatusInProgress')}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+                    )}
+                  </View>
                 </View>
               );
             })

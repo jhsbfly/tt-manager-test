@@ -5489,12 +5489,24 @@ const LeagueMatchCard = React.memo(({
     }
   };
 
+  const cardAccentColor = matchInfo.isVoid
+    ? '#94A3B8'
+    : isMyMatch
+    ? '#2563EB'
+    : matchInfo.completed
+    ? '#10B981'
+    : '#CBD5E1';
+
   return (
     <View
       style={[
         styles.leagueMatchCard,
-        matchInfo.completed && !isMyMatch && { borderColor: '#D1FAE5' },
-        isMyMatch && { borderColor: '#2563EB', borderWidth: 1.5, backgroundColor: '#F8FAFF' },
+        {
+          borderLeftWidth: 4,
+          borderLeftColor: cardAccentColor
+        },
+        matchInfo.completed && !isMyMatch && { borderColor: '#A7F3D0', backgroundColor: '#FCFFFE' },
+        isMyMatch && { borderColor: '#2563EB', borderWidth: 1.5, borderLeftWidth: 4, backgroundColor: '#F8FAFF' },
         matchInfo.isVoid && { opacity: 0.55, backgroundColor: '#F1F5F9' }
       ]}
     >
@@ -5546,6 +5558,11 @@ const LeagueMatchCard = React.memo(({
               >
                 🏓 {tableLabel}
               </Text>
+            </View>
+          )}
+          {matchInfo.completed && !matchInfo.isVoid && (
+            <View style={{ backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', paddingVertical: 2, paddingHorizontal: 7, borderRadius: 999 }}>
+              <Text style={{ fontSize: 10, fontWeight: '800', color: '#047857' }}>✓ 완료</Text>
             </View>
           )}
           {matchInfo.isVoid && (
@@ -7742,12 +7759,40 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                       const match = matchMap[getMatchKey(rowPlayer, colPlayer)];
                       const isSelf = rowPlayer === colPlayer;
                       let displayScore = '';
-                      if (!isSelf && match?.completed) {
-                        displayScore = match.p1 === rowPlayer ? match.s1 || '0' : match.s2 || '0';
+                      let cellBg = '#FFFFFF';
+                      let scoreColor = '#2563EB';
+                      if (isSelf) {
+                        cellBg = '#E2E8F0';
+                      } else if (match?.isVoid) {
+                        cellBg = '#F1F5F9';
+                        scoreColor = '#94A3B8';
+                        displayScore = '-';
+                      } else if (match?.completed) {
+                        const myRaw = match.p1 === rowPlayer ? match.s1 || '0' : match.s2 || '0';
+                        const oppRaw = match.p1 === rowPlayer ? match.s2 || '0' : match.s1 || '0';
+                        const myNum = parseInt(myRaw, 10) || 0;
+                        const oppNum = parseInt(oppRaw, 10) || 0;
+                        displayScore = myRaw;
+                        if (myNum > oppNum) {
+                          cellBg = '#ECFDF5';
+                          scoreColor = '#047857';
+                        } else if (myNum < oppNum) {
+                          cellBg = '#FFF1F2';
+                          scoreColor = '#BE123C';
+                        } else {
+                          cellBg = '#EFF6FF';
+                          scoreColor = '#1D4ED8';
+                        }
                       }
                       return (
-                        <View key={`c-${c}`} style={[styles.cell, isSelf && { backgroundColor: '#E2E8F0' }]}>
-                          {!isSelf && match?.completed && <Text style={styles.gridScore}>{displayScore}</Text>}
+                        <View key={`c-${c}`} style={[styles.cell, { backgroundColor: cellBg }]}>
+                          {isSelf ? (
+                            <Text style={{ fontSize: 12, color: '#94A3B8', fontWeight: '700' }}>—</Text>
+                          ) : displayScore !== '' ? (
+                            <Text style={[styles.gridScore, { color: scoreColor, fontWeight: '800' }]}>
+                              {displayScore}
+                            </Text>
+                          ) : null}
                         </View>
                       );
                     })}
@@ -7765,10 +7810,29 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
               })}
             </View>
 
-            <View style={{ width: gridWidth, marginTop: 15, paddingHorizontal: 5 }}>
-              <Text style={{ fontSize: 11, color: '#64748B', lineHeight: 18 }}>
+            <View
+              style={{
+                width: gridWidth,
+                marginTop: 14,
+                paddingHorizontal: 5,
+                flexDirection: 'row',
+                flexWrap: 'wrap',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8
+              }}
+            >
+              <Text style={{ fontSize: 11, color: '#64748B', lineHeight: 18, flexShrink: 1 }}>
                 <Text style={{ fontWeight: 'bold' }}>{t('matchOrder')}</Text> {matchSequenceText}
               </Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#047857', backgroundColor: '#ECFDF5', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+                  ■ 승
+                </Text>
+                <Text style={{ fontSize: 10.5, fontWeight: '700', color: '#BE123C', backgroundColor: '#FFF1F2', paddingHorizontal: 6, paddingVertical: 2, borderRadius: 6 }}>
+                  ■ 패
+                </Text>
+              </View>
             </View>
           </View>
         </ScrollView>
@@ -8188,12 +8252,21 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                   (i > 0 && standings[i - 1].rank === s.rank) ||
                   (i < standings.length - 1 && standings[i + 1].rank === s.rank);
                 const rankMedal = s.rank === 1 ? '🥇 ' : s.rank === 2 ? '🥈 ' : s.rank === 3 ? '🥉 ' : '';
+                const podiumBg = isTied
+                  ? '#FEF3C7'
+                  : s.rank === 1
+                  ? '#FFFBEB'
+                  : s.rank === 2
+                  ? '#F8FAFC'
+                  : s.rank === 3
+                  ? '#FFF7ED'
+                  : '#FFFFFF';
                 return (
                   <View
                     key={`rank-${s.name}`}
                     style={[
                       styles.rankRow,
-                      isTied && { backgroundColor: '#FFFBEB' }
+                      { backgroundColor: podiumBg, marginBottom: 3 }
                     ]}
                   >
                     <Text style={{ width: 52, fontWeight: '700', color: '#0F172A', fontSize: 13 }}>
