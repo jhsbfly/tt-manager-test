@@ -9,7 +9,9 @@ import {
   TouchableOpacity,
   ScrollView,
   Modal,
-  StatusBar
+  StatusBar,
+  Platform,
+  ActivityIndicator
 } from 'react-native';
 import { auth, db } from './firebaseConfig';
 import {
@@ -90,6 +92,22 @@ import {
   buildTableLookupMap
 } from './src/team/tableBoardUtils';
 
+function getInitialScoreboardLaunch() {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.location) {
+    return { isStandalone: false, tournamentId: null, initialFloor: 'all' };
+  }
+  try {
+    const params = new URLSearchParams(window.location.search || '');
+    const flag = params.get('scoreboard');
+    const tid = (params.get('tid') || '').trim();
+    const floor = (params.get('floor') || 'all').trim() || 'all';
+    if ((flag === '1' || flag === 'true') && tid) {
+      return { isStandalone: true, tournamentId: tid, initialFloor: floor };
+    }
+  } catch (_) {}
+  return { isStandalone: false, tournamentId: null, initialFloor: 'all' };
+}
+
 export default function App() {
 // 1. 다국어 설정
   const [lang, setLang] = useState('ko');
@@ -157,20 +175,38 @@ export default function App() {
   const [globalPlayers, setGlobalPlayersState] = useState([]);
   const [globalClubs, setGlobalClubsState] = useState([]);
 
+  // 전광판 전용 새 창 진입 파라미터 (?scoreboard=1&tid=...&floor=...)
+  const initialScoreboardLaunch = useMemo(() => getInitialScoreboardLaunch(), []);
+  const [standaloneScoreboard, setStandaloneScoreboard] = useState(
+    initialScoreboardLaunch.isStandalone
+  );
+  const [standaloneFloorTab, setStandaloneFloorTab] = useState(
+    initialScoreboardLaunch.initialFloor
+  );
+  const [standaloneLoading, setStandaloneLoading] = useState(
+    initialScoreboardLaunch.isStandalone
+  );
+
   // 4. 전체 대회 목록 및 화면 라우팅 상태
   const [tournaments, setTournaments] = useState([]);
-  const [selectedTournamentId, setSelectedTournamentId] = useState(null);
+  const [selectedTournamentId, setSelectedTournamentId] = useState(
+    initialScoreboardLaunch.isStandalone ? initialScoreboardLaunch.tournamentId : null
+  );
 
   // 로비 서브 화면: 'lobby' | 'playerDb' | 'manual' | 'createEnhanced'
   const [lobbyScreen, setLobbyScreen] = useState('lobby');
 
   // 대회 내부 상단 메뉴 탭: 'overview' | 'registration' | 'operation' | 'bracketOverview' | 'play' | 'results'
-  const [activeTourneyTab, setActiveTourneyTab] = useState('overview');
+  const [activeTourneyTab, setActiveTourneyTab] = useState(
+    initialScoreboardLaunch.isStandalone ? 'tableBoard' : 'overview'
+  );
 
   // '대회보기(play)' 내부 화면: 'hub' | 'teamDivision' | 'league' | 'tournament' | 'playerDb' | 'manual'
   const [playSubView, setPlaySubView] = useState('hub');
   const [playMenuCollapsed, setPlayMenuCollapsed] = useState(false); // 기본: 펼침, 대회보기 원터치 감추기/펼치기
-  const [tableBoardScoreboardMode, setTableBoardScoreboardMode] = useState(false);
+  const [tableBoardScoreboardMode, setTableBoardScoreboardMode] = useState(
+    initialScoreboardLaunch.isStandalone
+  );
   const [tableBoardData, setTableBoardData] = useState(null);
 
   // v10-1 단체전 · 다중부서 상태 및 지연 구독 데이터
@@ -276,9 +312,9 @@ export default function App() {
     };
   }, []);
 
-  // 최고 관리자 로그인 시 전체 사용자 권한 목록 구독
+  // 최고 관리자 로그인 시 전체 사용자 권한 목록 구독 (전광판 전용 창에서는 생략)
   useEffect(() => {
-    if (!isSuperAdmin) {
+    if (!isSuperAdmin || standaloneScoreboard) {
       setAllUsersList([]);
       return;
     }
@@ -291,19 +327,21 @@ export default function App() {
       () => {}
     );
     return () => unsub();
-  }, [isSuperAdmin]);
+  }, [isSuperAdmin, standaloneScoreboard]);
 
   // =========================================================
   // 공용 선수 DB 지연 구독 (global/playerDb — 일반 관전자 불필요 읽기 절감)
   // =========================================================
   const needsLivePlayerDb =
-    isAdmin ||
-    lobbyScreen === 'playerDb' ||
-    playSubView === 'playerDb' ||
-    activeTourneyTab === 'registration' ||
-    activeTourneyTab === 'operation';
+    !standaloneScoreboard &&
+    (isAdmin ||
+      lobbyScreen === 'playerDb' ||
+      playSubView === 'playerDb' ||
+      activeTourneyTab === 'registration' ||
+      activeTourneyTab === 'operation');
 
   useEffect(() => {
+    if (standaloneScoreboard) return;
     const dbRef = doc(db, 'global', 'playerDb');
 
     // 일반 관전자는 로그인 모달을 열거나 PIN 인증이 필요할 때만 1회 조회(getDoc)
@@ -342,7 +380,7 @@ export default function App() {
       }
     );
     return () => unsub();
-  }, [needsLivePlayerDb, loginModalVisible, isPlayerScorer]);
+  }, [needsLivePlayerDb, loginModalVisible, isPlayerScorer, standaloneScoreboard]);
 
   const saveGlobalPlayers = useCallback(
     async (nextPlayersOrUpdater) => {
@@ -507,13 +545,14 @@ export default function App() {
   }, [normalizeTournamentData]);
 
   useEffect(() => {
-    if (!selectedTournamentId) {
+    if (!selectedTournamentId && !standaloneScoreboard) {
       fetchTournamentsList();
     }
-  }, [selectedTournamentId, fetchTournamentsList]);
+  }, [selectedTournamentId, standaloneScoreboard, fetchTournamentsList]);
 
-  // 운영자·진행자·PIN 로그인 사용자는 실시간(onSnapshot), 일반 관전자는 기본 getDoc(새로고침) + 선택형 실시간 토글
-  const shouldUseLiveSync = isAdmin || isStaffScorer || isPlayerScorer || viewerLiveSync;
+  // 운영자·진행자·PIN 로그인 사용자 및 전광판 전용 창은 실시간(onSnapshot) 강제 유지, 일반 관전자는 기본 절약 모드
+  const shouldUseLiveSync =
+    standaloneScoreboard || isAdmin || isStaffScorer || isPlayerScorer || viewerLiveSync;
 
   const refreshActiveTournament = useCallback(async () => {
     if (!selectedTournamentId) return;
@@ -583,12 +622,15 @@ export default function App() {
             return sortTournamentsByLatest(next);
           });
           setLastTourneySyncAt(Date.now());
+          setStandaloneLoading(false);
         } else {
           setActiveTourneyDoc(null);
+          setStandaloneLoading(false);
         }
       },
       (err) => {
         console.warn('Active tournament snapshot error:', err);
+        setStandaloneLoading(false);
       }
     );
     return () => unsub();
@@ -612,8 +654,9 @@ export default function App() {
   );
 
   // v11.2: 테이블 현황 관리가 ON인 대회는 단일 문서(table_board/main) 1회 구독으로 전 화면·기록지·대진 카드 공유
+  // (전광판 전용 창에서는 TableBoardScreen이 직접 구독하므로 중복 리스너 방지)
   useEffect(() => {
-    if (!selectedTournamentId || !isTableBoardEnabled) {
+    if (!selectedTournamentId || !isTableBoardEnabled || standaloneScoreboard) {
       setTableBoardData(null);
       return;
     }
@@ -637,13 +680,94 @@ export default function App() {
       () => {}
     );
     return () => unsub();
-  }, [selectedTournamentId, isTableBoardEnabled, shouldUseLiveSync, lastTourneySyncAt]);
+  }, [selectedTournamentId, isTableBoardEnabled, standaloneScoreboard, shouldUseLiveSync, lastTourneySyncAt]);
 
   const tableLookupMap = useMemo(
     () => (isTableBoardEnabled && tableBoardData ? buildTableLookupMap(tableBoardData) : {}),
     [isTableBoardEnabled, tableBoardData]
   );
   const tableBoardHasTwoFloors = Boolean((tableBoardData?.floors || []).length > 1);
+
+  // 전광판 전용 새 창일 때 브라우저 탭 제목 자동 설정
+  useEffect(() => {
+    if (!standaloneScoreboard || Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const prevTitle = document.title;
+    const tName = activeTournament?.name || '탁구 대회';
+    document.title = `📺 ${tName} — 전광판`;
+    return () => {
+      document.title = prevTitle;
+    };
+  }, [standaloneScoreboard, activeTournament?.name]);
+
+  // 전광판 별도 창 오픈 (웹: 독립 팝업 새 창 / 팝업 차단 시 현재 창 전광판 폴백, 모바일: 현재 화면 전환)
+  const handleOpenScoreboardWindow = useCallback(
+    (floorKey = 'all') => {
+      if (Platform.OS !== 'web' || typeof window === 'undefined') {
+        setTableBoardScoreboardMode((v) => !v);
+        return;
+      }
+      const tid = activeTournament?.id || selectedTournamentId;
+      if (!tid) {
+        setTableBoardScoreboardMode(true);
+        return;
+      }
+      try {
+        const base = `${window.location.origin}${window.location.pathname}`;
+        const params = new URLSearchParams();
+        params.set('scoreboard', '1');
+        params.set('tid', tid);
+        if (floorKey && floorKey !== 'all') {
+          params.set('floor', String(floorKey));
+        }
+        const url = `${base}?${params.toString()}`;
+        const safeFloor = String(floorKey || 'all').replace(/[^a-zA-Z0-9_-]/g, '');
+        const safeTid = String(tid).replace(/[^a-zA-Z0-9_-]/g, '');
+        const winName = `tt_scoreboard_${safeTid}_${safeFloor}`;
+        const features =
+          'popup=yes,width=1440,height=900,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes';
+        const win = window.open(url, winName, features);
+        if (win) {
+          try {
+            win.focus();
+          } catch (_) {}
+          showSaveToast(
+            '📺 전광판 새 창을 열었습니다. 대형 모니터로 이동 후 [⛶ 전체화면]을 눌러주세요.'
+          );
+        } else {
+          setTableBoardScoreboardMode(true);
+          showSaveToast(
+            '팝업이 차단되어 현재 창 전광판으로 전환했습니다. (브라우저 팝업 허용 시 새 창으로 열립니다)',
+            'error'
+          );
+        }
+      } catch (_) {
+        setTableBoardScoreboardMode(true);
+      }
+    },
+    [activeTournament?.id, selectedTournamentId, showSaveToast]
+  );
+
+  // 전광판 전용 새 창 닫기 (팝업으로 열린 창이면 window.close, 주소 붙여넣기 창이면 일반 모드로 복귀)
+  const handleExitStandaloneScoreboard = useCallback(() => {
+    if (Platform.OS === 'web' && typeof window !== 'undefined') {
+      try {
+        if (window.opener && !window.opener.closed) {
+          window.close();
+          return;
+        }
+      } catch (_) {}
+      try {
+        if (document.fullscreenElement && document.exitFullscreen) {
+          document.exitFullscreen().catch(() => {});
+        }
+      } catch (_) {}
+      try {
+        window.history?.replaceState?.(null, '', window.location.pathname);
+      } catch (_) {}
+    }
+    setStandaloneScoreboard(false);
+    setTableBoardScoreboardMode(false);
+  }, []);
 
   // v10-1 지연 구독 1: 참가 신청 원본(entries_individual / entries_team)은 신청·구조화·매칭 탭에서만 구독
   useEffect(() => {
@@ -2339,6 +2463,115 @@ export default function App() {
   // =========================================================
   const renderMainContent = () => {
     // ---------------------------------------------------------
+    // 0. 전광판 전용 새 창 모드 (?scoreboard=1&tid=...) — 강제 읽기 전용 · 실시간 동기화 고정
+    // ---------------------------------------------------------
+    if (standaloneScoreboard) {
+      if (!activeTournament) {
+        return (
+          <View
+            style={{
+              flex: 1,
+              backgroundColor: '#0F172A',
+              justifyContent: 'center',
+              alignItems: 'center',
+              padding: 24
+            }}
+          >
+            {standaloneLoading ? (
+              <>
+                <ActivityIndicator size="large" color="#38BDF8" />
+                <Text style={{ color: '#F8FAFC', fontSize: 16, fontWeight: '800', marginTop: 14 }}>
+                  📺 실시간 전광판 연결 중...
+                </Text>
+                <Text style={{ color: '#94A3B8', fontSize: 12.5, marginTop: 6 }}>
+                  대회 테이블 현황 데이터를 불러오고 있습니다.
+                </Text>
+              </>
+            ) : (
+              <>
+                <Text style={{ color: '#F8FAFC', fontSize: 17, fontWeight: '800', marginBottom: 8 }}>
+                  전광판 대회를 찾을 수 없습니다.
+                </Text>
+                <Text style={{ color: '#94A3B8', fontSize: 13, marginBottom: 18, textAlign: 'center' }}>
+                  대회가 삭제되었거나 주소가 올바르지 않습니다.
+                </Text>
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#2563EB',
+                    paddingHorizontal: 18,
+                    paddingVertical: 10,
+                    borderRadius: 10
+                  }}
+                  onPress={() => {
+                    setSelectedTournamentId(null);
+                    handleExitStandaloneScoreboard();
+                  }}
+                >
+                  <Text style={{ color: '#FFFFFF', fontSize: 13.5, fontWeight: '800' }}>
+                    대회 목록으로 이동
+                  </Text>
+                </TouchableOpacity>
+              </>
+            )}
+          </View>
+        );
+      }
+
+      if (!isTableBoardEnabled) {
+        return (
+          <View
+            style={{
+              flex: 1,
+              backgroundColor: '#0F172A',
+              justifyContent: 'center',
+              alignItems: 'center',
+              padding: 24
+            }}
+          >
+            <Text style={{ color: '#F8FAFC', fontSize: 17, fontWeight: '800', marginBottom: 8 }}>
+              [{activeTournament.name}] 테이블 현황 관리가 꺼져 있습니다.
+            </Text>
+            <Text style={{ color: '#94A3B8', fontSize: 13, marginBottom: 18, textAlign: 'center' }}>
+              대회 설정에서 [🏓 테이블 현황 관리]를 ON으로 켜면 전광판을 사용할 수 있습니다.
+            </Text>
+            <TouchableOpacity
+              style={{
+                backgroundColor: '#334155',
+                paddingHorizontal: 18,
+                paddingVertical: 10,
+                borderRadius: 10
+              }}
+              onPress={handleExitStandaloneScoreboard}
+            >
+              <Text style={{ color: '#FFFFFF', fontSize: 13.5, fontWeight: '800' }}>
+                ✕ 창 닫기
+              </Text>
+            </TouchableOpacity>
+          </View>
+        );
+      }
+
+      return (
+        <View style={[styles.screenContainer, { backgroundColor: '#0F172A' }]}>
+          <TableBoardScreen
+            db={db}
+            tournament={activeTournament}
+            groupAssignmentsMap={groupAssignmentsMap}
+            isAdmin={false}
+            isStaffScorer={false}
+            actorName="전광판"
+            shouldUseLiveSync={true}
+            lastTourneySyncAt={lastTourneySyncAt}
+            scoreboardMode={true}
+            standaloneScoreboard={true}
+            initialFloorTab={standaloneFloorTab}
+            onToggleScoreboardMode={handleExitStandaloneScoreboard}
+          />
+        </View>
+      );
+    }
+
+    // ---------------------------------------------------------
     // A. 대회 선택 전 (로비 / 공용 선수 DB / 사용 설명서)
     // ---------------------------------------------------------
     if (!activeTournament) {
@@ -3006,6 +3239,8 @@ export default function App() {
             shouldUseLiveSync={shouldUseLiveSync}
             lastTourneySyncAt={lastTourneySyncAt}
             scoreboardMode={tableBoardScoreboardMode}
+            standaloneScoreboard={false}
+            onOpenScoreboardWindow={handleOpenScoreboardWindow}
             onToggleScoreboardMode={() => setTableBoardScoreboardMode((v) => !v)}
           />
         </View>

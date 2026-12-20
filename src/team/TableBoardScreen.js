@@ -146,13 +146,17 @@ export default function TableBoardScreen({
   shouldUseLiveSync = true,
   lastTourneySyncAt = 0,
   scoreboardMode = false,
+  standaloneScoreboard = false,
+  initialFloorTab = 'all',
+  onOpenScoreboardWindow = null,
   onToggleScoreboardMode = null,
 }) {
   const { width: winWidth } = useWindowDimensions();
   const isWide = winWidth >= 860;
   const isClosed = Boolean(tournament?.isClosed);
-  const canManage = Boolean(isAdmin && !isClosed);
-  const canStartMatch = Boolean((isAdmin || isStaffScorer) && !isClosed);
+  const isReadOnlyDisplay = Boolean(scoreboardMode || standaloneScoreboard);
+  const canManage = Boolean(isAdmin && !isClosed && !isReadOnlyDisplay);
+  const canStartMatch = Boolean((isAdmin || isStaffScorer) && !isClosed && !isReadOnlyDisplay);
   const isEnhanced = Array.isArray(tournament?.divisions) && tournament.divisions.length > 0;
   const tournamentId = tournament?.id;
 
@@ -166,7 +170,15 @@ export default function TableBoardScreen({
   const [saving, setSaving] = useState(false);
 
   // 뷰 / 검색 / 필터 상태
-  const [floorViewTab, setFloorViewTab] = useState('all'); // 'all' (기본) | '1' | '2'
+  const [floorViewTab, setFloorViewTab] = useState(initialFloorTab || 'all'); // 'all' (기본) | '1' | '2'
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [urlCopiedNotice, setUrlCopiedNotice] = useState(false);
+
+  useEffect(() => {
+    if (initialFloorTab) {
+      setFloorViewTab(String(initialFloorTab));
+    }
+  }, [initialFloorTab]);
   const [searchQuery, setSearchQuery] = useState('');
   const [layoutEditMode, setLayoutEditMode] = useState(false);
   const [editDraftBoard, setEditDraftBoard] = useState(null);
@@ -199,11 +211,134 @@ export default function TableBoardScreen({
   const [showPriorityModal, setShowPriorityModal] = useState(false);
   const [showWaitingDrawer, setShowWaitingDrawer] = useState(false);
 
-  // 15초마다 경과 시간 타이머 갱신
+  // 경과 시간 및 전광판 시계 갱신 (전광판 모드에서는 5초, 일반 모드 15초)
   useEffect(() => {
-    const timer = setInterval(() => setNowMs(Date.now()), 15000);
+    const timer = setInterval(() => setNowMs(Date.now()), scoreboardMode ? 5000 : 15000);
     return () => clearInterval(timer);
+  }, [scoreboardMode]);
+
+  // 웹 전광판: 전체화면 상태 동기화 및 화면 절전 방지(Screen Wake Lock)
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const syncFs = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement || document.webkitFullscreenElement));
+    };
+    syncFs();
+    document.addEventListener('fullscreenchange', syncFs);
+    document.addEventListener('webkitfullscreenchange', syncFs);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFs);
+      document.removeEventListener('webkitfullscreenchange', syncFs);
+    };
   }, []);
+
+  useEffect(() => {
+    if (!scoreboardMode || Platform.OS !== 'web' || typeof navigator === 'undefined') return;
+    let sentinel = null;
+    let released = false;
+    const requestWakeLock = async () => {
+      try {
+        if (navigator.wakeLock && typeof navigator.wakeLock.request === 'function') {
+          sentinel = await navigator.wakeLock.request('screen');
+          if (released && sentinel) {
+            sentinel.release().catch(() => {});
+          }
+        }
+      } catch (_) {}
+    };
+    requestWakeLock();
+    const handleVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        requestWakeLock();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+    return () => {
+      released = true;
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+      if (sentinel) {
+        sentinel.release().catch(() => {});
+      }
+    };
+  }, [scoreboardMode]);
+
+  const handleToggleFullscreen = useCallback(async () => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    try {
+      const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+      if (!fsEl) {
+        const el = document.documentElement;
+        if (el.requestFullscreen) await el.requestFullscreen();
+        else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen();
+      } else {
+        if (document.exitFullscreen) await document.exitFullscreen();
+        else if (document.webkitExitFullscreen) await document.webkitExitFullscreen();
+      }
+    } catch (_) {
+      notify('전체화면 안내', '브라우저에서 F11 키를 눌러 전체화면으로 전환할 수 있습니다.');
+    }
+  }, []);
+
+  const handleChangeScoreboardFloor = useCallback(
+    (nextFloor) => {
+      const val = String(nextFloor || 'all');
+      setFloorViewTab(val);
+      if (standaloneScoreboard && Platform.OS === 'web' && typeof window !== 'undefined' && tournamentId) {
+        try {
+          const params = new URLSearchParams(window.location.search || '');
+          params.set('scoreboard', '1');
+          params.set('tid', tournamentId);
+          if (val === 'all') params.delete('floor');
+          else params.set('floor', val);
+          window.history?.replaceState?.(null, '', `${window.location.pathname}?${params.toString()}`);
+        } catch (_) {}
+      }
+    },
+    [standaloneScoreboard, tournamentId]
+  );
+
+  const handleCopyScoreboardUrl = useCallback(async () => {
+    if (Platform.OS !== 'web' || typeof window === 'undefined' || !tournamentId) return;
+    try {
+      const base = `${window.location.origin}${window.location.pathname}`;
+      const params = new URLSearchParams();
+      params.set('scoreboard', '1');
+      params.set('tid', tournamentId);
+      if (floorViewTab && floorViewTab !== 'all') {
+        params.set('floor', String(floorViewTab));
+      }
+      const shareUrl = `${base}?${params.toString()}`;
+      let copied = false;
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        try {
+          await navigator.clipboard.writeText(shareUrl);
+          copied = true;
+        } catch (_) {}
+      }
+      if (!copied && typeof document !== 'undefined') {
+        const ta = document.createElement('textarea');
+        ta.value = shareUrl;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        try {
+          copied = document.execCommand('copy');
+        } catch (_) {}
+        document.body.removeChild(ta);
+      }
+      if (copied) {
+        setUrlCopiedNotice(true);
+        setTimeout(() => setUrlCopiedNotice(false), 2200);
+      } else {
+        notify('전광판 주소', shareUrl);
+      }
+    } catch (_) {}
+  }, [tournamentId, floorViewTab]);
 
   // 1) table_board/main 구독 (미존재 시 운영자면 자동 초기화, 관전자면 초기 프리뷰 표시)
   useEffect(() => {
@@ -1299,6 +1434,7 @@ export default function TableBoardScreen({
   // 테이블 카드 & 층별 그리드 렌더링
   // =========================================================
   const openTableModal = (floorObj, cell) => {
+    if (isReadOnlyDisplay) return;
     if (layoutEditMode && canManage) {
       handleTapCellInEditMode(floorObj.floor, cell);
       return;
@@ -1396,7 +1532,7 @@ export default function TableBoardScreen({
 
         {/* 격자 구조도 */}
         <ScrollView horizontal showsHorizontalScrollIndicator={cols > 4} contentContainerStyle={{ flexGrow: 1 }}>
-          <View style={{ width: '100%', minWidth: cols * (scoreboardMode ? 148 : 132) }}>
+          <View style={{ width: '100%', minWidth: cols * (scoreboardMode ? 164 : 132) }}>
             {Array.from({ length: rows }).map((_, r) => (
               <View key={`row-${floorObj.floor}-${r}`} style={styles.gridRow}>
                 {Array.from({ length: cols }).map((__, c) => {
@@ -1460,6 +1596,7 @@ export default function TableBoardScreen({
                       onPress={() => openTableModal(floorObj, cell)}
                       style={[
                         styles.gridCellWrap,
+                        scoreboardMode && styles.gridCellWrapScoreboard,
                         styles.tableCard,
                         {
                           backgroundColor: stMeta.bg,
@@ -1493,7 +1630,10 @@ export default function TableBoardScreen({
                       {/* 카드 헤더: 테이블 번호 (+ 2면 연동 배지) + 상태 배지 */}
                       <View style={styles.tableCardHead}>
                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 1 }}>
-                          <Text style={styles.tableNoTxt} numberOfLines={1}>
+                          <Text
+                            style={[styles.tableNoTxt, scoreboardMode && styles.tableNoTxtScoreboard]}
+                            numberOfLines={1}
+                          >
                             {cell.label || `${cell.tableNo}번`}
                           </Text>
                           {Boolean(cell.pairedTableLabel) && (
@@ -1548,20 +1688,31 @@ export default function TableBoardScreen({
 
                           {/* 출전 선수/팀 + 실시간 스코어 */}
                           <View style={styles.vsBlock}>
-                            <Text numberOfLines={1} style={styles.playerLine}>
+                            <Text
+                              numberOfLines={1}
+                              style={[styles.playerLine, scoreboardMode && styles.playerLineScoreboard]}
+                            >
                               {curMatch.sideA}
                             </Text>
                             <View style={styles.vsScoreRow}>
                               <Text style={styles.vsSmall}>vs</Text>
                               {hasScore && (
                                 <View style={styles.liveScorePill}>
-                                  <Text style={styles.liveScoreTxt}>
+                                  <Text
+                                    style={[
+                                      styles.liveScoreTxt,
+                                      scoreboardMode && styles.liveScoreTxtScoreboard,
+                                    ]}
+                                  >
                                     {scoreA || '0'} : {scoreB || '0'}
                                   </Text>
                                 </View>
                               )}
                             </View>
-                            <Text numberOfLines={1} style={styles.playerLine}>
+                            <Text
+                              numberOfLines={1}
+                              style={[styles.playerLine, scoreboardMode && styles.playerLineScoreboard]}
+                            >
                               {curMatch.sideB}
                             </Text>
                           </View>
@@ -1662,19 +1813,115 @@ export default function TableBoardScreen({
   return (
     <View style={styles.container}>
       {/* ========================================================= */}
-      {/* 전광판 / 최근 호출 알림 티커 */}
+      {/* 대형 모니터 전용 전광판 상단 헤더 바 (scoreboardMode 전용) */}
+      {/* ========================================================= */}
+      {scoreboardMode && (
+        <View style={styles.scoreboardHeaderBar}>
+          <View style={styles.scoreboardHeaderLeft}>
+            <View style={styles.liveBadge}>
+              <Text style={styles.liveBadgeTxt}>● LIVE</Text>
+            </View>
+            <Text numberOfLines={1} style={styles.scoreboardTitleTxt}>
+              {tournament?.name || tournament?.title || '탁구 대회 전광판'}
+            </Text>
+            <View style={styles.scoreboardMiniStats}>
+              <Text style={[styles.sbStatChip, { backgroundColor: '#1E3A8A', color: '#DBEAFE' }]}>
+                진행 {summaryStats.playing}
+              </Text>
+              <Text style={[styles.sbStatChip, { backgroundColor: '#9A3412', color: '#FFEDD5' }]}>
+                호출 {summaryStats.calling}
+              </Text>
+              <Text style={[styles.sbStatChip, { backgroundColor: '#166534', color: '#DCFCE7' }]}>
+                빈 테이블 {summaryStats.idle}/{summaryStats.totalTables}
+              </Text>
+              <Text style={[styles.sbStatChip, { backgroundColor: '#334155', color: '#E2E8F0' }]}>
+                대기 {unassignedMatches.length}
+              </Text>
+            </View>
+          </View>
+
+          <View style={styles.scoreboardHeaderRight}>
+            {hasTwoFloors && (
+              <View style={styles.sbFloorTabGroup}>
+                <TouchableOpacity
+                  style={[styles.sbFloorTabBtn, floorViewTab === 'all' && styles.sbFloorTabBtnOn]}
+                  onPress={() => handleChangeScoreboardFloor('all')}
+                >
+                  <Text
+                    style={[styles.sbFloorTabTxt, floorViewTab === 'all' && styles.sbFloorTabTxtOn]}
+                  >
+                    전체
+                  </Text>
+                </TouchableOpacity>
+                {floors.map((fl) => {
+                  const active = String(floorViewTab) === String(fl.floor);
+                  return (
+                    <TouchableOpacity
+                      key={`sb-ftab-${fl.floor}`}
+                      style={[styles.sbFloorTabBtn, active && styles.sbFloorTabBtnOn]}
+                      onPress={() => handleChangeScoreboardFloor(String(fl.floor))}
+                    >
+                      <Text
+                        numberOfLines={1}
+                        style={[styles.sbFloorTabTxt, active && styles.sbFloorTabTxtOn]}
+                      >
+                        {fl.name || (fl.floor === 1 ? '주경기장' : '보조구장')}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
+
+            <View style={styles.sbClockPill}>
+              <Text style={styles.sbClockTxt}>🕒 {formatClockShort(nowMs)}</Text>
+            </View>
+
+            {Platform.OS === 'web' && (
+              <TouchableOpacity style={styles.sbActionBtn} onPress={handleCopyScoreboardUrl}>
+                <Text style={styles.sbActionBtnTxt}>
+                  {urlCopiedNotice ? '✅ 주소 복사됨' : '🔗 주소 복사'}
+                </Text>
+              </TouchableOpacity>
+            )}
+
+            {Platform.OS === 'web' && (
+              <TouchableOpacity style={styles.sbActionBtnPrimary} onPress={handleToggleFullscreen}>
+                <Text style={styles.sbActionBtnPrimaryTxt}>
+                  {isFullscreen ? '↙ 전체화면 해제' : '⛶ 전체화면'}
+                </Text>
+              </TouchableOpacity>
+            )}
+
+            {onToggleScoreboardMode && (
+              <TouchableOpacity style={styles.exitScoreboardBtn} onPress={onToggleScoreboardMode}>
+                <Text style={styles.exitScoreboardTxt}>
+                  {standaloneScoreboard ? '✕ 창 닫기' : '✕ 전광판 닫기'}
+                </Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      )}
+
+      {/* ========================================================= */}
+      {/* 최근 호출 알림 티커 */}
       {/* ========================================================= */}
       {(scoreboardMode || (boardData.recentCalls || []).length > 0) && (
         <View style={[styles.tickerBar, scoreboardMode && styles.tickerBarScoreboard]}>
-          <Text style={styles.tickerLabel}>📢 최근 호출</Text>
+          <Text style={[styles.tickerLabel, scoreboardMode && { fontSize: 13.5 }]}>📢 최근 호출</Text>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8, alignItems: 'center' }}>
             {(boardData.recentCalls || []).length === 0 ? (
-              <Text style={styles.tickerEmpty}>호출된 경기가 이곳에 실시간으로 표시됩니다.</Text>
+              <Text style={[styles.tickerEmpty, scoreboardMode && { fontSize: 13 }]}>
+                호출된 경기가 이곳에 실시간으로 표시됩니다.
+              </Text>
             ) : (
-              (boardData.recentCalls || []).slice(0, 5).map((call) => (
-                <View key={call.id} style={styles.tickerChip}>
-                  <Text style={styles.tickerTable}>{call.tableLabel}</Text>
-                  <Text style={styles.tickerMatch}>
+              (boardData.recentCalls || []).slice(0, 6).map((call) => (
+                <View key={call.id} style={[styles.tickerChip, scoreboardMode && styles.tickerChipScoreboard]}>
+                  <Text style={[styles.tickerTable, scoreboardMode && { fontSize: 13.5 }]}>
+                    {call.tableLabel}
+                  </Text>
+                  <Text style={[styles.tickerMatch, scoreboardMode && { fontSize: 13.5 }]}>
                     [{PHASE_META[call.phase]?.label || ''}] {call.sideA} vs {call.sideB}
                   </Text>
                   <Text style={styles.tickerTime}>{formatClockShort(call.calledAt)}</Text>
@@ -1682,11 +1929,6 @@ export default function TableBoardScreen({
               ))
             )}
           </ScrollView>
-          {scoreboardMode && onToggleScoreboardMode && (
-            <TouchableOpacity style={styles.exitScoreboardBtn} onPress={onToggleScoreboardMode}>
-              <Text style={styles.exitScoreboardTxt}>✕ 전광판 닫기</Text>
-            </TouchableOpacity>
-          )}
         </View>
       )}
 
@@ -1745,9 +1987,22 @@ export default function TableBoardScreen({
               >
                 <Text style={styles.toolBtnSubTxt}>🖨️ 진행표 인쇄</Text>
               </TouchableOpacity>
-              {onToggleScoreboardMode && (
-                <TouchableOpacity style={styles.scoreboardBtn} onPress={onToggleScoreboardMode}>
-                  <Text style={styles.scoreboardBtnTxt}>📺 전광판</Text>
+              {(onOpenScoreboardWindow || onToggleScoreboardMode) && (
+                <TouchableOpacity
+                  style={styles.scoreboardBtn}
+                  onPress={() => {
+                    if (Platform.OS === 'web' && onOpenScoreboardWindow) {
+                      onOpenScoreboardWindow(floorViewTab);
+                    } else if (onToggleScoreboardMode) {
+                      onToggleScoreboardMode();
+                    }
+                  }}
+                >
+                  <Text style={styles.scoreboardBtnTxt}>
+                    {Platform.OS === 'web' && onOpenScoreboardWindow
+                      ? '📺 전광판 (새 창)'
+                      : '📺 전광판'}
+                  </Text>
                 </TouchableOpacity>
               )}
             </View>
@@ -2998,7 +3253,91 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     gap: 10,
   },
-  tickerBarScoreboard: { paddingVertical: 11, paddingHorizontal: 16 },
+  scoreboardHeaderBar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    backgroundColor: '#020617',
+    borderBottomWidth: 1,
+    borderColor: '#1E293B',
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+  },
+  scoreboardHeaderLeft: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 10,
+    flexShrink: 1,
+  },
+  scoreboardHeaderRight: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 7,
+    marginLeft: 'auto',
+  },
+  liveBadge: {
+    backgroundColor: '#14532D',
+    borderWidth: 1,
+    borderColor: '#22C55E',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  liveBadgeTxt: { color: '#4ADE80', fontSize: 11.5, fontWeight: '900' },
+  scoreboardTitleTxt: { color: '#FFFFFF', fontSize: 18, fontWeight: '900', flexShrink: 1 },
+  scoreboardMiniStats: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
+  sbStatChip: {
+    fontSize: 12,
+    fontWeight: '800',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+    overflow: 'hidden',
+  },
+  sbFloorTabGroup: {
+    flexDirection: 'row',
+    backgroundColor: '#1E293B',
+    padding: 3,
+    borderRadius: 8,
+    gap: 3,
+  },
+  sbFloorTabBtn: { paddingHorizontal: 10, paddingVertical: 5, borderRadius: 6 },
+  sbFloorTabBtnOn: { backgroundColor: '#2563EB' },
+  sbFloorTabTxt: { color: '#CBD5E1', fontSize: 12, fontWeight: '700' },
+  sbFloorTabTxtOn: { color: '#FFFFFF', fontWeight: '800' },
+  sbClockPill: {
+    backgroundColor: '#1E293B',
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+  },
+  sbClockTxt: { color: '#F8FAFC', fontSize: 12.5, fontWeight: '800' },
+  sbActionBtn: {
+    backgroundColor: '#1E293B',
+    borderWidth: 1,
+    borderColor: '#475569',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  sbActionBtnTxt: { color: '#E2E8F0', fontSize: 12, fontWeight: '800' },
+  sbActionBtnPrimary: {
+    backgroundColor: '#2563EB',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  sbActionBtnPrimaryTxt: { color: '#FFFFFF', fontSize: 12, fontWeight: '800' },
+  tickerBarScoreboard: { paddingVertical: 10, paddingHorizontal: 16, backgroundColor: '#0F172A' },
+  tickerChipScoreboard: { paddingHorizontal: 12, paddingVertical: 5 },
+  gridCellWrapScoreboard: { minHeight: 146 },
+  tableNoTxtScoreboard: { fontSize: 15 },
+  playerLineScoreboard: { fontSize: 14 },
+  liveScoreTxtScoreboard: { fontSize: 13 },
   tickerLabel: { color: '#FDE047', fontSize: 12, fontWeight: '800', flexShrink: 0 },
   tickerEmpty: { color: '#94A3B8', fontSize: 12 },
   tickerChip: {
