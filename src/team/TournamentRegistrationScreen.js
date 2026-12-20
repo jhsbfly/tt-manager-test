@@ -943,7 +943,7 @@ export default function TournamentRegistrationScreen({
               <Text style={styles.smallLabel}>성명 * (기존 DB 등록 선수는 입력 시 자동 검색)</Text>
               <TextInput
                 style={styles.input}
-                placeholder="성명 입력 (예: 박상일)"
+                placeholder="성명 입력 (예: 홍길동)"
                 value={realName}
                 onChangeText={(v) => {
                   setRealName(v);
@@ -1276,7 +1276,7 @@ export default function TournamentRegistrationScreen({
                   <Text style={styles.sectionTitle}>🔍 내 신청 내역 조회</Text>
                   <TextInput
                     style={styles.input}
-                    placeholder="신청자 성명 (예: 박상일)"
+                    placeholder="신청자 성명 (예: 홍길동)"
                     value={lookupName}
                     onChangeText={setLookupName}
                   />

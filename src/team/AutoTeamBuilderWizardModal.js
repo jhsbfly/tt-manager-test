@@ -1139,7 +1139,7 @@ export default function AutoTeamBuilderWizardModal({
               {namingStyle === 'custom' && (
                 <TextInput
                   style={styles.input}
-                  placeholder="접두사 입력 (예: 청마 → 청마1팀, 청마2팀)"
+                  placeholder="접두사 입력 (예: 충남 → 충남1팀, 충남2팀)"
                   value={customPrefix}
                   onChangeText={setCustomPrefix}
                 />
