@@ -1083,12 +1083,12 @@ export const appendRecentCall = (
   matchSnap,
   nowMs = Date.now(),
   overrideTableLabel = '',
-  { isRecall = false } = {}
+  { isRecall = false, callDestination = '' } = {}
 ) => {
   const resolvedLabel =
     overrideTableLabel || cell.pairedTableLabel || cell.label || `${cell.tableNo}번`;
   const entry = {
-    id: `call_${nowMs}_${cell.cellId}${isRecall ? '_recall' : ''}`,
+    id: `call_${nowMs}_${cell.cellId}${isRecall ? '_recall' : ''}${callDestination ? `_${callDestination}` : ''}`,
     cellId: cell.cellId,
     floor: floorObj?.floor || cell.floor || 1,
     floorName: floorObj?.name || '',
@@ -1102,6 +1102,7 @@ export const appendRecentCall = (
     sideA: matchSnap.sideA || '',
     sideB: matchSnap.sideB || '',
     isRecall: Boolean(isRecall),
+    ...(callDestination ? { callDestination } : {}),
     calledAt: nowMs,
   };
   const deduped = (recentCalls || []).filter(

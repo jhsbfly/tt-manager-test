@@ -167,6 +167,7 @@ export default function TableBoardScreen({
 }) {
   const { width: winWidth } = useWindowDimensions();
   const isWide = winWidth >= 860;
+  const isCompactMobile = winWidth < 520;
   const isClosed = Boolean(tournament?.isClosed);
   const isReadOnlyDisplay = Boolean(scoreboardMode || standaloneScoreboard);
   const canManage = Boolean(isAdmin && !isClosed && !isReadOnlyDisplay);
@@ -452,6 +453,7 @@ export default function TableBoardScreen({
           sideBText: sideBDisplay,
           spokenText: text,
           isRecall: forceRecall || Boolean(callObj.isRecall),
+          callDestination: callObj.callDestination || cfg.callDestination || 'table',
         },
       });
     },
@@ -1126,8 +1128,8 @@ export default function TableBoardScreen({
   // 핵심 액션 핸들러
   // =========================================================
 
-  // 수동 [📢 재호출] 핸들러 (호출 중 테이블을 연결된 모든 전광판에 즉시 다시 음성 호출)
-  const handleRecallTable = async (floorNum, cellId) => {
+  // 수동 [📢 재호출] 및 [🏛️ 본부석 호출] 핸들러 (연결된 모든 전광판에 즉시 음성 호출)
+  const handleRecallTable = async (floorNum, cellId, overrideDestination = '') => {
     if (!canStartMatch) return;
     await mutateBoard((base) => {
       const now = Date.now();
@@ -1150,7 +1152,7 @@ export default function TableBoardScreen({
         targetCell.currentMatch,
         now,
         targetCell.pairedTableLabel || '',
-        { isRecall: true }
+        { isRecall: !overrideDestination, callDestination: overrideDestination }
       );
       return {
         ...base,
@@ -2426,7 +2428,12 @@ export default function TableBoardScreen({
       {/* 대형 모니터 전용 전광판 상단 헤더 바 (scoreboardMode 전용) */}
       {/* ========================================================= */}
       {scoreboardMode && (
-        <View style={styles.scoreboardHeaderBar}>
+        <View
+          style={[
+            styles.scoreboardHeaderBar,
+            isCompactMobile && { paddingHorizontal: 10, paddingVertical: 8, gap: 8 },
+          ]}
+        >
           <View style={styles.scoreboardHeaderLeft}>
             <View style={styles.liveBadge}>
               <Text style={styles.liveBadgeTxt}>● LIVE</Text>
@@ -2450,7 +2457,12 @@ export default function TableBoardScreen({
             </View>
           </View>
 
-          <View style={styles.scoreboardHeaderRight}>
+          <View
+            style={[
+              styles.scoreboardHeaderRight,
+              !isWide && { marginLeft: 0, width: '100%' },
+            ]}
+          >
             {hasTwoFloors && (
               <View style={styles.sbFloorTabGroup}>
                 <TouchableOpacity
@@ -2554,7 +2566,11 @@ export default function TableBoardScreen({
         <View style={styles.voiceLiveBanner}>
           <View style={styles.voiceLiveBadge}>
             <Text style={styles.voiceLiveBadgeTxt}>
-              {activeVoiceBanner.isRecall ? '🔊 재호출 중' : '🔊 음성 호출 중'}
+              {activeVoiceBanner.callDestination === 'hq' || activeVoiceBanner.callDestination === 'hq_with_table'
+                ? '🏛️ 본부석 호출 중'
+                : activeVoiceBanner.isRecall
+                ? '🔊 재호출 중'
+                : '🔊 음성 호출 중'}
             </Text>
           </View>
           <Text style={styles.voiceLiveTable}>{activeVoiceBanner.tableLabel}</Text>
@@ -2625,7 +2641,12 @@ export default function TableBoardScreen({
               </View>
             </View>
 
-            <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+            <View
+              style={[
+                styles.topActionBtnRow,
+                !isWide && { width: '100%' },
+              ]}
+            >
               <TouchableOpacity
                 style={styles.toolBtnSub}
                 onPress={() => setShowWaitingDrawer(true)}
@@ -2683,7 +2704,7 @@ export default function TableBoardScreen({
                   }}
                 >
                   <Text style={styles.scoreboardBtnTxt}>
-                    {Platform.OS === 'web' && onOpenScoreboardWindow
+                    {Platform.OS === 'web' && onOpenScoreboardWindow && !isCompactMobile
                       ? '📺 전광판 (새 창)'
                       : '📺 전광판'}
                   </Text>
@@ -3102,6 +3123,18 @@ export default function TableBoardScreen({
                             </TouchableOpacity>
                           </>
                         )}
+                        <TouchableOpacity
+                          style={[styles.primarySmallBtn, { backgroundColor: '#7C3AED' }]}
+                          onPress={() =>
+                            handleRecallTable(
+                              selectedCellObj.floorObj.floor,
+                              selectedCellObj.cell.cellId,
+                              'hq'
+                            )
+                          }
+                        >
+                          <Text style={styles.primarySmallTxt}>🏛️ 본부석 호출</Text>
+                        </TouchableOpacity>
                         <TouchableOpacity
                           style={[styles.primarySmallBtn, { backgroundColor: '#059669' }]}
                           onPress={() =>
@@ -4054,8 +4087,62 @@ export default function TableBoardScreen({
                   })}
                 </View>
 
-                {/* 3. 호출 정보 포함 옵션 (동호회 / 단체전 선수명 / 차임벨) */}
-                <Text style={styles.fieldLbl}>3. 호출 멘트 포함 정보</Text>
+                {/* 2-B. 호출 안내 문구 (탁구대 출전 vs 본부석 호출) */}
+                <Text style={styles.fieldLbl}>3. 호출 안내 문구 (출전 위치)</Text>
+                <View style={{ flexDirection: 'row', gap: 6, marginBottom: 8 }}>
+                  {[
+                    { k: 'table', l: '🏓 탁구대 출전' },
+                    { k: 'hq', l: '🏛️ 본부석 호출' },
+                    { k: 'hq_with_table', l: '🏛️ 본부석+탁구대' },
+                  ].map((opt) => {
+                    const active = (voiceSettings.callDestination || 'table') === opt.k;
+                    return (
+                      <TouchableOpacity
+                        key={`vdest-${opt.k}`}
+                        style={[styles.voiceOptBtn, active && styles.voiceOptBtnOn]}
+                        onPress={() => updateVoiceSetting({ callDestination: opt.k })}
+                      >
+                        <Text style={[styles.voiceOptTxt, active && styles.voiceOptTxtOn]}>{opt.l}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {/* 실시간 멘트 미리보기 */}
+                <View
+                  style={{
+                    backgroundColor: '#EFF6FF',
+                    borderWidth: 1,
+                    borderColor: '#BFDBFE',
+                    borderRadius: 9,
+                    padding: 10,
+                    marginBottom: 12,
+                  }}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: '800', color: '#1E40AF', marginBottom: 3 }}>
+                    📝 실제 방송 멘트 미리보기 (탁구대 번호: 일번·이번·삼번 자동 적용)
+                  </Text>
+                  <Text style={{ fontSize: 12, color: '#1E293B', lineHeight: 18 }}>
+                    {buildVoiceAnnouncementText({
+                      call: {
+                        floor: 1,
+                        floorName: floors[0]?.name || '주경기장',
+                        tableLabel: '1번',
+                        phase: 'ind_league',
+                        groupName: '4조',
+                        sideA: '오유진(7)',
+                        sideB: '송유정(8)',
+                      },
+                      settings: voiceSettings,
+                      hasTwoFloors,
+                      clubA: '가온탁구장',
+                      clubB: '미르탁구클럽',
+                    })}
+                  </Text>
+                </View>
+
+                {/* 4. 호출 정보 포함 옵션 (동호회 / 단체전 선수명 / 차임벨) */}
+                <Text style={styles.fieldLbl}>4. 호출 멘트 포함 정보</Text>
                 <View style={styles.voiceSwitchBox}>
                   <View style={styles.voiceSwitchRow}>
                     <Text style={styles.voiceSwitchLbl}>개인전: 동호회 + 선수 이름 호출</Text>
@@ -4081,7 +4168,7 @@ export default function TableBoardScreen({
                 </View>
 
                 {/* 4. 음성 속도 / 반복 / 미입장 자동 재호출 */}
-                <Text style={styles.fieldLbl}>4. 음성 속도</Text>
+                <Text style={styles.fieldLbl}>5. 음성 속도</Text>
                 <View style={{ flexDirection: 'row', gap: 6, marginBottom: 12 }}>
                   {[
                     { k: 0.85, l: '천천히 (0.85x)' },
@@ -4103,7 +4190,7 @@ export default function TableBoardScreen({
 
                 <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.fieldLbl}>5. 반복 방송</Text>
+                    <Text style={styles.fieldLbl}>6. 반복 방송</Text>
                     <View style={{ flexDirection: 'row', gap: 6 }}>
                       {[
                         { k: 1, l: '1회' },
@@ -4123,7 +4210,7 @@ export default function TableBoardScreen({
                     </View>
                   </View>
                   <View style={{ flex: 1 }}>
-                    <Text style={styles.fieldLbl}>6. 미입장 자동 재호출</Text>
+                    <Text style={styles.fieldLbl}>7. 미입장 자동 재호출</Text>
                     <View style={{ flexDirection: 'row', gap: 6 }}>
                       {[
                         { k: 0, l: '끄기' },
@@ -4145,7 +4232,7 @@ export default function TableBoardScreen({
                 </View>
 
                 {/* 테스트 방송 미리듣기 버튼 */}
-                <Text style={styles.fieldLbl}>7. 스피커 테스트 방송 (현재 설정 즉시 미리듣기)</Text>
+                <Text style={styles.fieldLbl}>8. 스피커 테스트 방송 (현재 설정 즉시 미리듣기)</Text>
                 <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
                   <TouchableOpacity
                     style={[styles.primarySmallBtn, { flex: 1, backgroundColor: '#0F766E', paddingVertical: 10 }]}
@@ -4180,6 +4267,7 @@ export default function TableBoardScreen({
                           sideBText: voiceSettings.includeClub !== false ? '[미르탁구클럽] 송유정' : '송유정',
                           spokenText: txt,
                           isRecall: false,
+                          callDestination: voiceSettings.callDestination || 'table',
                         },
                       });
                     }}
@@ -4219,6 +4307,7 @@ export default function TableBoardScreen({
                           sideBText: '단체9팀 (이영희·최민수·정하늘)',
                           spokenText: txt,
                           isRecall: false,
+                          callDestination: voiceSettings.callDestination || 'table',
                         },
                       });
                     }}
@@ -4272,6 +4361,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 10,
     flexShrink: 1,
+    maxWidth: '100%',
   },
   scoreboardHeaderRight: {
     flexDirection: 'row',
@@ -4279,6 +4369,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 7,
     marginLeft: 'auto',
+    flexShrink: 1,
+    maxWidth: '100%',
   },
   liveBadge: {
     backgroundColor: '#14532D',
@@ -4383,7 +4475,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 8,
   },
-  statsChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
+  statsChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center', maxWidth: '100%', flexShrink: 1 },
+  topActionBtnRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center', maxWidth: '100%', flexShrink: 1 },
   statPill: { paddingHorizontal: 9, paddingVertical: 4, borderRadius: 999, borderWidth: 1 },
   statPillTxt: { fontSize: 11.5, fontWeight: '800' },
   toolBtnSub: {
@@ -4446,7 +4539,7 @@ const styles = StyleSheet.create({
   searchResultHit: { fontSize: 12, color: '#854D0E' },
   searchResultEmpty: { fontSize: 12, color: '#64748B' },
 
-  adminBar: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center' },
+  adminBar: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, alignItems: 'center', maxWidth: '100%', flexShrink: 1 },
   autoFillBtn: { backgroundColor: '#2563EB', paddingHorizontal: 11, paddingVertical: 7, borderRadius: 8 },
   autoFillTxt: { color: '#FFF', fontSize: 12, fontWeight: '800' },
   clearAllTablesBtn: {
@@ -4818,7 +4911,7 @@ const styles = StyleSheet.create({
   voiceLiveBadgeTxt: { color: '#FDE047', fontSize: 12, fontWeight: '900' },
   voiceLiveTable: { color: '#FFFFFF', fontSize: 17, fontWeight: '900' },
   voiceLiveStage: { color: '#FFEDD5', fontSize: 13.5, fontWeight: '800' },
-  voiceLiveMatch: { color: '#FFFFFF', fontSize: 15.5, fontWeight: '900', flex: 1, minWidth: 200 },
+  voiceLiveMatch: { color: '#FFFFFF', fontSize: 15, fontWeight: '900', flexShrink: 1, minWidth: 0, maxWidth: '100%' },
   voiceOptBtn: { flex: 1, paddingVertical: 9, paddingHorizontal: 8, borderRadius: 9, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', alignItems: 'center' },
   voiceOptBtnOn: { backgroundColor: '#1D4ED8', borderColor: '#1D4ED8' },
   voiceOptTxt: { fontSize: 12, fontWeight: '700', color: '#334155', textAlign: 'center' },

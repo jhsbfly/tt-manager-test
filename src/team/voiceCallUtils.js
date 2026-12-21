@@ -1,9 +1,8 @@
 // src/team/voiceCallUtils.js
-// v13.3 전광판 음성 호출 엔진 (추가 비용 0원 · 오프라인 브라우저 내장 Web Audio + Web Speech API)
-// - 맑은 2음("딩-동") 차임벨 합성기
-// - 한국어 여자/남자 목소리 자동 매칭 (남성 음성 미설치 OS는 저음 피치 자동 보정) + 설치된 음성 직접 선택
-// - 호칭 선택('선수' / '님'), 개인전(동호회 + 선수명), 단체전(팀명 + 선수명) 자연 멘트 정제
-// - FIFO 순차 재생 대기열 + Chrome speechSynthesis 멈춤 방지 Watchdog
+// v13.3.1 전광판 음성 호출 엔진
+// - 탁구대 번호 한자어 강제 변환 (1번->일번, 2번->이번, 3번->삼번, 3·4번->삼번, 사번)
+// - 호출 안내 문구 선택: '탁구대 출전' / '본부석 호출' / '본부석 + 탁구대 안내'
+// - 맑은 2음("딩-동") 차임벨 + 한국어 남/여 목소리 선택 + 호칭('선수'/'님') + FIFO 대기열
 
 import { Platform } from 'react-native';
 
@@ -14,6 +13,7 @@ export const DEFAULT_VOICE_SETTINGS = {
   gender: 'female',        // 'female' | 'male' | 'default'
   voiceURI: '',            // ''이면 성별 자동 매칭, 지정 시 해당 시스템 음성 우선 사용
   honorific: '선수',        // '선수' | '님'
+  callDestination: 'table',// 'table' (탁구대 출전) | 'hq' (본부석 호출) | 'hq_with_table' (본부석 + 탁구대 안내)
   includeClub: true,       // 개인전: 동호회 + 이름 호출
   includeTeamMembers: true,// 단체전: 팀명 + 선수명 호출
   rate: 0.96,              // 0.85 | 0.96 | 1.12
@@ -92,7 +92,6 @@ export const playChimeSound = () => {
         osc.type = 'sine';
         osc.frequency.setValueAtTime(freq, now + startOffset);
 
-        // 배음(부드러운 벨 느낌)
         const osc2 = _audioCtx.createOscillator();
         const gain2 = _audioCtx.createGain();
         osc2.type = 'triangle';
@@ -161,7 +160,6 @@ export const resolveKoreanVoiceAndPitch = (settings = DEFAULT_VOICE_SETTINGS) =>
   const koList = getKoreanVoices();
   const gender = settings?.gender || 'female';
 
-  // 사용자가 특정 시스템 음성을 직접 지정한 경우 우선 적용
   if (settings?.voiceURI) {
     const exact = koList.find((x) => x.voiceURI === settings.voiceURI);
     if (exact) {
@@ -196,7 +194,6 @@ export const resolveKoreanVoiceAndPitch = (settings = DEFAULT_VOICE_SETTINGS) =>
         isPitchSimulatedMale: false,
       };
     }
-    // 시스템에 한국어 남성 음성이 없는 경우(크롬/안드로이드 등): 자연스러운 저음 피치 보정 적용
     return {
       voice: koList[0].voice,
       pitch: 0.78,
@@ -236,7 +233,42 @@ export const resolveKoreanVoiceAndPitch = (settings = DEFAULT_VOICE_SETTINGS) =>
 };
 
 // =========================================================
-// 3. 한국어 음성 호출 멘트 자연 정제 생성기
+// 3. 한자어 숫자 발음 변환 (1번->일번, 2번->이번, 3번->삼번, 12팀->십이팀)
+//    - TTS가 "1번, 2번, 3번"을 "한번, 두번, 세번"으로 읽는 문제 원천 해결
+// =========================================================
+const SINO_DIGITS = ['', '일', '이', '삼', '사', '오', '육', '칠', '팔', '구'];
+
+export const toSinoKorean = (value) => {
+  const n = Math.floor(Number(value));
+  if (!Number.isFinite(n) || n < 0) return String(value ?? '');
+  if (n === 0) return '영';
+  if (n >= 1000) return String(n);
+
+  let out = '';
+  const hundreds = Math.floor(n / 100);
+  const tens = Math.floor((n % 100) / 10);
+  const ones = n % 10;
+
+  if (hundreds > 0) {
+    out += (hundreds === 1 ? '' : SINO_DIGITS[hundreds]) + '백';
+  }
+  if (tens > 0) {
+    out += (tens === 1 ? '' : SINO_DIGITS[tens]) + '십';
+  }
+  if (ones > 0) {
+    out += SINO_DIGITS[ones];
+  }
+  return out;
+};
+
+const convertNumberCounterToSino = (text, counterWord) =>
+  String(text || '').replace(
+    new RegExp(`(\\d{1,3})\\s*${counterWord}`, 'g'),
+    (_, digits) => `${toSinoKorean(Number(digits))}${counterWord}`
+  );
+
+// =========================================================
+// 4. 한국어 음성 호출 멘트 자연 정제 생성기
 // =========================================================
 export const cleanNameForSpeech = (raw) => {
   const s = String(raw || '').trim();
@@ -248,6 +280,12 @@ export const cleanNameForSpeech = (raw) => {
     .trim();
 };
 
+const cleanTeamNameForSpeech = (raw) => {
+  const base = cleanNameForSpeech(raw);
+  // "단체1팀", "단체3팀"이 "단체 한팀", "단체 세팀"으로 읽히지 않도록 한자어 보정
+  return convertNumberCounterToSino(base, '팀');
+};
+
 const cleanClubForSpeech = (rawClub) => {
   const c = String(rawClub || '').trim();
   if (!c || c === '__DEFAULT_CLUB__' || c === '기본동호회' || c === '기본클럽' || c === '현장등록') {
@@ -256,24 +294,35 @@ const cleanClubForSpeech = (rawClub) => {
   return c;
 };
 
+// 탁구대 번호를 한자어("일번 탁구대", "삼번, 사번 탁구대")로 정제
 const formatTableForSpeech = (tableLabel, floorName, hasTwoFloors) => {
   const rawLbl = String(tableLabel || '').trim();
-  // '1·2번' -> '1번, 2번'
-  const spokenNo = rawLbl
-    .replace(/(\d+)\s*[·,]\s*(\d+)\s*번/g, '$1번, $2번')
-    .replace(/(\d+)\s*[·,]\s*(\d+)$/g, '$1번, $2번');
-  const withUnit = spokenNo.includes('탁구대')
-    ? spokenNo
-    : spokenNo.endsWith('번')
-    ? `${spokenNo} 탁구대`
-    : spokenNo
-    ? `${spokenNo}번 탁구대`
-    : '배정 탁구대';
-  const cleanFloor = String(floorName || '').trim();
-  if (hasTwoFloors && cleanFloor && !withUnit.startsWith(cleanFloor)) {
-    return `${cleanFloor} ${withUnit}`;
+  // 1) '3·4번' 또는 '3·4' -> '3번, 4번'
+  let normalized = rawLbl
+    .replace(/(\d{1,3})\s*[·,~/]\s*(\d{1,3})\s*번/g, '$1번, $2번')
+    .replace(/(\d{1,3})\s*[·,~/]\s*(\d{1,3})$/g, '$1번, $2번');
+
+  // 2) 순수 숫자('4') -> '4번'
+  if (/^\d{1,3}$/.test(normalized)) {
+    normalized = `${normalized}번`;
   }
-  return withUnit;
+
+  // 3) 모든 '숫자+번'을 한자어로 변환 ('1번' -> '일번', '3번, 4번' -> '삼번, 사번')
+  const sinoLabel = convertNumberCounterToSino(normalized, '번');
+
+  const shortTablePhrase = sinoLabel.includes('탁구대')
+    ? sinoLabel
+    : sinoLabel
+    ? `${sinoLabel} 탁구대`
+    : '배정 탁구대';
+
+  const cleanFloor = String(floorName || '').trim();
+  const fullTablePhrase =
+    hasTwoFloors && cleanFloor && !shortTablePhrase.startsWith(cleanFloor)
+      ? `${cleanFloor} ${shortTablePhrase}`
+      : shortTablePhrase;
+
+  return { fullTablePhrase, shortTablePhrase };
 };
 
 const PHASE_SPEECH_LABEL = {
@@ -285,8 +334,11 @@ const PHASE_SPEECH_LABEL = {
 
 /**
  * 호출 객체 -> 자연스러운 한국어 방송 멘트 생성
- * - 개인전: [동호회] [이름] [선수/님]
- * - 단체전: [팀명] [선수1, 선수2, 선수3] [선수/님]
+ * - 탁구대 번호: 일번, 이번, 삼번, 사번... 한자어 발음 보장
+ * - 안내 위치(callDestination):
+ *   1) 'table'         : "[구장 일번 탁구대], [개인 예선 오조], [선수들], [일번 탁구대]로 출전해 주시기 바랍니다."
+ *   2) 'hq'            : "[개인 예선 오조], [선수들], 본부석으로 와주시기 바랍니다."
+ *   3) 'hq_with_table' : "[구장 일번 탁구대], [개인 예선 오조], [선수들], 본부석으로 와주시기 바랍니다."
  */
 export const buildVoiceAnnouncementText = ({
   call,
@@ -300,21 +352,26 @@ export const buildVoiceAnnouncementText = ({
 }) => {
   if (!call) return '';
   const honorific = settings?.honorific === '님' ? '님' : '선수';
+  const destination = call.callDestination || settings?.callDestination || 'table';
   const useClub = settings?.includeClub !== false;
   const useMembers = settings?.includeTeamMembers !== false;
 
   const isTeam = call.phase === 'team_league' || call.phase === 'team_knockout';
-  const tablePhrase = formatTableForSpeech(call.tableLabel || call.tableNo, call.floorName, hasTwoFloors);
+  const { fullTablePhrase, shortTablePhrase } = formatTableForSpeech(
+    call.tableLabel || call.tableNo,
+    call.floorName,
+    hasTwoFloors
+  );
   const phasePhrase = PHASE_SPEECH_LABEL[call.phase] || '';
-  const groupPhrase = String(call.groupName || '').trim();
+  const rawGroup = String(call.groupName || '').trim();
+  const groupPhrase = convertNumberCounterToSino(rawGroup, '조');
   const stagePhrase = [phasePhrase, groupPhrase].filter(Boolean).join(' ');
-
-  const nameA = cleanNameForSpeech(call.sideA);
-  const nameB = cleanNameForSpeech(call.sideB);
 
   let competitorPhrase = '';
 
   if (isTeam) {
+    const nameA = cleanTeamNameForSpeech(call.sideA);
+    const nameB = cleanTeamNameForSpeech(call.sideB);
     const cleanMembersA = (membersA || []).map(cleanNameForSpeech).filter(Boolean);
     const cleanMembersB = (membersB || []).map(cleanNameForSpeech).filter(Boolean);
 
@@ -329,6 +386,8 @@ export const buildVoiceAnnouncementText = ({
 
     competitorPhrase = `${sideAText}, 그리고 ${sideBText}`;
   } else {
+    const nameA = cleanNameForSpeech(call.sideA);
+    const nameB = cleanNameForSpeech(call.sideB);
     const cA = useClub ? cleanClubForSpeech(clubA) : '';
     const cB = useClub ? cleanClubForSpeech(clubB) : '';
     const sideAText = [cA, nameA].filter(Boolean).join(' ') + ` ${honorific}`;
@@ -338,11 +397,19 @@ export const buildVoiceAnnouncementText = ({
 
   const recallPrefix = isRecall || call.isRecall ? '다시 호출합니다. ' : '';
   const middle = stagePhrase ? `${stagePhrase}, ` : '';
-  return `${recallPrefix}${tablePhrase}, ${middle}${competitorPhrase}, 출전해 주시기 바랍니다.`;
+
+  if (destination === 'hq') {
+    return `${recallPrefix}${middle}${competitorPhrase}, 본부석으로 와주시기 바랍니다.`;
+  }
+  if (destination === 'hq_with_table') {
+    return `${recallPrefix}${fullTablePhrase}, ${middle}${competitorPhrase}, 본부석으로 와주시기 바랍니다.`;
+  }
+  // 기본('table'): 탁구대 번호를 한자어(일번·이번·삼번)로 명확히 안내
+  return `${recallPrefix}${fullTablePhrase}, ${middle}${competitorPhrase}, ${shortTablePhrase}로 출전해 주시기 바랍니다.`;
 };
 
 // =========================================================
-// 4. 순차 재생 FIFO 음성 대기열 매니저 (겹침·잘림·크롬 멈춤 방지)
+// 5. 순차 재생 FIFO 음성 대기열 매니저 (겹침·잘림·크롬 멈춤 방지)
 // =========================================================
 class VoiceAnnouncementQueue {
   constructor() {
@@ -360,7 +427,6 @@ class VoiceAnnouncementQueue {
 
   enqueue(item) {
     if (!item || !item.text) return;
-    // 동일 ID가 대기열에 이미 있으면 중복 삽입 방지
     if (item.id && this.queue.some((q) => q.id === item.id)) return;
     this.queue.push(item);
     if (!this.isSpeaking) {
@@ -413,11 +479,8 @@ class VoiceAnnouncementQueue {
       } else {
         await new Promise((res) => setTimeout(res, 2500));
       }
-    } catch (_) {
-      // 오디오 오류 시 다음 대기열이 멈추지 않도록 조용히 통과
-    }
+    } catch (_) {}
 
-    // 다음 호출 전 짧은 여운
     if (this.isSpeaking) {
       await new Promise((res) => setTimeout(res, 450));
       this._processNext();
@@ -442,7 +505,6 @@ class VoiceAnnouncementQueue {
       };
 
       try {
-        // 기존 멈춘 발화가 남아 있으면 정리
         if (window.speechSynthesis.paused) {
           window.speechSynthesis.resume();
         }
@@ -458,8 +520,7 @@ class VoiceAnnouncementQueue {
         utter.onend = done;
         utter.onerror = done;
 
-        // Chrome 장시간 대기 시 onend 미발생 버그 방어용 Watchdog
-        const maxWaitMs = Math.max(7000, Math.min(24000, text.length * 260));
+        const maxWaitMs = Math.max(7000, Math.min(26000, text.length * 260));
         this._watchdogTimer = setTimeout(() => {
           try {
             window.speechSynthesis.cancel();
