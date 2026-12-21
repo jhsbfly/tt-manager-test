@@ -94,6 +94,7 @@ import TournamentCreateEnhanced from './src/team/TournamentCreateEnhanced';
 import TeamRegistrationScreen from './src/team/TournamentRegistrationScreen';
 import MatchStructureScreen from './src/team/MatchStructureScreen';
 import MatchAssignmentScreen from './src/team/MatchAssignmentScreen';
+import MatchKnockoutSetupScreen from './src/team/MatchKnockoutSetupScreen';
 import DivisionPlayRouter from './src/team/DivisionPlayRouter';
 import TableBoardScreen from './src/team/TableBoardScreen';
 import { syncPlayerGradeCorrectionAcrossTournament } from './src/team/gradeCorrectionUtils';
@@ -237,7 +238,7 @@ export default function App() {
   const [tableBoardData, setTableBoardData] = useState(null);
 
   // v10-1 단체전 · 다중부서 상태 및 지연 구독 데이터
-  const [operationStep, setOperationStep] = useState('structure'); // 'structure' | 'assignment'
+  const [operationStep, setOperationStep] = useState('structure'); // 'structure' | 'assignment' | 'knockoutSetup'
   const [regModeTab, setRegModeTab] = useState('enhanced');        // 'enhanced' | 'legacy'
   const [individualEntries, setIndividualEntries] = useState([]);
   const [teamEntries, setTeamEntries] = useState([]);
@@ -3843,28 +3844,45 @@ export default function App() {
               style={{
                 flex: 1,
                 paddingVertical: 8,
+                paddingHorizontal: 4,
                 borderRadius: 8,
                 alignItems: 'center',
                 backgroundColor: operationStep === 'structure' ? '#1D4ED8' : '#FFFFFF'
               }}
               onPress={() => setOperationStep('structure')}
             >
-              <Text style={{ fontSize: 12, fontWeight: '700', color: operationStep === 'structure' ? '#FFFFFF' : '#334155' }}>
-                1. 경기 구조화 (부서 병합·방식)
+              <Text numberOfLines={1} style={{ fontSize: 11.5, fontWeight: '700', color: operationStep === 'structure' ? '#FFFFFF' : '#334155' }}>
+                1. 경기 구조화
               </Text>
             </TouchableOpacity>
             <TouchableOpacity
               style={{
                 flex: 1,
                 paddingVertical: 8,
+                paddingHorizontal: 4,
                 borderRadius: 8,
                 alignItems: 'center',
                 backgroundColor: operationStep === 'assignment' ? '#1D4ED8' : '#FFFFFF'
               }}
               onPress={() => setOperationStep('assignment')}
             >
-              <Text style={{ fontSize: 12, fontWeight: '700', color: operationStep === 'assignment' ? '#FFFFFF' : '#334155' }}>
-                2. 선수·팀 매칭 (조편성 확정)
+              <Text numberOfLines={1} style={{ fontSize: 11.5, fontWeight: '700', color: operationStep === 'assignment' ? '#FFFFFF' : '#334155' }}>
+                2. 선수·팀 매칭
+              </Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              style={{
+                flex: 1,
+                paddingVertical: 8,
+                paddingHorizontal: 4,
+                borderRadius: 8,
+                alignItems: 'center',
+                backgroundColor: operationStep === 'knockoutSetup' ? '#0F766E' : '#FFFFFF'
+              }}
+              onPress={() => setOperationStep('knockoutSetup')}
+            >
+              <Text numberOfLines={1} style={{ fontSize: 11.5, fontWeight: '700', color: operationStep === 'knockoutSetup' ? '#FFFFFF' : '#334155' }}>
+                3. 본선 토너먼트 설정
               </Text>
             </TouchableOpacity>
           </View>
@@ -3877,7 +3895,7 @@ export default function App() {
               teamEntries={teamEntries}
               onNextToMatching={() => setOperationStep('assignment')}
             />
-          ) : (
+          ) : operationStep === 'assignment' ? (
             <MatchAssignmentScreen
               db={db}
               tournament={activeTournament}
@@ -3886,7 +3904,19 @@ export default function App() {
               teamEntries={teamEntries}
               playerDB={globalPlayers}
               existingAssignmentsMap={groupAssignmentsMap}
+              onGoToKnockoutSetup={() => setOperationStep('knockoutSetup')}
               onConfirmMatches={() => {
+                setActiveTourneyTab('play');
+                setPlaySubView('teamDivision');
+              }}
+            />
+          ) : (
+            <MatchKnockoutSetupScreen
+              db={db}
+              tournament={activeTournament}
+              structures={activeTournament.matchStructures || []}
+              existingAssignmentsMap={groupAssignmentsMap}
+              onGoToPlay={() => {
                 setActiveTourneyTab('play');
                 setPlaySubView('teamDivision');
               }}

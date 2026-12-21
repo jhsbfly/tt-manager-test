@@ -666,7 +666,7 @@ function IndividualDivisionBridge({
               onPress={() => onSelectIndStageTab?.('tournament')}
             >
               <Text style={[styles.indTabText, indStageTab === 'tournament' && styles.indTabTextActive]}>
-                🏆 본선 토너먼트{indProgress.activeBrackets > 0 ? ` (${indProgress.activeBrackets}개 진행)` : ''}
+                🏆 본선 토너먼트{indProgress.activeBrackets > 0 ? ` (${indProgress.activeBrackets}개 진행)` : indProgress.totalMatches > 0 && indProgress.doneMatches === indProgress.totalMatches ? ' (예선완료 · 확인대기)' : ''}
               </Text>
             </TouchableOpacity>
           </View>

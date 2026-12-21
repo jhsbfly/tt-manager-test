@@ -3543,9 +3543,72 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     showNotice(t('notice'), t('importSuccess', { count: imported.length }));
   };
 
+  // 예선 리그 전체 완료 여부 및 설정 순위 범위 기준 실시간 진출 명단 자동 준비 (운영자 확인 후 확정)
+  const leagueCompletionState = useMemo(() => {
+    let total = 0;
+    let done = 0;
+    (leagueSessions || []).forEach((g) => {
+      const ms = (g.matches || []).filter((m) => !m.isVoid);
+      total += ms.length;
+      done += ms.filter((m) => isLeagueMatchCompleted(m)).length;
+    });
+    return { total, done, allDone: total > 0 && total === done };
+  }, [leagueSessions]);
+
+  const autoPreparedLeaguePlayers = useMemo(() => {
+    if (!activeSession?.importMode || hasBracket || !leagueCompletionState.allDone) return [];
+    const rStart = Math.max(1, parseInt(activeSession.rankStart || '1', 10) || 1);
+    const rEnd = Math.max(rStart, parseInt(activeSession.rankEnd || '2', 10) || rStart);
+    const groupRankedLists = [];
+    (leagueSessions || []).forEach((g) => {
+      if (!Array.isArray(g.players) || g.players.length === 0) return;
+      const mMap = {};
+      (g.matches || []).forEach((m) => {
+        mMap[getMatchKey(m.p1, m.p2)] = m;
+      });
+      const st = calculateStandingsData(
+        g.players,
+        g.matches || [],
+        rankingSystem,
+        mMap,
+        g.tieBreakers || {}
+      );
+      const picked = st
+        .filter((row) => row.internalRank >= rStart && row.internalRank <= rEnd)
+        .map((row) => row.name);
+      if (picked.length > 0) groupRankedLists.push(picked);
+    });
+    const list = [];
+    const maxLen = groupRankedLists.reduce((acc, arr) => Math.max(acc, arr.length), 0);
+    for (let rankIdx = 0; rankIdx < maxLen; rankIdx++) {
+      const ordered = rankIdx % 2 === 0 ? groupRankedLists : [...groupRankedLists].reverse();
+      ordered.forEach((grpArr) => {
+        if (grpArr[rankIdx] && !list.includes(grpArr[rankIdx])) {
+          list.push(grpArr[rankIdx]);
+        }
+      });
+    }
+    return list;
+  }, [activeSession?.importMode, activeSession?.rankStart, activeSession?.rankEnd, hasBracket, leagueCompletionState.allDone, leagueSessions, rankingSystem]);
+
+  const effectiveImportedPlayers = useMemo(() => {
+    if (!activeSession?.importMode) return [];
+    if (Array.isArray(activeSession.importedPlayers) && activeSession.importedPlayers.length > 0) {
+      return activeSession.importedPlayers;
+    }
+    return autoPreparedLeaguePlayers;
+  }, [activeSession?.importMode, activeSession?.importedPlayers, autoPreparedLeaguePlayers]);
+
+  const effectiveSetupPlayerCount = useMemo(() => {
+    if (activeSession?.importMode && effectiveImportedPlayers.length > 0) {
+      return effectiveImportedPlayers.length;
+    }
+    return parseInt(activeSession?.numPlayers || '0', 10) || 0;
+  }, [activeSession?.importMode, activeSession?.numPlayers, effectiveImportedPlayers.length]);
+
   // 브래킷 크기 및 부전승 계산
   const bracketSize = useMemo(() => {
-    const n = parseInt(activeSession?.numPlayers || '0', 10) || 0;
+    const n = effectiveSetupPlayerCount;
     if (n <= 2) return 2;
     if (n <= 4) return 4;
     if (n <= 8) return 8;
@@ -3554,11 +3617,11 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
     if (n <= 64) return 64;
     if (n <= 128) return 128;
     return 256;
-  }, [activeSession?.numPlayers]);
+  }, [effectiveSetupPlayerCount]);
 
   const numByes = useMemo(
-    () => Math.max(0, bracketSize - (parseInt(activeSession?.numPlayers || '0', 10) || 0)),
-    [bracketSize, activeSession?.numPlayers]
+    () => Math.max(0, bracketSize - effectiveSetupPlayerCount),
+    [bracketSize, effectiveSetupPlayerCount]
   );
 
   // 대진표 생성 실행 (생성 후 즉시 Firestore 자동 저장 + 잠금 보호)
@@ -3571,11 +3634,15 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
 
     let participants = [];
     if (activeSession.importMode) {
-      if (!Array.isArray(activeSession.importedPlayers) || activeSession.importedPlayers.length < 2) {
+      const sourceImported =
+        Array.isArray(activeSession.importedPlayers) && activeSession.importedPlayers.length >= 2
+          ? activeSession.importedPlayers
+          : autoPreparedLeaguePlayers;
+      if (!Array.isArray(sourceImported) || sourceImported.length < 2) {
         showNotice(t('notice'), t('importRequiredFirst'));
         return;
       }
-      participants = [...activeSession.importedPlayers];
+      participants = [...sourceImported];
     } else {
       const count = parseInt(activeSession.numPlayers || '0', 10);
       if (isNaN(count) || count < 2) {
@@ -5333,13 +5400,24 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
           </View>
         )}
 
-        {activeSession?.importedPlayers && activeSession?.importMode && (
+        {!isLocked && activeSession?.importMode && leagueCompletionState.allDone && autoPreparedLeaguePlayers.length >= 2 && (
+          <View style={{ backgroundColor: '#ECFDF5', borderWidth: 1.5, borderColor: '#34D399', borderRadius: 10, padding: 12, marginBottom: 14 }}>
+            <Text style={{ fontSize: 13, fontWeight: '800', color: '#065F46', marginBottom: 4 }}>
+              ✅ 예선 리그 전 경기 완료 — 본선 진출 명단 자동 준비됨 (운영자 확인 대기)
+            </Text>
+            <Text style={{ fontSize: 12, color: '#047857', lineHeight: 18 }}>
+              설정된 기준([{activeSession.name}] 각 조 {activeSession.rankStart || '1'}~{activeSession.rankEnd || '2'}위)으로 총 {effectiveImportedPlayers.length}명(자동 {bracketSize}강 · 부전승 {numByes}명)이 준비되었습니다. 아래 진출 명단을 확인하신 뒤 하단 [대진표 생성하기] 버튼을 눌러 확정해 주세요.
+            </Text>
+          </View>
+        )}
+
+        {effectiveImportedPlayers.length > 0 && activeSession?.importMode && (
           <View style={{ marginBottom: 15 }}>
             <Text style={styles.addingToClubHint}>
-              {t('importedCount', { count: activeSession.importedPlayers.length })}
+              {t('importedCount', { count: effectiveImportedPlayers.length })}
             </Text>
             <View style={[styles.tagWrap, { minHeight: 40 }]}>
-              {activeSession.importedPlayers.map((p, idx) => (
+              {effectiveImportedPlayers.map((p, idx) => (
                 <View key={`imp-${p}-${idx}`} style={[styles.tag, { backgroundColor: '#fff' }]}>
                   <Text style={{ fontSize: 12 }}>
                     {idx + 1}. {p}

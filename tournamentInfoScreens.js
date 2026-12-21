@@ -56,7 +56,7 @@ import {
   parseStrictPublicGrade,
   stripGradeSuffix
 } from './appUtils';
-import { formatTeamWithMembers } from './src/team/teamDivisionUtils';
+import { formatTeamWithMembers, extractTeamBracketDocsForStructure } from './src/team/teamDivisionUtils';
 import { calculateStandingsWithExceptions } from './src/team/dayOfExceptionUtils';
 import { extractLeagueMatches } from './src/team/firestoreOptimizedUtils';
 import { exportWinnerPosterPng } from './src/team/winnerPosterUtils';
@@ -3363,11 +3363,12 @@ export function TournamentBracketOverviewScreen({
           });
         }
 
-        // 단체전 본선 토너먼트 (brackets/{structureId})
-        const bracketDoc = bracketsMap?.[sid];
-        const rounds = Array.isArray(bracketDoc?.rounds) ? bracketDoc.rounds : [];
+        // 단체전 본선 토너먼트 (단일 및 상위부·하위부 멀티 브래킷 모두 지원)
+        const teamBracketDocs = extractTeamBracketDocsForStructure(str, bracketsMap);
         const knockouts = [];
-        if (rounds.length > 0) {
+        teamBracketDocs.forEach(({ docId, bracketName, data: bracketDoc }) => {
+          const rounds = Array.isArray(bracketDoc?.rounds) ? bracketDoc.rounds : [];
+          if (rounds.length === 0) return;
           const size = (rounds[0]?.matches?.length || 0) * 2;
           const seenTeamIds = new Set();
           const teamNames = [];
@@ -3404,8 +3405,8 @@ export function TournamentBracketOverviewScreen({
             : null;
 
           knockouts.push({
-            id: sid,
-            name: '본선 토너먼트',
+            id: docId,
+            name: teamBracketDocs.length > 1 ? `본선 ${bracketName}` : (bracketName && bracketName !== '통합부' ? `본선 ${bracketName}` : '본선 토너먼트'),
             size,
             count: teamNames.length,
             unit: '팀',
@@ -3414,7 +3415,7 @@ export function TournamentBracketOverviewScreen({
             total: totalM,
             winner: winnerName
           });
-        }
+        });
 
         return {
           str,
@@ -4271,63 +4272,70 @@ export function TournamentResultsScreen({
           return String(fallbackName || '').trim();
         };
 
-        const bracketDoc = bracketsMap?.[sid];
-        const rounds = Array.isArray(bracketDoc?.rounds) ? bracketDoc.rounds : [];
+        const teamBracketDocs = extractTeamBracketDocsForStructure(str, bracketsMap);
 
-        // 1) 단체전 본선 토너먼트 브래킷 결과가 존재하는 경우
-        if (rounds.length > 0) {
-          const size = (rounds[0]?.matches?.length || 0) * 2;
-          const finalMatch = rounds[rounds.length - 1]?.matches?.[0] || null;
-          const semiMatches = rounds.length >= 2 ? rounds[rounds.length - 2]?.matches || [] : [];
+        // 1) 단체전 본선 토너먼트 브래킷 결과가 존재하는 경우 (단일 및 상위부·하위부 멀티 브래킷 지원)
+        if (teamBracketDocs.length > 0) {
+          teamBracketDocs.forEach(({ docId, bracketName, data: bracketDoc }) => {
+            const rounds = Array.isArray(bracketDoc?.rounds) ? bracketDoc.rounds : [];
+            if (rounds.length === 0) return;
+            const size = (rounds[0]?.matches?.length || 0) * 2;
+            const finalMatch = rounds[rounds.length - 1]?.matches?.[0] || null;
+            const semiMatches = rounds.length >= 2 ? rounds[rounds.length - 2]?.matches || [] : [];
+            const displayDivName =
+              teamBracketDocs.length > 1 || (bracketName && bracketName !== '통합부' && bracketName !== '본선 토너먼트')
+                ? `${str.name} · ${bracketName}`
+                : str.name;
 
-          const thirds = [];
-          semiMatches.forEach((m) => {
-            if (!m || m.isBye || !m.winnerTeamId) return;
-            const loserId = m.winnerTeamId === m.teamAId ? m.teamBId : m.teamAId;
-            const loserFallback = m.winnerTeamId === m.teamAId ? m.teamBName : m.teamAName;
-            if (!loserId || loserFallback === '부전승(BYE)' || loserFallback === 'TBD') return;
-            const label = formatTeamLabel(loserId, loserFallback);
-            if (label && !thirds.includes(label)) thirds.push(label);
+            const thirds = [];
+            semiMatches.forEach((m) => {
+              if (!m || m.isBye || !m.winnerTeamId) return;
+              const loserId = m.winnerTeamId === m.teamAId ? m.teamBId : m.teamAId;
+              const loserFallback = m.winnerTeamId === m.teamAId ? m.teamBName : m.teamAName;
+              if (!loserId || loserFallback === '부전승(BYE)' || loserFallback === 'TBD') return;
+              const label = formatTeamLabel(loserId, loserFallback);
+              if (label && !thirds.includes(label)) thirds.push(label);
+            });
+
+            if (finalMatch && finalMatch.winnerTeamId) {
+              const wId = finalMatch.winnerTeamId;
+              const rId = wId === finalMatch.teamAId ? finalMatch.teamBId : finalMatch.teamAId;
+              const wFallback = wId === finalMatch.teamAId ? finalMatch.teamAName : finalMatch.teamBName;
+              const rFallback = wId === finalMatch.teamAId ? finalMatch.teamBName : finalMatch.teamAName;
+              const wScore = wId === finalMatch.teamAId ? finalMatch.teamScoreA : finalMatch.teamScoreB;
+              const lScore = wId === finalMatch.teamAId ? finalMatch.teamScoreB : finalMatch.teamScoreA;
+
+              results.push({
+                id: docId,
+                eventType: 'team',
+                name: displayDivName,
+                size,
+                stageBadge: size > 0 ? `${size}강` : '',
+                status: 'completed',
+                winner: formatTeamLabel(wId, wFallback),
+                runnerUp: rId ? formatTeamLabel(rId, rFallback) : null,
+                thirds,
+                finalScore: `${wScore ?? 0} : ${lScore ?? 0}`,
+                isFullLeague: false,
+                waitingMessage: ''
+              });
+            } else {
+              results.push({
+                id: docId,
+                eventType: 'team',
+                name: displayDivName,
+                size,
+                stageBadge: size > 0 ? `${size}강` : '',
+                status: 'in_progress',
+                winner: null,
+                runnerUp: null,
+                thirds,
+                finalScore: '',
+                isFullLeague: false,
+                waitingMessage: ''
+              });
+            }
           });
-
-          if (finalMatch && finalMatch.winnerTeamId) {
-            const wId = finalMatch.winnerTeamId;
-            const rId = wId === finalMatch.teamAId ? finalMatch.teamBId : finalMatch.teamAId;
-            const wFallback = wId === finalMatch.teamAId ? finalMatch.teamAName : finalMatch.teamBName;
-            const rFallback = wId === finalMatch.teamAId ? finalMatch.teamBName : finalMatch.teamAName;
-            const wScore = wId === finalMatch.teamAId ? finalMatch.teamScoreA : finalMatch.teamScoreB;
-            const lScore = wId === finalMatch.teamAId ? finalMatch.teamScoreB : finalMatch.teamScoreA;
-
-            results.push({
-              id: sid,
-              eventType: 'team',
-              name: str.name,
-              size,
-              stageBadge: size > 0 ? `${size}강` : '',
-              status: 'completed',
-              winner: formatTeamLabel(wId, wFallback),
-              runnerUp: rId ? formatTeamLabel(rId, rFallback) : null,
-              thirds,
-              finalScore: `${wScore ?? 0} : ${lScore ?? 0}`,
-              isFullLeague: false,
-              waitingMessage: ''
-            });
-          } else {
-            results.push({
-              id: sid,
-              eventType: 'team',
-              name: str.name,
-              size,
-              stageBadge: size > 0 ? `${size}강` : '',
-              status: 'in_progress',
-              winner: null,
-              runnerUp: null,
-              thirds,
-              finalScore: '',
-              isFullLeague: false,
-              waitingMessage: ''
-            });
-          }
           return;
         }
 

@@ -12,7 +12,7 @@ import {
   ActivityIndicator,
   StyleSheet,
 } from 'react-native';
-import { doc, getDoc, onSnapshot, setDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
+import { collection, doc, getDoc, getDocs, onSnapshot, setDoc, updateDoc, deleteDoc, runTransaction, serverTimestamp } from 'firebase/firestore';
 import TeamMatchModal from './TeamMatchModal';
 import DayOfExceptionModal from './DayOfExceptionModal';
 import * as MediaLibrary from 'expo-media-library';
@@ -32,6 +32,8 @@ import {
   generateTeamLeagueMatches,
   generateTeamKnockoutBracket,
   isNextKnockoutRoundStarted,
+  getDefaultKnockoutPresets,
+  getTeamBracketDocId,
 } from './teamDivisionUtils';
 import { calculateStandingsWithExceptions, buildStandingsTieBreakReport } from './dayOfExceptionUtils';
 import {
@@ -166,8 +168,51 @@ export default function TeamTournamentBoardScreen({
 
   const [leagueMatches, setLeagueMatches] = useState([]);
   const [manualOverrides, setManualOverrides] = useState({});
-  const [bracketRounds, setBracketRounds] = useState([]);
-  const [isBracketLocked, setIsBracketLocked] = useState(false);
+  const [teamBracketsByDocId, setTeamBracketsByDocId] = useState({});
+
+  // v13.2 단체전 본선 멀티 부서(통합부 / 상위부·하위부 등) 및 설정↔대진표 분리 상태
+  const [koPresets, setKoPresets] = useState(() => getDefaultKnockoutPresets(structure));
+  const [activeKoId, setActiveKoId] = useState(() => getDefaultKnockoutPresets(structure)[0]?.id || 'tk1');
+  const [koViewMode, setKoViewMode] = useState('auto'); // 'auto' | 'setup' | 'bracket'
+  const [koImportMode, setKoImportMode] = useState(true); // true: 리그전 결과 불러오기 | false: 직접 팀 선택
+  const [manualKoTeamIds, setManualKoTeamIds] = useState([]);
+  const [showAddKoDivModal, setShowAddKoDivModal] = useState(false);
+  const [newKoDivName, setNewKoDivName] = useState('');
+  const [showRenameKoDivModal, setShowRenameKoDivModal] = useState(false);
+  const [renameKoDivInput, setRenameKoDivInput] = useState('');
+  const [showKoSummaryModal, setShowKoSummaryModal] = useState(false);
+
+  // 구조화 3단계에서 변경된 knockoutPresets 실시간 동기화
+  const structurePresetsJson = JSON.stringify(structure?.knockoutPresets || null);
+  useEffect(() => {
+    const next = getDefaultKnockoutPresets(structure);
+    setKoPresets(next);
+    setActiveKoId((prev) => (next.some((p) => p.id === prev) ? prev : next[0]?.id || 'tk1'));
+  }, [structure?.structureId, structurePresetsJson]);
+
+  const activeKoIndex = Math.max(
+    0,
+    koPresets.findIndex((p) => p.id === activeKoId)
+  );
+  const activeKoPreset = koPresets[activeKoIndex] || koPresets[0] || {
+    id: 'tk1',
+    name: '통합부',
+    rankStart: 1,
+    rankEnd: structure?.advancePerGroup || 2,
+    formatId: structure?.teamConfig?.formatId || 'BO3_SSS',
+  };
+  const activeBracketDocId = getTeamBracketDocId(structureId, activeKoPreset.id, activeKoIndex === 0);
+  const activeBracketDoc = teamBracketsByDocId[activeBracketDocId] || null;
+  const bracketRounds = Array.isArray(activeBracketDoc?.rounds) ? activeBracketDoc.rounds : [];
+  const isBracketLocked = Boolean(activeBracketDoc?.locked || bracketRounds.length > 0);
+  const activeKoFormatId = activeBracketDoc?.formatId || activeKoPreset.formatId || structure?.teamConfig?.formatId || 'BO3_SSS';
+
+  const activeTeamBracketsCount = useMemo(() => {
+    return koPresets.filter((p, idx) => {
+      const dId = getTeamBracketDocId(structureId, p.id, idx === 0);
+      return Array.isArray(teamBracketsByDocId[dId]?.rounds) && teamBracketsByDocId[dId].rounds.length > 0;
+    }).length;
+  }, [koPresets, structureId, teamBracketsByDocId]);
 
   const [localPinSession, setLocalPinSession] = useState(null);
   const pinSession = externalPinSession ?? localPinSession;
@@ -202,6 +247,14 @@ export default function TeamTournamentBoardScreen({
       }),
     [authUser, userRoleDoc, pinSession, groups, tournament]
   );
+
+  // 실제 본선 표시 화면 결정 (비관리자는 항상 대진표, 관리자는 미생성 시 설정·확인 화면 자동 진입)
+  const effectiveKoView = useMemo(() => {
+    if (!userScope.canManageExceptions) return 'bracket';
+    if (koViewMode === 'setup') return 'setup';
+    if (koViewMode === 'bracket') return 'bracket';
+    return bracketRounds.length > 0 ? 'bracket' : 'setup';
+  }, [userScope.canManageExceptions, koViewMode, bracketRounds.length]);
 
   // 조 목록 변경 시 유효한 조 유지 (기본 1조 선택)
   useEffect(() => {
@@ -272,16 +325,15 @@ export default function TeamTournamentBoardScreen({
           setManualOverrides(data.manualOverrides || {});
         }
       } else {
-        const bracketRef = doc(db, 'tournaments', tournamentId, 'brackets', structureId);
-        const snap = await getDoc(bracketRef);
-        if (snap.exists()) {
-          const data = snap.data();
-          setBracketRounds(data.rounds || []);
-          setIsBracketLocked(!!data.locked);
-        } else {
-          setBracketRounds([]);
-          setIsBracketLocked(false);
-        }
+        const bSnap = await getDocs(collection(db, 'tournaments', tournamentId, 'brackets'));
+        const nextMap = {};
+        const prefix = `${structureId}__TK_`;
+        bSnap.docs.forEach((d) => {
+          if (d.id === structureId || d.id.startsWith(prefix)) {
+            nextMap[d.id] = d.data();
+          }
+        });
+        setTeamBracketsByDocId(nextMap);
       }
       setLastSyncedAt(Date.now());
     } finally {
@@ -366,19 +418,30 @@ export default function TeamTournamentBoardScreen({
         setLastSyncedAt(Date.now());
         setLoading(false);
       });
+      // 본선 탭 배지 표시용으로 현재 부서 브래킷 요약 1회 조회
+      getDocs(collection(db, 'tournaments', tournamentId, 'brackets'))
+        .then((bSnap) => {
+          const nextMap = {};
+          const pfx = `${structureId}__TK_`;
+          bSnap.docs.forEach((d) => {
+            if (d.id === structureId || d.id.startsWith(pfx)) nextMap[d.id] = d.data();
+          });
+          setTeamBracketsByDocId(nextMap);
+        })
+        .catch(() => {});
       return () => unsub();
     }
 
-    const bracketRef = doc(db, 'tournaments', tournamentId, 'brackets', structureId);
-    const unsub = onSnapshot(bracketRef, (snap) => {
-      if (snap.exists()) {
-        const data = snap.data();
-        setBracketRounds(data.rounds || []);
-        setIsBracketLocked(!!data.locked);
-      } else {
-        setBracketRounds([]);
-        setIsBracketLocked(false);
-      }
+    const bracketsCol = collection(db, 'tournaments', tournamentId, 'brackets');
+    const prefix = `${structureId}__TK_`;
+    const unsub = onSnapshot(bracketsCol, (snap) => {
+      const nextMap = {};
+      snap.docs.forEach((d) => {
+        if (d.id === structureId || d.id.startsWith(prefix)) {
+          nextMap[d.id] = d.data();
+        }
+      });
+      setTeamBracketsByDocId(nextMap);
       setLastSyncedAt(Date.now());
       setLoading(false);
     });
@@ -437,6 +500,7 @@ export default function TeamTournamentBoardScreen({
       db,
       tournamentId,
       structureId,
+      bracketDocId: mode === 'knockout' ? activeBracketDocId : null,
       mode,
       matchId,
       roundIdx,
@@ -534,12 +598,13 @@ export default function TeamTournamentBoardScreen({
         db,
         tournamentId,
         structureId,
+        bracketDocId: activeBracketDocId,
         roundIdx: modalTarget.roundIdx,
         matchIdx: modalTarget.matchIdx,
         nextMatch: savedMatch,
         scope: userScope,
         autoLockMinutes,
-        formatId,
+        formatId: activeKoFormatId,
       });
     }
     if (
@@ -549,7 +614,7 @@ export default function TeamTournamentBoardScreen({
       const mk =
         modalTarget.mode === 'league'
           ? makeTeamLeagueMatchKey(structureId, savedMatch.matchId)
-          : makeTeamKnockoutMatchKey(structureId, modalTarget.roundIdx, modalTarget.matchIdx);
+          : makeTeamKnockoutMatchKey(activeBracketDocId || structureId, modalTarget.roundIdx, modalTarget.matchIdx);
       const winName = savedMatch?.winnerTeamId
         ? savedMatch.winnerTeamId === savedMatch.teamAId
           ? savedMatch.teamAName
@@ -568,51 +633,240 @@ export default function TeamTournamentBoardScreen({
     showToast('✓ 경기 점수가 안전하게 저장되었습니다.');
   };
 
+  // 현재 선택된 본선 부서의 knockoutPresets 변경 사항을 tournament.matchStructures에 영속 저장
+  const persistTeamKoPresets = async (nextList) => {
+    setKoPresets(nextList);
+    if (!db || !tournamentId || !structureId || !userScope.canManageExceptions) return;
+    try {
+      const curStructures = Array.isArray(tournament?.matchStructures) ? tournament.matchStructures : [];
+      if (curStructures.length === 0) return;
+      const updated = curStructures.map((s) =>
+        s.structureId === structureId
+          ? { ...s, advancePerGroup: nextList[0]?.rankEnd || s.advancePerGroup || 2, knockoutPresets: nextList }
+          : s
+      );
+      await updateDoc(doc(db, 'tournaments', tournamentId), {
+        matchStructures: updated,
+        updatedAt: Date.now(),
+      });
+    } catch (_) {}
+  };
+
+  const handleUpdateActiveKoPreset = (patch) => {
+    if (!userScope.canManageExceptions || isBracketLocked) return;
+    const nextList = koPresets.map((p) => {
+      if (p.id !== activeKoPreset.id) return p;
+      const merged = { ...p, ...patch };
+      const rs = Math.max(1, Math.min(20, Number(merged.rankStart || 1)));
+      const re = Math.max(rs, Math.min(20, Number(merged.rankEnd || rs)));
+      return { ...merged, rankStart: rs, rankEnd: re };
+    });
+    persistTeamKoPresets(nextList);
+  };
+
+  // 현재 본선 부서(예: 상위부 1~2위 / 하위부 3~4위) 기준 예선 진출 예정 팀 실시간 자동 산출
+  const leagueAdvancingPreview = useMemo(() => {
+    const rStart = Math.max(1, Number(activeKoPreset?.rankStart || 1));
+    const rEnd = Math.max(rStart, Number(activeKoPreset?.rankEnd || rStart));
+    const list = [];
+    groups.forEach((group) => {
+      const ranked = (standingsByGroup[group.groupId] || []).filter((r) => !r.withdrawn);
+      ranked.slice(rStart - 1, rEnd).forEach((item, idx) => {
+        list.push({
+          ...item,
+          groupId: group.groupId,
+          // 하위부(3~4위)에서도 3위가 1시드 그룹(groupRank: 1), 4위가 2시드 그룹이 되도록 상대 순위 부여
+          groupRank: idx + 1,
+          originalRank: item.rank,
+          groupLabel: `${getGroupDisplayName(group)} ${item.rank}위`,
+        });
+      });
+    });
+    return list;
+  }, [groups, standingsByGroup, activeKoPreset?.rankStart, activeKoPreset?.rankEnd, localGroupNames]);
+
+  // 직접 팀 선택 모드용 전체 출전 팀 목록
+  const allNonWithdrawnTeams = useMemo(() => {
+    const list = [];
+    groups.forEach((group) => {
+      const ranked = (standingsByGroup[group.groupId] || []).filter((r) => !r.withdrawn);
+      ranked.forEach((item) => {
+        list.push({
+          ...item,
+          groupId: group.groupId,
+          groupRank: item.rank,
+          groupLabel: `${getGroupDisplayName(group)} ${item.rank}위`,
+        });
+      });
+    });
+    return list;
+  }, [groups, standingsByGroup, localGroupNames]);
+
+  const manualSelectedTeams = useMemo(() => {
+    const map = {};
+    allNonWithdrawnTeams.forEach((t) => { map[t.teamId] = t; });
+    return manualKoTeamIds.map((id) => map[id]).filter(Boolean);
+  }, [manualKoTeamIds, allNonWithdrawnTeams]);
+
+  const effectiveKoPreviewTeams = koImportMode ? leagueAdvancingPreview : manualSelectedTeams;
+  const koPreviewBracketSize = useMemo(() => {
+    const n = effectiveKoPreviewTeams.length;
+    if (n < 2) return 0;
+    let s = 2;
+    while (s < n && s < 256) s *= 2;
+    return s;
+  }, [effectiveKoPreviewTeams.length]);
+  const koPreviewByes = Math.max(0, koPreviewBracketSize - effectiveKoPreviewTeams.length);
+
+  // 새 본선 부서 추가 (예: 하위부)
+  const handleAddTeamKoDivision = async () => {
+    if (!userScope.canManageExceptions) return;
+    const trimmed = newKoDivName.trim();
+    if (!trimmed) {
+      showNotice('입력 확인', '추가할 본선 부서명을 입력해 주세요. (예: 하위부)');
+      return;
+    }
+    if (koPresets.some((p) => p.name === trimmed)) {
+      showNotice('중복 확인', '이미 같은 이름의 본선 부서가 있습니다.');
+      return;
+    }
+    const lastEnd = koPresets.reduce((acc, p) => Math.max(acc, Number(p.rankEnd || 2)), 0);
+    const nextStart = Math.min(20, lastEnd + 1);
+    const nextEnd = Math.min(20, nextStart + 1);
+    const newId = `tk_${Date.now()}`;
+    const nextList = [
+      ...koPresets,
+      { id: newId, name: trimmed, rankStart: nextStart, rankEnd: nextEnd, formatId },
+    ];
+    await persistTeamKoPresets(nextList);
+    setActiveKoId(newId);
+    setKoViewMode('setup');
+    setNewKoDivName('');
+    setShowAddKoDivModal(false);
+    showToast(`✓ 본선 [${trimmed}] 부서가 추가되었습니다.`);
+  };
+
+  // 본선 부서 이름 수정
+  const handleRenameTeamKoDivision = async () => {
+    if (!userScope.canManageExceptions) return;
+    const trimmed = renameKoDivInput.trim();
+    if (!trimmed) {
+      showNotice('입력 확인', '새 본선 부서명을 입력해 주세요.');
+      return;
+    }
+    const nextList = koPresets.map((p) =>
+      p.id === activeKoPreset.id ? { ...p, name: trimmed } : p
+    );
+    await persistTeamKoPresets(nextList);
+    if (activeBracketDoc) {
+      await setDoc(
+        doc(db, 'tournaments', tournamentId, 'brackets', activeBracketDocId),
+        { bracketName: trimmed, updatedAt: serverTimestamp() },
+        { merge: true }
+      ).catch(() => {});
+    }
+    setShowRenameKoDivModal(false);
+    showToast(`✓ 본선 부서명이 "${trimmed}"(으)로 변경되었습니다.`);
+  };
+
+  // 본선 부서 삭제 (미생성 상태일 때만 가능)
+  const handleDeleteTeamKoDivision = () => {
+    if (!userScope.canManageExceptions || koPresets.length <= 1) return;
+    if (isBracketLocked || bracketRounds.length > 0) {
+      showNotice('삭제 불가', '이미 대진표가 생성된 본선 부서는 먼저 [초기화] 후 삭제할 수 있습니다.');
+      return;
+    }
+    confirmAction(
+      '본선 부서 삭제',
+      `[${activeKoPreset.name}] 본선 부서를 삭제할까요?`,
+      async () => {
+        const remaining = koPresets.filter((p) => p.id !== activeKoPreset.id);
+        await persistTeamKoPresets(remaining);
+        setActiveKoId(remaining[0]?.id || 'tk1');
+        setKoViewMode('auto');
+      },
+      '삭제',
+      '취소'
+    );
+  };
+
+  // 현재 본선 부서 대진표 초기화 (명시적 확인 후 해당 부서만 안전 초기화)
+  const handleResetActiveTeamBracket = () => {
+    if (!userScope.canManageExceptions || !activeBracketDocId) return;
+    confirmAction(
+      '본선 대진표 초기화',
+      `[${activeKoPreset.name}] 본선 대진표와 입력된 본선 점수를 모두 초기화할까요?\n(예선 리그 기록 및 다른 본선 부서는 그대로 보존됩니다.)`,
+      async () => {
+        try {
+          await deleteDoc(doc(db, 'tournaments', tournamentId, 'brackets', activeBracketDocId));
+          setTeamBracketsByDocId((prev) => {
+            const copy = { ...prev };
+            delete copy[activeBracketDocId];
+            return copy;
+          });
+          setKoViewMode('setup');
+          showToast(`✓ [${activeKoPreset.name}] 본선 대진표가 초기화되었습니다.`);
+        } catch (err) {
+          showNotice('초기화 오류', err?.message || '초기화 중 오류가 발생했습니다.');
+        }
+      },
+      '초기화',
+      '취소'
+    );
+  };
+
+  // 본선 설정 화면에서 운영자 최종 확인 후 대진표 생성 및 잠금
   const handleGenerateKnockout = () => {
     if (!userScope.canManageExceptions) return;
-    if (isBracketLocked) {
-      showNotice('대진표 잠금됨', '재생성하려면 본선 탭에서 먼저 잠금을 해제해 주세요.');
+    if (isBracketLocked || bracketRounds.length > 0) {
+      showNotice('대진표 잠금 보호', '이미 생성되어 잠금 보호 중인 본선 대진표입니다.\n새로 생성하려면 본선 대진표 화면 상단의 [초기화]를 먼저 실행해 주세요.');
+      return;
+    }
+
+    const advancingTeams = effectiveKoPreviewTeams;
+    if (advancingTeams.length < 2) {
+      showNotice('진출 팀 부족', '본선 토너먼트를 생성하려면 최소 2팀 이상 필요합니다.');
       return;
     }
 
     const executeCreate = async () => {
-      const advancingTeams = [];
-      groups.forEach((group) => {
-        const ranked = (standingsByGroup[group.groupId] || []).filter((r) => !r.withdrawn);
-        ranked.slice(0, advancePerGroup).forEach((item) => {
-          advancingTeams.push({
-            ...item,
-            groupId: group.groupId,
-            groupRank: item.rank,
-            groupLabel: `${group.groupName} ${item.rank}위`,
-          });
-        });
-      });
-
-      if (advancingTeams.length < 2) {
-        showNotice('진출 팀 부족', '본선 토너먼트를 생성하려면 최소 2팀 이상 필요합니다.');
-        return;
+      try {
+        const targetFormatId = activeKoPreset.formatId || formatId;
+        const customStructure = {
+          ...structure,
+          teamConfig: { ...(structure?.teamConfig || {}), formatId: targetFormatId },
+        };
+        const rounds = generateTeamKnockoutBracket(advancingTeams, customStructure);
+        const payload = {
+          structureId,
+          bracketSessionId: activeKoPreset.id,
+          bracketName: activeKoPreset.name,
+          divisionName: structure.name,
+          eventType: 'team',
+          formatId: targetFormatId,
+          rankStart: activeKoPreset.rankStart,
+          rankEnd: activeKoPreset.rankEnd,
+          locked: true,
+          isLocked: true,
+          rounds,
+          updatedAt: serverTimestamp(),
+        };
+        await setDoc(doc(db, 'tournaments', tournamentId, 'brackets', activeBracketDocId), payload);
+        setTeamBracketsByDocId((prev) => ({ ...prev, [activeBracketDocId]: payload }));
+        setKoViewMode('bracket');
+        showNotice(
+          '본선 대진 생성 완료',
+          `[${activeKoPreset.name}] 총 ${advancingTeams.length}팀(${koPreviewBracketSize}강) 본선 토너먼트가 생성 및 잠금되었습니다.`
+        );
+      } catch (err) {
+        showNotice('생성 오류', err?.message || '본선 대진표 생성 중 오류가 발생했습니다.');
       }
-
-      const rounds = generateTeamKnockoutBracket(advancingTeams, structure);
-      await setDoc(doc(db, 'tournaments', tournamentId, 'brackets', structureId), {
-        structureId,
-        divisionName: structure.name,
-        eventType: 'team',
-        formatId,
-        locked: true,
-        rounds,
-        updatedAt: serverTimestamp(),
-      });
-
-      setActiveTab('knockout');
-      showNotice('본선 대진 생성 완료', `총 ${advancingTeams.length}팀 본선 토너먼트가 생성 및 잠금되었습니다.`);
     };
 
-    if (!leagueProgress.allDone) {
+    if (koImportMode && !leagueProgress.allDone) {
       confirmAction(
         '미완료 예선 경기 존재',
-        `아직 ${leagueProgress.total - leagueProgress.finished}경기가 종료되지 않았습니다. 현재 순위 기준으로 본선 대진표를 생성할까요?`,
+        `아직 ${leagueProgress.total - leagueProgress.finished}경기가 종료되지 않았습니다.\n현재 순위 기준으로 [${activeKoPreset.name}] 본선 대진표를 생성할까요?`,
         executeCreate,
         '생성 진행',
         '취소'
@@ -694,10 +948,10 @@ export default function TeamTournamentBoardScreen({
   };
 
   const handleToggleLock = async () => {
-    if (!userScope.canManageExceptions) return;
+    if (!userScope.canManageExceptions || !activeBracketDocId) return;
     await setDoc(
-      doc(db, 'tournaments', tournamentId, 'brackets', structureId),
-      { locked: !isBracketLocked, updatedAt: serverTimestamp() },
+      doc(db, 'tournaments', tournamentId, 'brackets', activeBracketDocId),
+      { locked: !isBracketLocked, isLocked: !isBracketLocked, updatedAt: serverTimestamp() },
       { merge: true }
     );
   };
@@ -724,7 +978,7 @@ export default function TeamTournamentBoardScreen({
           userScope.role === ROLES.PIN_PLAYER &&
           ((m.teamAId && userScope.myTeamIds?.includes?.(m.teamAId)) ||
             (m.teamBId && userScope.myTeamIds?.includes?.(m.teamBId)));
-        const koKey = structureId ? makeTeamKnockoutMatchKey(structureId, rIdx, mIdx) : '';
+        const koKey = activeBracketDocId ? makeTeamKnockoutMatchKey(activeBracketDocId, rIdx, mIdx) : '';
         const koTblInfo = !m.isBye && koKey ? tableLookupMap[koKey] : null;
         const koTblLabel = formatTableBadgeText(koTblInfo, tableBoardHasTwoFloors, {
           includeQueue: true,
@@ -995,7 +1249,7 @@ export default function TeamTournamentBoardScreen({
                 onPress={() => setActiveTab('knockout')}
               >
                 <Text style={[styles.compactTabTxt, activeTab === 'knockout' && styles.compactTabTxtOn]}>
-                  본선{bracketRounds.length > 0 ? ` (${bracketRounds[0].roundName}~)` : ''}
+                  본선{activeTeamBracketsCount > 0 ? ` (${activeTeamBracketsCount}개)` : leagueProgress.allDone ? ' (확인대기)' : ''}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -1074,7 +1328,7 @@ export default function TeamTournamentBoardScreen({
                 onPress={() => setActiveTab('knockout')}
               >
                 <Text style={[styles.tabText, activeTab === 'knockout' && styles.tabTextActive]}>
-                  본선 토너먼트 {bracketRounds.length > 0 ? `(${bracketRounds[0].roundName}~)` : ''}
+                  본선 토너먼트 {activeTeamBracketsCount > 0 ? `(${activeTeamBracketsCount}개 진행)` : leagueProgress.allDone ? '(예선완료 · 확인대기)' : ''}
                 </Text>
               </TouchableOpacity>
             </View>
@@ -1445,23 +1699,348 @@ export default function TeamTournamentBoardScreen({
         <View style={styles.bottomBar}>
           <TouchableOpacity
             style={[styles.advanceBtn, leagueProgress.allDone && styles.advanceBtnReady]}
-            onPress={handleGenerateKnockout}
+            onPress={() => {
+              setActiveTab('knockout');
+              setKoViewMode('auto');
+            }}
           >
             <Text style={styles.advanceBtnText}>
-              {bracketRounds.length > 0
-                ? '예선 순위로 본선 토너먼트 다시 생성'
-                : `각 조 상위 ${advancePerGroup}팀 본선 토너먼트 생성 →`}
+              {activeTeamBracketsCount > 0
+                ? `🏆 본선 토너먼트 보기 · 관리 (${activeTeamBracketsCount}/${koPresets.length}개 진행) →`
+                : leagueProgress.allDone
+                ? '✅ 예선 완료 · 본선 토너먼트 설정 확인으로 이동 →'
+                : '🏆 본선 토너먼트 설정 · 확인으로 이동 →'}
             </Text>
           </TouchableOpacity>
         </View>
       )}
 
-      {/* ==================== 본선 토너먼트 ==================== */}
+      {/* ==================== 본선 토너먼트 (설정·확인 ↔ 대진표 분리 + 상위부/하위부 멀티 부서) ==================== */}
       {activeTab === 'knockout' && (
         <View style={{ flex: 1 }}>
-          {bracketRounds.length === 0 ? (
+          {/* 본선 상단 서브 헤더: 설정 ↔ 대진표 전환 + 초기화 보호 */}
+          {userScope.canManageExceptions && !menuCollapsed && (
+            <View style={styles.koSubHeader}>
+              {effectiveKoView === 'bracket' ? (
+                <TouchableOpacity onPress={() => setKoViewMode('setup')}>
+                  <Text style={styles.koSubNavLink}>← 본선 설정</Text>
+                </TouchableOpacity>
+              ) : (
+                <TouchableOpacity onPress={() => setActiveTab('league')}>
+                  <Text style={styles.koSubNavLink}>← 예선 리그</Text>
+                </TouchableOpacity>
+              )}
+
+              <Text style={styles.koSubTitle} numberOfLines={1}>
+                {effectiveKoView === 'setup'
+                  ? `${activeKoPreset.name} 본선 설정`
+                  : `${activeKoPreset.name} 대진표`}
+              </Text>
+
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                {effectiveKoView === 'setup' && bracketRounds.length > 0 && (
+                  <TouchableOpacity onPress={() => setKoViewMode('bracket')}>
+                    <Text style={[styles.koSubNavLink, { color: '#059669' }]}>대진표 →</Text>
+                  </TouchableOpacity>
+                )}
+                {bracketRounds.length > 0 && (
+                  <TouchableOpacity onPress={handleResetActiveTeamBracket}>
+                    <Text style={[styles.koSubNavLink, { color: '#DC2626' }]}>초기화</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </View>
+          )}
+
+          {/* 본선 부서 탭 바 (통합부 / 상위부 / 하위부 + 부서 추가 + 이름수정 + 전체 부서 순위) */}
+          <View style={styles.groupTabContainer}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={{ alignItems: 'center', paddingHorizontal: 14 }}
+            >
+              {koPresets.map((p, idx) => {
+                const selected = p.id === activeKoPreset.id;
+                const dId = getTeamBracketDocId(structureId, p.id, idx === 0);
+                const created = Array.isArray(teamBracketsByDocId[dId]?.rounds) && teamBracketsByDocId[dId].rounds.length > 0;
+                return (
+                  <TouchableOpacity
+                    key={`kotab-${p.id}`}
+                    style={[styles.groupTabPill, selected && styles.groupTabPillActive]}
+                    onPress={() => {
+                      setActiveKoId(p.id);
+                      setKoViewMode('auto');
+                    }}
+                  >
+                    <Text style={[styles.groupTabText, selected && styles.groupTabTextActive]}>
+                      {p.name}{created ? ' ✓' : ''}
+                    </Text>
+                  </TouchableOpacity>
+                );
+              })}
+
+              {userScope.canManageExceptions && (
+                <>
+                  <TouchableOpacity
+                    style={styles.koAddDivChip}
+                    onPress={() => {
+                      setNewKoDivName(koPresets.length === 1 ? '하위부' : `본선 ${koPresets.length + 1}부`);
+                      setShowAddKoDivModal(true);
+                    }}
+                  >
+                    <Text style={styles.koAddDivChipTxt}>+ 부서 추가</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.groupTabRenameBtn}
+                    onPress={() => {
+                      setRenameKoDivInput(activeKoPreset.name);
+                      setShowRenameKoDivModal(true);
+                    }}
+                  >
+                    <Text style={styles.groupTabRenameTxt}>✏️ 이름수정</Text>
+                  </TouchableOpacity>
+                </>
+              )}
+
+              <TouchableOpacity
+                style={styles.koSummaryChip}
+                onPress={() => setShowKoSummaryModal(true)}
+              >
+                <Text style={styles.koSummaryChipTxt}>🏆 전체 부서 순위</Text>
+              </TouchableOpacity>
+            </ScrollView>
+          </View>
+
+          {effectiveKoView === 'setup' && userScope.canManageExceptions ? (
+            /* ==================== 단체전 본선 설정 · 확인 중간 화면 ==================== */
+            <ScrollView contentContainerStyle={styles.koSetupScroll} keyboardShouldPersistTaps="handled">
+              {isBracketLocked && bracketRounds.length > 0 && (
+                <View style={styles.koLockWarnBanner}>
+                  <Text style={styles.koLockWarnTxt}>
+                    🔒 [{activeKoPreset.name}] 대진표 생성 완료 (잠금 보호 중) — 실수 덮어쓰기를 방지하기 위해 설정이 잠겨 있습니다. 대진표를 다시 짜려면 상단 [초기화] 후 진행해 주세요.
+                  </Text>
+                </View>
+              )}
+
+              {!isBracketLocked && koImportMode && leagueProgress.allDone && leagueAdvancingPreview.length >= 2 && (
+                <View style={styles.koReadyConfirmBanner}>
+                  <Text style={styles.koReadyConfirmTitle}>
+                    ✅ 예선 리그 전 경기 완료 — 본선 진출 명단 자동 준비됨 (운영자 확인 대기)
+                  </Text>
+                  <Text style={styles.koReadyConfirmDesc}>
+                    설정된 기준([{activeKoPreset.name}] 각 조 {activeKoPreset.rankStart}~{activeKoPreset.rankEnd}위)으로 총 {leagueAdvancingPreview.length}팀(자동 {koPreviewBracketSize}강 · 부전승 {koPreviewByes}팀)이 준비되었습니다. 아래 진출 팀과 경기 방식을 확인하신 뒤 하단 [본선 대진표 생성 및 잠금]을 눌러 확정해 주세요.
+                  </Text>
+                </View>
+              )}
+
+              <View style={styles.koSetupCard}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+                  <Text style={styles.koSetupSecTitle}>기본 정보 · 진출 방식 설정</Text>
+                  {koPresets.length > 1 && !isBracketLocked && (
+                    <TouchableOpacity onPress={handleDeleteTeamKoDivision}>
+                      <Text style={{ fontSize: 12, fontWeight: '700', color: '#DC2626' }}>이 부서 삭제</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+
+                {/* 리그전 결과 불러오기 vs 직접 팀 선택 전환 */}
+                <View style={styles.koModeRow}>
+                  <TouchableOpacity
+                    disabled={isBracketLocked}
+                    style={[styles.koModeBtn, koImportMode && styles.koModeBtnOn]}
+                    onPress={() => setKoImportMode(true)}
+                  >
+                    <Text style={[styles.koModeBtnTxt, koImportMode && styles.koModeBtnTxtOn]}>
+                      리그전 결과 불러오기
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    disabled={isBracketLocked}
+                    style={[styles.koModeBtn, !koImportMode && styles.koModeBtnOn]}
+                    onPress={() => {
+                      setKoImportMode(false);
+                      if (manualKoTeamIds.length === 0) {
+                        setManualKoTeamIds(leagueAdvancingPreview.map((t) => t.teamId));
+                      }
+                    }}
+                  >
+                    <Text style={[styles.koModeBtnTxt, !koImportMode && styles.koModeBtnTxtOn]}>
+                      직접 팀 선택 · 시드 설정
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+
+                {koImportMode ? (
+                  <View style={styles.koRangeBox}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+                      <Text style={{ fontSize: 13, fontWeight: '800', color: '#1E3A8A' }}>순위 범위:</Text>
+                      <TouchableOpacity
+                        disabled={isBracketLocked}
+                        style={styles.koMiniStepBtn}
+                        onPress={() =>
+                          handleUpdateActiveKoPreset({ rankStart: Math.max(1, activeKoPreset.rankStart - 1) })
+                        }
+                      >
+                        <Text style={styles.koMiniStepTxt}>-</Text>
+                      </TouchableOpacity>
+                      <Text style={styles.koRankNumTxt}>{activeKoPreset.rankStart}위</Text>
+                      <TouchableOpacity
+                        disabled={isBracketLocked}
+                        style={styles.koMiniStepBtn}
+                        onPress={() =>
+                          handleUpdateActiveKoPreset({ rankStart: Math.min(20, activeKoPreset.rankStart + 1) })
+                        }
+                      >
+                        <Text style={styles.koMiniStepTxt}>+</Text>
+                      </TouchableOpacity>
+                      <Text style={{ fontWeight: '800', color: '#64748B' }}>~</Text>
+                      <TouchableOpacity
+                        disabled={isBracketLocked}
+                        style={styles.koMiniStepBtn}
+                        onPress={() =>
+                          handleUpdateActiveKoPreset({
+                            rankEnd: Math.max(activeKoPreset.rankStart, activeKoPreset.rankEnd - 1),
+                          })
+                        }
+                      >
+                        <Text style={styles.koMiniStepTxt}>-</Text>
+                      </TouchableOpacity>
+                      <Text style={styles.koRankNumTxt}>{activeKoPreset.rankEnd}위</Text>
+                      <TouchableOpacity
+                        disabled={isBracketLocked}
+                        style={styles.koMiniStepBtn}
+                        onPress={() =>
+                          handleUpdateActiveKoPreset({ rankEnd: Math.min(20, activeKoPreset.rankEnd + 1) })
+                        }
+                      >
+                        <Text style={styles.koMiniStepTxt}>+</Text>
+                      </TouchableOpacity>
+                      <Text style={{ fontSize: 12.5, color: '#475569', fontWeight: '600' }}>까지 진출</Text>
+                    </View>
+                    <Text style={{ fontSize: 11.5, color: '#475569' }}>
+                      예선 진행 현황: {leagueProgress.finished} / {leagueProgress.total}경기 완료
+                      {leagueProgress.allDone ? ' (전 경기 완료 ✓)' : ' (진행 중)'}
+                    </Text>
+                  </View>
+                ) : (
+                  <View style={styles.koRangeBox}>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155', marginBottom: 8 }}>
+                      본선에 출전할 팀을 선택하세요 (선택 순서대로 시드 반영 · 현재 {manualSelectedTeams.length}팀)
+                    </Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      {allNonWithdrawnTeams.map((team) => {
+                        const pickedIdx = manualKoTeamIds.indexOf(team.teamId);
+                        const isPicked = pickedIdx >= 0;
+                        return (
+                          <TouchableOpacity
+                            key={`mko-${team.teamId}`}
+                            disabled={isBracketLocked}
+                            style={[styles.koPickTeamChip, isPicked && styles.koPickTeamChipOn]}
+                            onPress={() => {
+                              setManualKoTeamIds((prev) =>
+                                prev.includes(team.teamId)
+                                  ? prev.filter((id) => id !== team.teamId)
+                                  : [...prev, team.teamId]
+                              );
+                            }}
+                          >
+                            <Text style={[styles.koPickTeamTxt, isPicked && { color: '#FFFFFF' }]}>
+                              {isPicked ? `${pickedIdx + 1}. ` : '+ '}{team.teamName} ({team.groupLabel})
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                )}
+
+                {/* 본선 경기 방식 선택 */}
+                <View style={{ marginTop: 12 }}>
+                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#334155', marginBottom: 6 }}>
+                    본선 경기 방식 ({activeKoPreset.name})
+                  </Text>
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+                    {Object.values(TEAM_MATCH_FORMATS).map((fmt) => {
+                      const active = (activeKoPreset.formatId || formatId) === fmt.id;
+                      return (
+                        <TouchableOpacity
+                          key={`kofmt-${fmt.id}`}
+                          disabled={isBracketLocked}
+                          style={[styles.koFmtChip, active && styles.koFmtChipOn]}
+                          onPress={() => handleUpdateActiveKoPreset({ formatId: fmt.id })}
+                        >
+                          <Text style={[styles.koFmtChipTxt, active && { color: '#FFFFFF' }]}>
+                            {fmt.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                  </ScrollView>
+                </View>
+
+                {/* 진출 예정 팀 최종 확인 목록 */}
+                <View style={{ marginTop: 14 }}>
+                  <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#1E293B', marginBottom: 6 }}>
+                    진출 예정 팀 확인 ({effectiveKoPreviewTeams.length}팀)
+                  </Text>
+                  {effectiveKoPreviewTeams.length === 0 ? (
+                    <Text style={{ fontSize: 12, color: '#94A3B8' }}>
+                      해당 순위 범위에 해당하는 진출 팀이 없습니다.
+                    </Text>
+                  ) : (
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      {effectiveKoPreviewTeams.map((team, idx) => (
+                        <View key={`prev-${team.teamId}`} style={styles.koPreviewChip}>
+                          <Text style={styles.koPreviewChipTxt}>
+                            {idx + 1}. {team.teamName} ({team.groupLabel} · {team.wins}승{team.losses}패)
+                          </Text>
+                        </View>
+                      ))}
+                    </View>
+                  )}
+                  <Text style={{ fontSize: 12, color: '#2563EB', fontWeight: '700', marginTop: 8 }}>
+                    {koPreviewBracketSize >= 2
+                      ? `* 자동 ${koPreviewBracketSize}강 편성 (부전승 ${koPreviewByes}팀 자동 배치 · 같은 조 반대편 분산)`
+                      : '* 본선 토너먼트 생성을 위해 최소 2팀 이상 필요합니다.'}
+                  </Text>
+                </View>
+
+                {/* 하단 액션 버튼 */}
+                {bracketRounds.length > 0 ? (
+                  <View style={{ flexDirection: 'row', gap: 10, marginTop: 18 }}>
+                    <TouchableOpacity
+                      style={[styles.advanceBtn, { flex: 1, backgroundColor: '#059669' }]}
+                      onPress={() => setKoViewMode('bracket')}
+                    >
+                      <Text style={styles.advanceBtnText}>대진표 보기 →</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.advanceBtn, { backgroundColor: '#DC2626', paddingHorizontal: 20 }]}
+                      onPress={handleResetActiveTeamBracket}
+                    >
+                      <Text style={styles.advanceBtnText}>초기화</Text>
+                    </TouchableOpacity>
+                  </View>
+                ) : (
+                  <TouchableOpacity
+                    style={[
+                      styles.advanceBtn,
+                      { marginTop: 18, backgroundColor: effectiveKoPreviewTeams.length >= 2 ? '#1E3A8A' : '#94A3B8' },
+                    ]}
+                    onPress={handleGenerateKnockout}
+                  >
+                    <Text style={styles.advanceBtnText}>
+                      ✅ 확인 완료 · [{activeKoPreset.name}] 본선 대진표 생성 및 잠금
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </ScrollView>
+          ) : bracketRounds.length === 0 ? (
             <View style={styles.centerBox}>
-              <Text style={styles.emptyBracketText}>아직 생성된 본선 토너먼트 대진표가 없습니다.</Text>
+              <Text style={styles.emptyBracketText}>
+                아직 [{activeKoPreset.name}] 본선 토너먼트 대진표가 생성되지 않았습니다.
+              </Text>
               <TouchableOpacity style={styles.goLeagueBtn} onPress={() => setActiveTab('league')}>
                 <Text style={styles.goLeagueBtnText}>예선 현황판으로 이동</Text>
               </TouchableOpacity>
@@ -1475,8 +2054,8 @@ export default function TeamTournamentBoardScreen({
                 themeSoftBorder="#BFDBFE"
                 isTeam
                 tournamentTitle={teamTourneyTitle}
-                eventLabel={`${structure?.name || '단체전'} · 본선 토너먼트`}
-                bracketTitle={`${structure?.name || '단체전'} (${teamBracketSize}강 대진표)`}
+                eventLabel={`${structure?.name || '단체전'} · 본선 ${activeKoPreset.name}`}
+                bracketTitle={`${structure?.name || '단체전'} · ${activeKoPreset.name} (${teamBracketSize}강 대진표)`}
                 championName={teamChampionName}
                 captureRef={teamBracketCaptureRef}
               />
@@ -1543,7 +2122,7 @@ export default function TeamTournamentBoardScreen({
             ? (draftMatch) => {
                 const mk =
                   modalTarget?.mode === 'knockout'
-                    ? makeTeamKnockoutMatchKey(structureId, modalTarget.roundIdx, modalTarget.matchIdx)
+                    ? makeTeamKnockoutMatchKey(activeBracketDocId || structureId, modalTarget.roundIdx, modalTarget.matchIdx)
                     : makeTeamLeagueMatchKey(structureId, draftMatch.matchId);
                 const directTblTxt = formatTableBadgeText(
                   mk ? tableLookupMap[mk] : null,
@@ -1824,6 +2403,138 @@ export default function TeamTournamentBoardScreen({
         </Modal>
       )}
 
+      {/* 단체전 본선 부서 추가 모달 */}
+      {userScope.canManageExceptions && showAddKoDivModal && (
+        <Modal visible={true} transparent animationType="fade" onRequestClose={() => setShowAddKoDivModal(false)}>
+          <View style={styles.renameModalBg}>
+            <View style={styles.renameModalCard}>
+              <Text style={styles.renameModalTitle}>+ 본선 토너먼트 부서 추가</Text>
+              <Text style={styles.renameModalDesc}>
+                예선 1~2위는 상위부, 3~4위는 하위부처럼 단체전 본선 부서를 추가로 개설할 수 있습니다.
+              </Text>
+              <TextInput
+                style={styles.renameModalInput}
+                placeholder="본선 부서명 (예: 하위부, 중위부)"
+                value={newKoDivName}
+                onChangeText={setNewKoDivName}
+                maxLength={20}
+                autoFocus
+                returnKeyType="done"
+                onSubmitEditing={handleAddTeamKoDivision}
+              />
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <TouchableOpacity style={styles.renameCancelBtn} onPress={() => setShowAddKoDivModal(false)}>
+                  <Text style={styles.renameCancelTxt}>취소</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.renameSaveBtn} onPress={handleAddTeamKoDivision}>
+                  <Text style={styles.renameSaveTxt}>추가</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* 단체전 본선 부서 이름 수정 모달 */}
+      {userScope.canManageExceptions && showRenameKoDivModal && (
+        <Modal visible={true} transparent animationType="fade" onRequestClose={() => setShowRenameKoDivModal(false)}>
+          <View style={styles.renameModalBg}>
+            <View style={styles.renameModalCard}>
+              <Text style={styles.renameModalTitle}>✏️ 본선 부서 이름 수정</Text>
+              <TextInput
+                style={styles.renameModalInput}
+                placeholder="새 본선 부서명 (예: 상위부, 통합부)"
+                value={renameKoDivInput}
+                onChangeText={setRenameKoDivInput}
+                maxLength={20}
+                autoFocus
+                returnKeyType="done"
+                onSubmitEditing={handleRenameTeamKoDivision}
+              />
+              <View style={{ flexDirection: 'row', gap: 10 }}>
+                <TouchableOpacity style={styles.renameCancelBtn} onPress={() => setShowRenameKoDivModal(false)}>
+                  <Text style={styles.renameCancelTxt}>취소</Text>
+                </TouchableOpacity>
+                <TouchableOpacity style={styles.renameSaveBtn} onPress={handleRenameTeamKoDivision}>
+                  <Text style={styles.renameSaveTxt}>수정 완료</Text>
+                </TouchableOpacity>
+              </View>
+            </View>
+          </View>
+        </Modal>
+      )}
+
+      {/* 단체전 본선 전체 부서 순위 요약 모달 */}
+      {showKoSummaryModal && (
+        <Modal visible={true} transparent animationType="fade" onRequestClose={() => setShowKoSummaryModal(false)}>
+          <View style={styles.renameModalBg}>
+            <View style={[styles.renameModalCard, { maxWidth: 500, maxHeight: '85%' }]}>
+              <Text style={styles.renameModalTitle}>🏆 {structure?.name || '단체전'} 본선 부서별 순위</Text>
+              <ScrollView style={{ maxHeight: 380, marginTop: 6 }}>
+                {koPresets.map((p, idx) => {
+                  const dId = getTeamBracketDocId(structureId, p.id, idx === 0);
+                  const bDoc = teamBracketsByDocId[dId];
+                  const rnds = Array.isArray(bDoc?.rounds) ? bDoc.rounds : [];
+                  const finalM = rnds.length > 0 ? rnds[rnds.length - 1]?.matches?.[0] : null;
+                  const semiMs = rnds.length >= 2 ? rnds[rnds.length - 2]?.matches || [] : [];
+                  const winner = finalM?.winnerTeamId
+                    ? (finalM.winnerTeamId === finalM.teamAId ? finalM.teamAName : finalM.teamBName)
+                    : null;
+                  const runnerUp = finalM?.winnerTeamId
+                    ? (finalM.winnerTeamId === finalM.teamAId ? finalM.teamBName : finalM.teamAName)
+                    : null;
+                  const thirds = semiMs
+                    .map((sm) => {
+                      if (!sm?.winnerTeamId || sm.isBye) return null;
+                      return sm.winnerTeamId === sm.teamAId ? sm.teamBName : sm.teamAName;
+                    })
+                    .filter((n) => n && n !== '부전승(BYE)' && n !== 'TBD');
+
+                  return (
+                    <View
+                      key={`kosum-${p.id}`}
+                      style={{
+                        backgroundColor: '#F8FAFC',
+                        borderWidth: 1,
+                        borderColor: '#E2E8F0',
+                        borderRadius: 10,
+                        padding: 12,
+                        marginBottom: 10,
+                      }}
+                    >
+                      <Text style={{ fontSize: 14, fontWeight: '800', color: '#1E3A8A', marginBottom: 6 }}>
+                        📌 {p.name} (예선 {p.rankStart}~{p.rankEnd}위)
+                      </Text>
+                      {rnds.length === 0 ? (
+                        <Text style={{ fontSize: 12, color: '#94A3B8' }}>아직 대진표가 생성되지 않았습니다.</Text>
+                      ) : (
+                        <View style={{ gap: 4 }}>
+                          <Text style={{ fontSize: 13, fontWeight: '800', color: '#0F172A' }}>
+                            🥇 우승: {winner || '진행 중'}{winner && finalM ? ` (${finalM.teamScoreA}:${finalM.teamScoreB})` : ''}
+                          </Text>
+                          <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#334155' }}>
+                            🥈 준우승: {runnerUp || '진행 중'}
+                          </Text>
+                          <Text style={{ fontSize: 12, fontWeight: '600', color: '#475569' }}>
+                            🥉 공동 3위: {thirds.length > 0 ? thirds.join(', ') : '진행 중'}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                  );
+                })}
+              </ScrollView>
+              <TouchableOpacity
+                style={[styles.renameSaveBtn, { flex: 0, marginTop: 10 }]}
+                onPress={() => setShowKoSummaryModal(false)}
+              >
+                <Text style={styles.renameSaveTxt}>닫기</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+        </Modal>
+      )}
+
       <PinSelfLoginModal
         visible={showPinModal}
         groups={groups}
@@ -1989,4 +2700,36 @@ const styles = StyleSheet.create({
   leagueFooterBar: { flexDirection: 'row', gap: 8, marginTop: 6, marginBottom: 8 },
   exportOptRow: { paddingVertical: 13, borderBottomWidth: 1, borderColor: '#F1F5F9' },
   exportOptTxt: { fontSize: 14.5, fontWeight: '700', color: '#0F172A' },
+  koSubHeader: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: '#FFFFFF', paddingHorizontal: 14, paddingVertical: 10, borderBottomWidth: 1, borderColor: '#E2E8F0' },
+  koSubNavLink: { fontSize: 13, fontWeight: '700', color: '#1E3A8A' },
+  koSubTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A', flexShrink: 1, marginHorizontal: 8 },
+  koAddDivChip: { paddingVertical: 7, paddingHorizontal: 12, borderRadius: 999, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#93C5FD', borderStyle: 'dashed', marginRight: 8 },
+  koAddDivChipTxt: { fontSize: 12, fontWeight: '700', color: '#2563EB' },
+  koSummaryChip: { paddingVertical: 7, paddingHorizontal: 12, borderRadius: 999, backgroundColor: '#FFF7ED', borderWidth: 1, borderColor: '#FDBA74' },
+  koSummaryChipTxt: { fontSize: 12, fontWeight: '700', color: '#C2410C' },
+  koSetupScroll: { padding: 14, paddingBottom: 60, width: '100%', maxWidth: 960, alignSelf: 'center' },
+  koLockWarnBanner: { backgroundColor: '#FFF8E1', borderWidth: 1, borderColor: '#FFE082', borderRadius: 10, padding: 12, marginBottom: 12 },
+  koLockWarnTxt: { fontSize: 12.5, fontWeight: '700', color: '#795548', lineHeight: 19 },
+  koReadyConfirmBanner: { backgroundColor: '#ECFDF5', borderWidth: 1.5, borderColor: '#34D399', borderRadius: 12, padding: 14, marginBottom: 12 },
+  koReadyConfirmTitle: { fontSize: 13.5, fontWeight: '800', color: '#065F46', marginBottom: 4 },
+  koReadyConfirmDesc: { fontSize: 12, color: '#047857', lineHeight: 18 },
+  koSetupCard: { backgroundColor: '#FFFFFF', borderRadius: 14, padding: 16, borderWidth: 1, borderColor: '#E2E8F0' },
+  koSetupSecTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A' },
+  koModeRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
+  koModeBtn: { flex: 1, paddingVertical: 11, borderRadius: 10, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', alignItems: 'center' },
+  koModeBtnOn: { borderColor: '#1E3A8A', backgroundColor: '#EFF6FF' },
+  koModeBtnTxt: { fontSize: 13, fontWeight: '600', color: '#64748B' },
+  koModeBtnTxtOn: { color: '#1E3A8A', fontWeight: '800' },
+  koRangeBox: { backgroundColor: '#F1F5F9', borderRadius: 10, padding: 12 },
+  koMiniStepBtn: { width: 28, height: 28, borderRadius: 7, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1', alignItems: 'center', justifyContent: 'center' },
+  koMiniStepTxt: { fontSize: 15, fontWeight: '800', color: '#0F172A' },
+  koRankNumTxt: { minWidth: 32, textAlign: 'center', fontSize: 13.5, fontWeight: '800', color: '#1E3A8A' },
+  koPickTeamChip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 14, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF' },
+  koPickTeamChipOn: { backgroundColor: '#1E3A8A', borderColor: '#1E3A8A' },
+  koPickTeamTxt: { fontSize: 12, fontWeight: '700', color: '#334155' },
+  koFmtChip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#FFFFFF', marginRight: 6 },
+  koFmtChipOn: { backgroundColor: '#1E3A8A', borderColor: '#1E3A8A' },
+  koFmtChipTxt: { fontSize: 12, fontWeight: '600', color: '#475569' },
+  koPreviewChip: { backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#BFDBFE', borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 },
+  koPreviewChipTxt: { fontSize: 12, fontWeight: '700', color: '#1E3A8A' },
 });

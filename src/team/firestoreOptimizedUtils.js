@@ -113,6 +113,7 @@ export const saveKnockoutMatchWithTransaction = async ({
   db,
   tournamentId,
   structureId,
+  bracketDocId = null,
   roundIdx,
   matchIdx,
   nextMatch,
@@ -121,7 +122,7 @@ export const saveKnockoutMatchWithTransaction = async ({
   formatId,
 }) => {
   const tourneyRef = doc(db, 'tournaments', tournamentId);
-  const bracketRef = doc(db, 'tournaments', tournamentId, 'brackets', structureId);
+  const bracketRef = doc(db, 'tournaments', tournamentId, 'brackets', bracketDocId || structureId);
 
   return runTransaction(db, async (tx) => {
     const [tSnap, snap] = await Promise.all([tx.get(tourneyRef), tx.get(bracketRef)]);
@@ -182,6 +183,7 @@ export const toggleSingleMatchLockTransaction = async ({
   db,
   tournamentId,
   structureId,
+  bracketDocId = null,
   mode,
   matchId,
   roundIdx = null,
@@ -224,7 +226,7 @@ export const toggleSingleMatchLockTransaction = async ({
     });
   }
 
-  const bracketRef = doc(db, 'tournaments', tournamentId, 'brackets', structureId);
+  const bracketRef = doc(db, 'tournaments', tournamentId, 'brackets', bracketDocId || structureId);
   return runTransaction(db, async (tx) => {
     const snap = await tx.get(bracketRef);
     if (!snap.exists()) return null;

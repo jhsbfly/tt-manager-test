@@ -7,6 +7,7 @@
 
 import { doc, runTransaction } from 'firebase/firestore';
 import { extractLeagueMatches } from './firestoreOptimizedUtils';
+import { extractTeamBracketDocsForStructure } from './teamDivisionUtils';
 import {
   deserializeRoundsFromFirestore,
   splitPlayerNameAndGrade,
@@ -681,46 +682,50 @@ export const collectAllTournamentMatches = ({
         });
       });
 
-      // 2) 단체전 본선 토너먼트
-      const bDoc = bracketsMap?.[sid];
-      const rounds = Array.isArray(bDoc?.rounds) ? bDoc.rounds : [];
-      rounds.forEach((rnd, rIdx) => {
-        const roundName =
-          rnd?.roundName || getRoundDisplayName(rounds.length, rIdx, (rnd?.matches || []).length);
-        (rnd?.matches || []).forEach((m, mIdx) => {
-          if (!m || m.isBye) return;
-          const playable = Boolean(m.teamAId && m.teamBId);
-          const isDone = m.status === 'finished' || Boolean(m.winnerTeamId);
-          const isPlaying = !isDone && m.status === 'playing';
-          const players = [
-            ...(teamMembersByTeamId[m.teamAId] || []),
-            ...(teamMembersByTeamId[m.teamBId] || []),
-          ];
-          collected.push({
-            matchKey: makeTeamKnockoutMatchKey(sid, rIdx, mIdx),
-            phase: 'team_knockout',
-            eventType: 'team',
-            stage: 'knockout',
-            structureId: sid,
-            divisionName: divName,
-            groupId: `${sid}__KO_R${rIdx}`,
-            groupName: `본선 ${roundName}`,
-            matchOrder: mIdx + 1,
-            sideA: m.teamAName || '대기',
-            sideB: m.teamBName || '대기',
-            scoreA:
-              m.status === 'pending' && !m.teamScoreA && !m.teamScoreB
-                ? ''
-                : String(m.teamScoreA ?? 0),
-            scoreB:
-              m.status === 'pending' && !m.teamScoreA && !m.teamScoreB
-                ? ''
-                : String(m.teamScoreB ?? 0),
-            status: isDone ? 'finished' : isPlaying ? 'playing' : 'pending',
-            isPlayable: playable,
-            players,
-            referee: '',
-            searchText: `단체전 본선 ${divName} ${roundName} ${m.teamAName || ''} ${m.teamBName || ''} ${players.join(' ')}`.toLowerCase(),
+      // 2) 단체전 본선 토너먼트 (단일 및 상위부·하위부 멀티 브래킷 모두 지원)
+      const teamBracketDocs = extractTeamBracketDocsForStructure(str, bracketsMap);
+      const isMultiTeamBrackets = teamBracketDocs.length > 1;
+      teamBracketDocs.forEach(({ docId, bracketName, data: bDoc }) => {
+        const rounds = Array.isArray(bDoc?.rounds) ? bDoc.rounds : [];
+        const bracketLabelPrefix = isMultiTeamBrackets && bracketName ? `${bracketName} ` : '';
+        rounds.forEach((rnd, rIdx) => {
+          const roundName =
+            rnd?.roundName || getRoundDisplayName(rounds.length, rIdx, (rnd?.matches || []).length);
+          (rnd?.matches || []).forEach((m, mIdx) => {
+            if (!m || m.isBye) return;
+            const playable = Boolean(m.teamAId && m.teamBId);
+            const isDone = m.status === 'finished' || Boolean(m.winnerTeamId);
+            const isPlaying = !isDone && m.status === 'playing';
+            const players = [
+              ...(teamMembersByTeamId[m.teamAId] || []),
+              ...(teamMembersByTeamId[m.teamBId] || []),
+            ];
+            collected.push({
+              matchKey: makeTeamKnockoutMatchKey(docId, rIdx, mIdx),
+              phase: 'team_knockout',
+              eventType: 'team',
+              stage: 'knockout',
+              structureId: sid,
+              divisionName: isMultiTeamBrackets && bracketName ? `${divName} (${bracketName})` : divName,
+              groupId: `${docId}__KO_R${rIdx}`,
+              groupName: `본선 ${bracketLabelPrefix}${roundName}`,
+              matchOrder: mIdx + 1,
+              sideA: m.teamAName || '대기',
+              sideB: m.teamBName || '대기',
+              scoreA:
+                m.status === 'pending' && !m.teamScoreA && !m.teamScoreB
+                  ? ''
+                  : String(m.teamScoreA ?? 0),
+              scoreB:
+                m.status === 'pending' && !m.teamScoreA && !m.teamScoreB
+                  ? ''
+                  : String(m.teamScoreB ?? 0),
+              status: isDone ? 'finished' : isPlaying ? 'playing' : 'pending',
+              isPlayable: playable,
+              players,
+              referee: '',
+              searchText: `단체전 본선 ${divName} ${bracketName || ''} ${roundName} ${m.teamAName || ''} ${m.teamBName || ''} ${players.join(' ')}`.toLowerCase(),
+            });
           });
         });
       });

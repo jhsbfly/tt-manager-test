@@ -34,6 +34,8 @@ import {
   buildInitialStructures,
   autoMatchEntriesToGroups,
   generateTeamLeagueMatches,
+  getDefaultKnockoutPresets,
+  buildTourneySessionsFromPresets,
 } from './teamDivisionUtils';
 import {
   extractLeagueMatches,
@@ -825,7 +827,11 @@ export default function MatchAssignmentScreen({
             tourneySessions:
               Array.isArray(prevData?.tourneySessions) && prevData.tourneySessions.length > 0
                 ? prevData.tourneySessions
-                : serializeTourneySessionsForFirestore(createDefaultTourneySessions()),
+                : serializeTourneySessionsForFirestore(
+                    Array.isArray(currentStructure?.knockoutPresets) && currentStructure.knockoutPresets.length > 0
+                      ? buildTourneySessionsFromPresets(currentStructure.knockoutPresets, [])
+                      : createDefaultTourneySessions()
+                  ),
             rankingSystem: prevData?.rankingSystem || tournament?.rankingSystem || 'wins',
             savedBrackets: Array.isArray(prevData?.savedBrackets) ? prevData.savedBrackets : [],
             updatedAt: Date.now(),

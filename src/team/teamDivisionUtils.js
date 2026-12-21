@@ -720,3 +720,156 @@ export const applyKnockoutMatchResult = (rounds, roundIndex, matchIndex, savedMa
 
   return cloned;
 };
+
+
+// =========================================================
+// 15. 본선 토너먼트 연동 프리셋 · 단체전 멀티 브래킷(상위부/하위부) 공용 헬퍼
+// =========================================================
+export const getDefaultKnockoutPresets = (structure = {}) => {
+  const defaultFmt = structure?.teamConfig?.formatId || 'BO3_SSS';
+  if (Array.isArray(structure?.knockoutPresets) && structure.knockoutPresets.length > 0) {
+    return structure.knockoutPresets.map((p, idx) => {
+      const rs = Math.max(1, Number(p.rankStart || 1));
+      const re = Math.max(rs, Number(p.rankEnd || rs));
+      return {
+        id: p.id || `tk${idx + 1}`,
+        name: String(p.name || (idx === 0 ? '통합부' : `부서 ${idx + 1}`)).trim(),
+        rankStart: rs,
+        rankEnd: re,
+        formatId: p.formatId || defaultFmt,
+      };
+    });
+  }
+  const adv = Math.max(1, Number(structure?.advancePerGroup || 2));
+  return [
+    {
+      id: 'tk1',
+      name: '통합부',
+      rankStart: 1,
+      rankEnd: adv,
+      formatId: defaultFmt,
+    },
+  ];
+};
+
+// 단체전 멀티 브래킷 문서 ID 생성 (첫 번째/기본 세션은 기존 structureId 유지 -> 100% 하위 호환)
+export const getTeamBracketDocId = (structureId, sessionId = 'tk1', isPrimary = false) => {
+  if (!structureId) return '';
+  if (isPrimary || !sessionId || sessionId === 'tk1') {
+    return structureId;
+  }
+  const safeId = String(sessionId).replace(/[^a-zA-Z0-9_-]/g, '_');
+  return `${structureId}__TK_${safeId}`;
+};
+
+// 특정 단체전 부서에 속하는 모든 brackets 서브컬렉션 문서 목록 추출 (하위 호환 + 멀티 부서)
+export const extractTeamBracketDocsForStructure = (structure, bracketsMap = {}) => {
+  const sid = structure?.structureId;
+  if (!sid || !bracketsMap) return [];
+  const presets = getDefaultKnockoutPresets(structure);
+  const docs = [];
+  const seenDocIds = new Set();
+
+  presets.forEach((p, idx) => {
+    const docId = getTeamBracketDocId(sid, p.id, idx === 0);
+    const bDoc = bracketsMap[docId];
+    if (bDoc && Array.isArray(bDoc.rounds) && bDoc.rounds.length > 0) {
+      seenDocIds.add(docId);
+      docs.push({
+        docId,
+        preset: p,
+        bracketName: bDoc.bracketName || p.name || (idx === 0 ? '본선 토너먼트' : `본선 ${idx + 1}부`),
+        isPrimary: idx === 0,
+        data: bDoc,
+      });
+    }
+  });
+
+  // 프리셋 목록 외에 추가로 생성된 brackets/{sid}__TK_* 문서도 누락 없이 수집
+  const prefix = `${sid}__TK_`;
+  Object.entries(bracketsMap).forEach(([docId, bDoc]) => {
+    if (seenDocIds.has(docId)) return;
+    if (docId !== sid && !docId.startsWith(prefix)) return;
+    if (!bDoc || !Array.isArray(bDoc.rounds) || bDoc.rounds.length === 0) return;
+    seenDocIds.add(docId);
+    docs.push({
+      docId,
+      preset: null,
+      bracketName: bDoc.bracketName || (docId === sid ? '본선 토너먼트' : docId.slice(prefix.length)),
+      isPrimary: docId === sid,
+      data: bDoc,
+    });
+  });
+
+  return docs;
+};
+
+// 구조화 knockoutPresets -> 개인전 ind_divisions tourneySessions 변환 (기존 잠금·생성된 세션은 100% 보존)
+export const buildTourneySessionsFromPresets = (presets = [], existingSessions = []) => {
+  const existing = Array.isArray(existingSessions) ? existingSessions : [];
+  const usedIds = new Set();
+  const result = [];
+
+  const hasRounds = (s) => {
+    if (!s) return false;
+    if (Array.isArray(s.rounds) && s.rounds.length > 0) return true;
+    if (s.roundsMap && typeof s.roundsMap === 'object' && Object.keys(s.roundsMap).length > 0) return true;
+    return false;
+  };
+
+  (presets || []).forEach((p, idx) => {
+    const pId = p.id || `t${idx + 1}`;
+    const pName = String(p.name || (idx === 0 ? '통합부' : `부서 ${idx + 1}`)).trim();
+    const rStart = String(Math.max(1, Number(p.rankStart || 1)));
+    const rEnd = String(Math.max(Number(rStart), Number(p.rankEnd || rStart)));
+
+    const matched =
+      existing.find((s) => s.id === pId) ||
+      existing.find((s) => !usedIds.has(s.id) && String(s.name || '').trim() === pName);
+
+    if (matched) {
+      usedIds.add(matched.id);
+      if (hasRounds(matched) || matched.isLocked) {
+        result.push(matched);
+      } else {
+        result.push({
+          ...matched,
+          name: pName,
+          importMode: true,
+          manualModeExplicit: false,
+          rankStart: rStart,
+          rankEnd: rEnd,
+        });
+      }
+    } else {
+      usedIds.add(pId);
+      result.push({
+        id: pId,
+        name: pName,
+        isActive: false,
+        isLocked: false,
+        importMode: true,
+        manualModeExplicit: false,
+        rankStart: rStart,
+        rankEnd: rEnd,
+        importedPlayers: null,
+        numPlayers: '4',
+        numGroups: '1',
+        seeds: {},
+        size: 4,
+        entryList: [],
+        rounds: [],
+        roundsMap: {},
+      });
+    }
+  });
+
+  // 이미 대진표가 생성·진행 중인 기존 세션이 프리셋에 없더라도 절대 삭제하지 않고 뒤에 보존
+  existing.forEach((s) => {
+    if (!usedIds.has(s.id) && (hasRounds(s) || s.isLocked)) {
+      result.push(s);
+    }
+  });
+
+  return result;
+};
