@@ -18,6 +18,7 @@ import {
 import { doc, getDoc, setDoc, updateDoc } from 'firebase/firestore';
 import {
   TEAM_MATCH_FORMATS,
+  buildInitialStructures,
   getDefaultKnockoutPresets,
   buildTourneySessionsFromPresets,
 } from './teamDivisionUtils';
@@ -76,9 +77,17 @@ export default function MatchKnockoutSetupScreen({
   existingAssignmentsMap = {},
   onGoToPlay = null,
 }) {
+  const effectiveStructures = useMemo(() => {
+    if (Array.isArray(structures) && structures.length > 0) return structures;
+    if (Array.isArray(tournament?.divisions) && tournament.divisions.length > 0) {
+      return buildInitialStructures(tournament.divisions, [], []);
+    }
+    return [];
+  }, [structures, tournament?.divisions]);
+
   const activeStructures = useMemo(
-    () => (structures || []).filter((s) => s && s.isActive !== false),
-    [structures]
+    () => effectiveStructures.filter((s) => s && s.isActive !== false),
+    [effectiveStructures]
   );
 
   const [selectedStructureId, setSelectedStructureId] = useState(
@@ -96,7 +105,7 @@ export default function MatchKnockoutSetupScreen({
 
   const [presetsByStructure, setPresetsByStructure] = useState(() => {
     const map = {};
-    (structures || []).forEach((s) => {
+    (effectiveStructures || []).forEach((s) => {
       if (s?.structureId) {
         map[s.structureId] = getDefaultKnockoutPresets(s);
       }
@@ -212,7 +221,7 @@ export default function MatchKnockoutSetupScreen({
     if (saving || !db || !tournament?.id) return;
     setSaving(true);
     try {
-      const updatedStructures = (tournament.matchStructures || structures || []).map((s) => {
+      const updatedStructures = (tournament?.matchStructures?.length ? tournament.matchStructures : effectiveStructures).map((s) => {
         if (!s?.structureId) return s;
         const list = presetsByStructure[s.structureId] || getDefaultKnockoutPresets(s);
         const cleanList = list.map((p, idx) => {

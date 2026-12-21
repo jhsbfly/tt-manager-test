@@ -170,6 +170,21 @@ export default function TeamTournamentBoardScreen({
   const [manualOverrides, setManualOverrides] = useState({});
   const [teamBracketsByDocId, setTeamBracketsByDocId] = useState({});
 
+  // 기본 부서 메타 상수 (하위 useMemo·본선 문서 ID 계산보다 먼저 선언하여 TDZ 오류 방지)
+  const structureId = structure?.structureId;
+  const formatId = structure?.teamConfig?.formatId || 'BO3_SSS';
+  const formatMeta = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
+  const advancePerGroup = structure?.advancePerGroup || 2;
+  const autoLockMinutes =
+    tournament?.autoLockMinutes ??
+    tournament?.details?.selfScoreLockMinutes ??
+    DEFAULT_AUTO_LOCK_MINUTES;
+
+  const getGroupDisplayName = useCallback(
+    (group) => localGroupNames[group?.groupId] || group?.groupName || '',
+    [localGroupNames]
+  );
+
   // v13.2 단체전 본선 멀티 부서(통합부 / 상위부·하위부 등) 및 설정↔대진표 분리 상태
   const [koPresets, setKoPresets] = useState(() => getDefaultKnockoutPresets(structure));
   const [activeKoId, setActiveKoId] = useState(() => getDefaultKnockoutPresets(structure)[0]?.id || 'tk1');
@@ -227,14 +242,7 @@ export default function TeamTournamentBoardScreen({
   const [showLeaguePrintModal, setShowLeaguePrintModal] = useState(false);
   const [tieBreakReportModal, setTieBreakReportModal] = useState(null);
 
-  const structureId = structure?.structureId;
-  const formatId = structure?.teamConfig?.formatId || 'BO3_SSS';
-  const formatMeta = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
-  const advancePerGroup = structure?.advancePerGroup || 2;
-  const autoLockMinutes =
-    tournament?.autoLockMinutes ??
-    tournament?.details?.selfScoreLockMinutes ??
-    DEFAULT_AUTO_LOCK_MINUTES;
+
 
   const userScope = useMemo(
     () =>
@@ -877,8 +885,7 @@ export default function TeamTournamentBoardScreen({
     executeCreate();
   };
 
-  const getGroupDisplayName = (group) =>
-    localGroupNames[group?.groupId] || group?.groupName || '';
+
 
   const openRenameTeamGroupModal = (group) => {
     if (!userScope.canManageExceptions || !group?.groupId) return;
