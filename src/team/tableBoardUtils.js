@@ -664,6 +664,8 @@ export const collectAllTournamentMatches = ({
           groupId: `${sid}__${m.groupId || 'G1'}`,
           groupName: gName,
           matchOrder: idx + 1,
+          teamAId: m.teamAId || null,
+          teamBId: m.teamBId || null,
           sideA: m.teamAName || 'A팀',
           sideB: m.teamBName || 'B팀',
           scoreA:
@@ -710,6 +712,8 @@ export const collectAllTournamentMatches = ({
               groupId: `${docId}__KO_R${rIdx}`,
               groupName: `본선 ${bracketLabelPrefix}${roundName}`,
               matchOrder: mIdx + 1,
+              teamAId: m.teamAId || null,
+              teamBId: m.teamBId || null,
               sideA: m.teamAName || '대기',
               sideB: m.teamBName || '대기',
               scoreA:
@@ -902,6 +906,8 @@ export const toMatchSnapshot = (m) => {
     groupId: m.groupId || null,
     groupName: m.groupName || '',
     matchOrder: m.matchOrder || 1,
+    teamAId: m.teamAId || null,
+    teamBId: m.teamBId || null,
     sideA: m.sideA || '',
     sideB: m.sideB || '',
     scoreA: m.scoreA || '',
@@ -1069,19 +1075,20 @@ export const resolveGroupTableLabel = (
   return '';
 };
 
-// 호출 알림 티커 항목 추가 헬퍼
+// 호출 알림 티커 항목 추가 헬퍼 (isRecall 지원 + 팀 ID 전달)
 export const appendRecentCall = (
   recentCalls = [],
   cell,
   floorObj,
   matchSnap,
   nowMs = Date.now(),
-  overrideTableLabel = ''
+  overrideTableLabel = '',
+  { isRecall = false } = {}
 ) => {
   const resolvedLabel =
     overrideTableLabel || cell.pairedTableLabel || cell.label || `${cell.tableNo}번`;
   const entry = {
-    id: `call_${nowMs}_${cell.cellId}`,
+    id: `call_${nowMs}_${cell.cellId}${isRecall ? '_recall' : ''}`,
     cellId: cell.cellId,
     floor: floorObj?.floor || cell.floor || 1,
     floorName: floorObj?.name || '',
@@ -1090,8 +1097,11 @@ export const appendRecentCall = (
     phase: matchSnap.phase,
     divisionName: matchSnap.divisionName || '',
     groupName: matchSnap.groupName || '',
+    teamAId: matchSnap.teamAId || null,
+    teamBId: matchSnap.teamBId || null,
     sideA: matchSnap.sideA || '',
     sideB: matchSnap.sideB || '',
+    isRecall: Boolean(isRecall),
     calledAt: nowMs,
   };
   const deduped = (recentCalls || []).filter(

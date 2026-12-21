@@ -5,7 +5,7 @@
 // - 완전자동 기본: ① 운영자·진행자 1클릭 [▶ 경기 시작] + ④ 결과 저장 시 자동 다음 경기 호출 + 직전 경기 복구
 // - 개인전(예선/본선) + 단체전(예선/본선) 통합 관리 · 관람자 내 경기 검색 하이라이트 · 전광판 모드
 
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   View,
   Text,
@@ -60,7 +60,20 @@ import {
   autoAssignGroupsToTables,
   clearAllTablesBoard,
   sanitizeTableBoardForFirestore,
+  normalizePurePlayerKey,
 } from './tableBoardUtils';
+import {
+  DEFAULT_VOICE_SETTINGS,
+  loadVoiceSettings,
+  saveVoiceSettings,
+  isSpeechSupported,
+  unlockAudioEngine,
+  getKoreanVoices,
+  resolveKoreanVoiceAndPitch,
+  cleanNameForSpeech,
+  buildVoiceAnnouncementText,
+  voiceQueue,
+} from './voiceCallUtils';
 import { buildTableSchedulePrintHtml, printHtmlDocument } from './teamPrintUtils';
 
 const notify = (title, msg) => {
@@ -140,6 +153,7 @@ export default function TableBoardScreen({
   db,
   tournament,
   groupAssignmentsMap = {},
+  playerDB = [],
   isAdmin = false,
   isStaffScorer = false,
   actorName = '운영자',
@@ -225,6 +239,348 @@ export default function TableBoardScreen({
   const [newPresetName, setNewPresetName] = useState('');
   const [showPriorityModal, setShowPriorityModal] = useState(false);
   const [showWaitingDrawer, setShowWaitingDrawer] = useState(false);
+
+  // =========================================================
+  // v13.3 전광판 음성 호출 상태 & 단체전 선수명·개인전 동호회 조회 맵
+  // =========================================================
+  const [voiceEnabled, setVoiceEnabled] = useState(false);
+  const [voiceSettings, setVoiceSettings] = useState(() => loadVoiceSettings());
+  const [showVoiceSettingsModal, setShowVoiceSettingsModal] = useState(false);
+  const [koreanVoices, setKoreanVoices] = useState(() => getKoreanVoices());
+  const [activeVoiceBanner, setActiveVoiceBanner] = useState(null); // { tableLabel, stageText, sideAText, sideBText, spokenText, isRecall }
+
+  const spokenCallIdsRef = useRef(new Set());
+  const voiceInitializedRef = useRef(false);
+  const autoRecalledStampRef = useRef(new Set());
+
+  // 브라우저 한국어 음성 목록 비동기 로드 대응 (Chrome/Edge onvoiceschanged)
+  useEffect(() => {
+    if (!isSpeechSupported()) return undefined;
+    const refreshVoices = () => setKoreanVoices(getKoreanVoices());
+    refreshVoices();
+    const synth = window.speechSynthesis;
+    if (typeof synth.addEventListener === 'function') {
+      synth.addEventListener('voiceschanged', refreshVoices);
+      return () => synth.removeEventListener('voiceschanged', refreshVoices);
+    }
+    const prev = synth.onvoiceschanged;
+    synth.onvoiceschanged = refreshVoices;
+    return () => {
+      synth.onvoiceschanged = prev;
+    };
+  }, []);
+
+  // 음성 재생 시작/종료 시 전광판 대형 호출 배너 연동 및 언마운트 정리
+  useEffect(() => {
+    voiceQueue.setListeners({
+      onStart: (item) => {
+        if (item?.banner) setActiveVoiceBanner(item.banner);
+      },
+      onEnd: () => {
+        setActiveVoiceBanner(null);
+      },
+    });
+    return () => {
+      voiceQueue.clear();
+      voiceQueue.setListeners({});
+    };
+  }, []);
+
+  // 단체전 팀 -> 소속 선수 명단 조회 맵 (팀 ID + 정제 팀명 이중 매칭으로 기존 배정 경기까지 100% 표시)
+  const teamRosterLookup = useMemo(() => {
+    const byId = {};
+    const byName = {};
+    const cleanTeamKey = (raw) =>
+      String(raw || '')
+        .replace(/\((?:\d+조\s*\d+위|풀리그\s*\d+위|현장)\)/g, '')
+        .replace(/\s+/g, '')
+        .trim()
+        .toLowerCase();
+
+    Object.values(groupAssignmentsMap || {}).forEach((assignDoc) => {
+      (assignDoc?.groups || []).forEach((g) => {
+        (g.entries || []).forEach((team) => {
+          if (!Array.isArray(team?.members) || team.members.length === 0) return;
+          const memberNames = team.members
+            .map((m) => cleanNameForSpeech(m.realName || m.name))
+            .filter(Boolean);
+          if (memberNames.length === 0) return;
+          const info = {
+            teamName: team.teamName || team.name || '',
+            members: memberNames,
+            membersLine: memberNames.join(' · '),
+          };
+          if (team.id) byId[team.id] = info;
+          const nk = cleanTeamKey(team.teamName || team.name);
+          if (nk && !byName[nk]) byName[nk] = info;
+        });
+      });
+    });
+
+    return { byId, byName, cleanTeamKey };
+  }, [groupAssignmentsMap]);
+
+  const resolveTeamMembers = useCallback(
+    (teamId, teamDisplayName) => {
+      if (teamId && teamRosterLookup.byId[teamId]) {
+        return teamRosterLookup.byId[teamId];
+      }
+      const nk = teamRosterLookup.cleanTeamKey(teamDisplayName);
+      if (nk && teamRosterLookup.byName[nk]) {
+        return teamRosterLookup.byName[nk];
+      }
+      return null;
+    },
+    [teamRosterLookup]
+  );
+
+  // 개인전 선수 -> 소속 동호회 조회 맵 (group_assignments + registrations + 공용 playerDB 통합)
+  const playerClubLookup = useMemo(() => {
+    const byPure = {};
+    const registerClub = (rawName, rawClub) => {
+      const club = String(rawClub || '').trim();
+      if (!club || club === '__DEFAULT_CLUB__' || club === '기본동호회' || club === '기본클럽' || club === '현장등록') {
+        return;
+      }
+      const key = normalizePurePlayerKey(rawName);
+      if (key && !byPure[key]) byPure[key] = club;
+    };
+
+    Object.values(groupAssignmentsMap || {}).forEach((assignDoc) => {
+      (assignDoc?.groups || []).forEach((g) => {
+        (g.entries || []).forEach((entry) => {
+          if (Array.isArray(entry?.members) && entry.members.length > 0) {
+            entry.members.forEach((m) => registerClub(m.realName || m.name, m.club || entry.clubName));
+          } else {
+            registerClub(entry.realName || entry.name, entry.clubName || entry.club);
+          }
+        });
+      });
+    });
+
+    (tournament?.registrations || []).forEach((r) => {
+      if (r && r.status !== 'rejected') {
+        registerClub(r.realName || r.name, r.club || r.clubName);
+      }
+    });
+
+    (playerDB || []).forEach((p) => {
+      if (p) registerClub(p.realName || p.name, p.club);
+    });
+
+    return byPure;
+  }, [groupAssignmentsMap, tournament?.registrations, playerDB]);
+
+  const resolvePlayerClub = useCallback(
+    (rawPlayerName) => {
+      const key = normalizePurePlayerKey(rawPlayerName);
+      return key ? playerClubLookup[key] || '' : '';
+    },
+    [playerClubLookup]
+  );
+
+  const updateVoiceSetting = useCallback((patch) => {
+    setVoiceSettings((prev) => {
+      const next = { ...prev, ...patch };
+      saveVoiceSettings(next);
+      return next;
+    });
+  }, []);
+
+  const enqueueCallAnnouncement = useCallback(
+    (callObj, customSettings = null, forceRecall = false) => {
+      if (!callObj) return;
+      const cfg = customSettings || voiceSettings;
+      const twoFloors = (boardData?.floors || []).length > 1;
+      const isTeamCall = callObj.phase === 'team_league' || callObj.phase === 'team_knockout';
+
+      let clubA = '';
+      let clubB = '';
+      let membersA = [];
+      let membersB = [];
+
+      if (isTeamCall) {
+        const infoA = resolveTeamMembers(callObj.teamAId, callObj.sideA);
+        const infoB = resolveTeamMembers(callObj.teamBId, callObj.sideB);
+        membersA = infoA?.members || [];
+        membersB = infoB?.members || [];
+      } else {
+        clubA = resolvePlayerClub(callObj.sideA);
+        clubB = resolvePlayerClub(callObj.sideB);
+      }
+
+      const text = buildVoiceAnnouncementText({
+        call: callObj,
+        settings: cfg,
+        hasTwoFloors: twoFloors,
+        isRecall: forceRecall || Boolean(callObj.isRecall),
+        clubA,
+        clubB,
+        membersA,
+        membersB,
+      });
+
+      const tableDisplay =
+        twoFloors && callObj.floorName && !String(callObj.tableLabel || '').startsWith(callObj.floorName)
+          ? `${callObj.floorName} ${callObj.tableLabel}`
+          : callObj.tableLabel || `${callObj.tableNo}번`;
+
+      const sideADisplay = isTeamCall
+        ? membersA.length > 0
+          ? `${callObj.sideA} (${membersA.join('·')})`
+          : callObj.sideA
+        : clubA && cfg.includeClub !== false
+        ? `[${clubA}] ${callObj.sideA}`
+        : callObj.sideA;
+
+      const sideBDisplay = isTeamCall
+        ? membersB.length > 0
+          ? `${callObj.sideB} (${membersB.join('·')})`
+          : callObj.sideB
+        : clubB && cfg.includeClub !== false
+        ? `[${clubB}] ${callObj.sideB}`
+        : callObj.sideB;
+
+      voiceQueue.enqueue({
+        id: `${callObj.id || Date.now()}_${forceRecall ? 'r' : 'n'}`,
+        text,
+        settings: cfg,
+        banner: {
+          tableLabel: tableDisplay,
+          stageText: `${PHASE_META[callObj.phase]?.label || ''}${callObj.groupName ? ` · ${callObj.groupName}` : ''}`,
+          sideAText: sideADisplay,
+          sideBText: sideBDisplay,
+          spokenText: text,
+          isRecall: forceRecall || Boolean(callObj.isRecall),
+        },
+      });
+    },
+    [voiceSettings, boardData?.floors, resolveTeamMembers, resolvePlayerClub]
+  );
+
+  // [🔊 음성 호출 ON/OFF] 원터치 토글 (브라우저 자동재생 정책 해제 + 과거 호출 스킵 + 활성화 안내)
+  const handleToggleVoiceEnabled = useCallback(() => {
+    if (Platform.OS !== 'web') {
+      notify('안내', '음성 호출 기능은 웹 브라우저(PC·모바일 전광판)에서 지원됩니다.');
+      return;
+    }
+    if (!isSpeechSupported()) {
+      notify('미지원 브라우저', '현재 브라우저는 음성 합성(TTS)을 지원하지 않습니다. Chrome 또는 Edge 브라우저를 이용해 주세요.');
+      return;
+    }
+
+    setVoiceEnabled((prev) => {
+      const next = !prev;
+      if (next) {
+        unlockAudioEngine();
+        // 켜는 시점에 이미 존재하는 과거 recentCalls ID들은 모두 읽음 처리하여 과거 방송 폭주 차단
+        (boardData?.recentCalls || []).forEach((c) => {
+          if (c?.id) spokenCallIdsRef.current.add(c.id);
+        });
+        voiceInitializedRef.current = true;
+        const hallName =
+          floorViewTab === 'all'
+            ? ''
+            : (boardData?.floors || []).find((f) => String(f.floor) === String(floorViewTab))?.name || '';
+        voiceQueue.enqueue({
+          id: `voice_on_${Date.now()}`,
+          text: hallName
+            ? `${hallName} 전광판 음성 호출을 시작합니다.`
+            : '전광판 음성 호출을 시작합니다.',
+          settings: { ...voiceSettings, repeatCount: 1 },
+          banner: null,
+        });
+      } else {
+        voiceQueue.clear();
+        setActiveVoiceBanner(null);
+      }
+      return next;
+    });
+  }, [boardData?.recentCalls, boardData?.floors, floorViewTab, voiceSettings]);
+
+  // 실시간 recentCalls 신규 호출 감지 -> 현재 구장 탭(floorViewTab)과 일치하는 호출만 자동 방송
+  useEffect(() => {
+    const calls = boardData?.recentCalls || [];
+    if (!voiceInitializedRef.current) {
+      calls.forEach((c) => {
+        if (c?.id) spokenCallIdsRef.current.add(c.id);
+      });
+      if (boardData) voiceInitializedRef.current = true;
+      return;
+    }
+
+    if (!voiceEnabled) {
+      calls.forEach((c) => {
+        if (c?.id) spokenCallIdsRef.current.add(c.id);
+      });
+      return;
+    }
+
+    const freshCalls = calls
+      .filter((c) => c?.id && !spokenCallIdsRef.current.has(c.id))
+      .reverse();
+
+    if (freshCalls.length === 0) return;
+
+    freshCalls.forEach((c) => {
+      spokenCallIdsRef.current.add(c.id);
+      // 구장별 분리 방송: 주경기장/보조구장 단독 탭일 때는 해당 구장 호출만 송출
+      if (floorViewTab !== 'all' && String(c.floor || 1) !== String(floorViewTab)) {
+        return;
+      }
+      enqueueCallAnnouncement(c);
+    });
+  }, [boardData?.recentCalls, voiceEnabled, floorViewTab, enqueueCallAnnouncement]);
+
+  // 미입장 자동 재호출 (설정이 3분일 때 호출 후 3분 경과해도 미입장인 테이블 1회 자동 재호출)
+  useEffect(() => {
+    const recallMins = Number(voiceSettings?.autoRecallMinutes || 0);
+    if (!voiceEnabled || recallMins <= 0 || !boardData?.floors) return;
+    const thresholdMs = recallMins * 60 * 1000;
+    const handledPairKeys = new Set();
+
+    (boardData.floors || []).forEach((fl) => {
+      if (floorViewTab !== 'all' && String(fl.floor) !== String(floorViewTab)) return;
+      (fl.cells || []).forEach((cell) => {
+        if (
+          cell.type !== CELL_TYPES.TABLE ||
+          cell.status !== TABLE_STATUS.CALLING ||
+          !cell.currentMatch ||
+          !cell.calledAt
+        ) {
+          return;
+        }
+        if (nowMs - cell.calledAt < thresholdMs) return;
+        const dedupKey = cell.pairedTableLabel
+          ? `pair_${cell.pairedTableLabel}_${cell.currentMatch.matchKey}_${cell.calledAt}`
+          : `${cell.cellId}_${cell.currentMatch.matchKey}_${cell.calledAt}`;
+        if (handledPairKeys.has(dedupKey) || autoRecalledStampRef.current.has(dedupKey)) return;
+        handledPairKeys.add(dedupKey);
+        autoRecalledStampRef.current.add(dedupKey);
+
+        enqueueCallAnnouncement(
+          {
+            id: `autorecall_${dedupKey}`,
+            cellId: cell.cellId,
+            floor: fl.floor,
+            floorName: fl.name || '',
+            tableNo: cell.tableNo || '',
+            tableLabel: cell.pairedTableLabel || cell.label || `${cell.tableNo}번`,
+            phase: cell.currentMatch.phase,
+            divisionName: cell.currentMatch.divisionName || '',
+            groupName: cell.currentMatch.groupName || '',
+            teamAId: cell.currentMatch.teamAId || null,
+            teamBId: cell.currentMatch.teamBId || null,
+            sideA: cell.currentMatch.sideA || '',
+            sideB: cell.currentMatch.sideB || '',
+            isRecall: true,
+          },
+          null,
+          true
+        );
+      });
+    });
+  }, [nowMs, voiceEnabled, voiceSettings?.autoRecallMinutes, boardData, floorViewTab, enqueueCallAnnouncement]);
 
   // 경과 시간 및 전광판 시계 갱신 (전광판 모드에서는 5초, 일반 모드 15초)
   useEffect(() => {
@@ -769,6 +1125,39 @@ export default function TableBoardScreen({
   // =========================================================
   // 핵심 액션 핸들러
   // =========================================================
+
+  // 수동 [📢 재호출] 핸들러 (호출 중 테이블을 연결된 모든 전광판에 즉시 다시 음성 호출)
+  const handleRecallTable = async (floorNum, cellId) => {
+    if (!canStartMatch) return;
+    await mutateBoard((base) => {
+      const now = Date.now();
+      let targetFloor = null;
+      let targetCell = null;
+      (base.floors || []).forEach((fl) => {
+        if (fl.floor !== floorNum) return;
+        (fl.cells || []).forEach((c) => {
+          if (c.cellId === cellId) {
+            targetFloor = fl;
+            targetCell = c;
+          }
+        });
+      });
+      if (!targetCell || !targetCell.currentMatch) return base;
+      const nextRecentCalls = appendRecentCall(
+        base.recentCalls || [],
+        targetCell,
+        targetFloor,
+        targetCell.currentMatch,
+        now,
+        targetCell.pairedTableLabel || '',
+        { isRecall: true }
+      );
+      return {
+        ...base,
+        recentCalls: nextRecentCalls,
+      };
+    });
+  };
 
   // ① 운영자·진행자 1클릭 [▶ 경기 시작] (호출 중 -> 진행 중, 2면 연동 시 양쪽 동시 시작)
   const handleOneClickStartMatch = async (floorNum, cellId) => {
@@ -1852,58 +2241,105 @@ export default function TableBoardScreen({
                             )}
                           </View>
 
-                          {/* 출전 선수/팀 + 실시간 스코어 */}
-                          <View style={styles.vsBlock}>
-                            <Text
-                              numberOfLines={1}
-                              style={[
-                                styles.playerLine,
-                                scoreboardMode && styles.playerLineScoreboard,
-                                isDarkBoard && { color: '#FFFFFF' },
-                              ]}
-                            >
-                              {curMatch.sideA}
-                            </Text>
-                            <View style={styles.vsScoreRow}>
-                              <Text style={[styles.vsSmall, isDarkBoard && { color: '#94A3B8' }]}>vs</Text>
-                              {hasScore && (
-                                <View style={[styles.liveScorePill, isDarkBoard && { backgroundColor: '#2563EB' }]}>
+                          {/* 출전 선수/팀 (+ 단체전 소속 선수명) + 실시간 스코어 */}
+                          {(() => {
+                            const isTeamCard =
+                              curMatch.phase === 'team_league' || curMatch.phase === 'team_knockout';
+                            const rosterA = isTeamCard
+                              ? resolveTeamMembers(curMatch.teamAId, curMatch.sideA)
+                              : null;
+                            const rosterB = isTeamCard
+                              ? resolveTeamMembers(curMatch.teamBId, curMatch.sideB)
+                              : null;
+                            return (
+                              <View style={styles.vsBlock}>
+                                <Text
+                                  numberOfLines={1}
+                                  style={[
+                                    styles.playerLine,
+                                    scoreboardMode && styles.playerLineScoreboard,
+                                    isDarkBoard && { color: '#FFFFFF' },
+                                  ]}
+                                >
+                                  {curMatch.sideA}
+                                </Text>
+                                {Boolean(rosterA?.membersLine) && (
                                   <Text
+                                    numberOfLines={1}
                                     style={[
-                                      styles.liveScoreTxt,
-                                      scoreboardMode && styles.liveScoreTxtScoreboard,
+                                      styles.teamMemberSubLine,
+                                      scoreboardMode && styles.teamMemberSubLineScoreboard,
+                                      isDarkBoard && { color: '#93C5FD' },
                                     ]}
                                   >
-                                    {scoreA || '0'} : {scoreB || '0'}
+                                    {rosterA.membersLine}
                                   </Text>
+                                )}
+                                <View style={styles.vsScoreRow}>
+                                  <Text style={[styles.vsSmall, isDarkBoard && { color: '#94A3B8' }]}>vs</Text>
+                                  {hasScore && (
+                                    <View style={[styles.liveScorePill, isDarkBoard && { backgroundColor: '#2563EB' }]}>
+                                      <Text
+                                        style={[
+                                          styles.liveScoreTxt,
+                                          scoreboardMode && styles.liveScoreTxtScoreboard,
+                                        ]}
+                                      >
+                                        {scoreA || '0'} : {scoreB || '0'}
+                                      </Text>
+                                    </View>
+                                  )}
                                 </View>
-                              )}
-                            </View>
-                            <Text
-                              numberOfLines={1}
-                              style={[
-                                styles.playerLine,
-                                scoreboardMode && styles.playerLineScoreboard,
-                                isDarkBoard && { color: '#FFFFFF' },
-                              ]}
-                            >
-                              {curMatch.sideB}
-                            </Text>
-                          </View>
+                                <Text
+                                  numberOfLines={1}
+                                  style={[
+                                    styles.playerLine,
+                                    scoreboardMode && styles.playerLineScoreboard,
+                                    isDarkBoard && { color: '#FFFFFF' },
+                                  ]}
+                                >
+                                  {curMatch.sideB}
+                                </Text>
+                                {Boolean(rosterB?.membersLine) && (
+                                  <Text
+                                    numberOfLines={1}
+                                    style={[
+                                      styles.teamMemberSubLine,
+                                      scoreboardMode && styles.teamMemberSubLineScoreboard,
+                                      isDarkBoard && { color: '#93C5FD' },
+                                    ]}
+                                  >
+                                    {rosterB.membersLine}
+                                  </Text>
+                                )}
+                              </View>
+                            );
+                          })()}
 
-                          {/* ① 운영자·진행자 1클릭 [▶ 경기 시작] 버튼 (호출 중 상태일 때) */}
+                          {/* ① 운영자·진행자 1클릭 [▶ 경기 시작] + [📢 재호출] 버튼 (호출 중 상태일 때) */}
                           {!layoutEditMode &&
                             canStartMatch &&
                             cell.status === TABLE_STATUS.CALLING && (
-                              <TouchableOpacity
-                                style={styles.oneClickStartBtn}
-                                onPress={(e) => {
-                                  e?.stopPropagation?.();
-                                  handleOneClickStartMatch(floorObj.floor, cell.cellId);
-                                }}
-                              >
-                                <Text style={styles.oneClickStartTxt}>▶ 경기 시작</Text>
-                              </TouchableOpacity>
+                              <View style={{ flexDirection: 'row', gap: 4, marginTop: 5 }}>
+                                <TouchableOpacity
+                                  style={[styles.oneClickStartBtn, { flex: 1.5, marginTop: 0 }]}
+                                  onPress={(e) => {
+                                    e?.stopPropagation?.();
+                                    handleOneClickStartMatch(floorObj.floor, cell.cellId);
+                                  }}
+                                >
+                                  <Text style={styles.oneClickStartTxt}>▶ 경기 시작</Text>
+                                </TouchableOpacity>
+                                <TouchableOpacity
+                                  style={styles.oneClickRecallBtn}
+                                  onPress={(e) => {
+                                    e?.stopPropagation?.();
+                                    handleRecallTable(floorObj.floor, cell.cellId);
+                                  }}
+                                >
+                                  <Text style={styles.oneClickRecallTxt}>📢 재호출</Text>
+                                </TouchableOpacity>
+                              </View>
                             )}
 
                           {/* 반자동 종료 대기 시 1클릭 [▶ 다음 호출] 버튼 */}
@@ -2051,6 +2487,33 @@ export default function TableBoardScreen({
               <Text style={styles.sbClockTxt}>🕒 {formatClockShort(nowMs)}</Text>
             </View>
 
+            {Platform.OS === 'web' && (
+              <>
+                <TouchableOpacity
+                  style={[
+                    styles.sbActionBtn,
+                    voiceEnabled && { backgroundColor: '#16A34A', borderColor: '#4ADE80' },
+                  ]}
+                  onPress={handleToggleVoiceEnabled}
+                >
+                  <Text
+                    style={[
+                      styles.sbActionBtnTxt,
+                      voiceEnabled && { color: '#FFFFFF' },
+                    ]}
+                  >
+                    {voiceEnabled ? '🔊 음성 ON' : '🔇 음성 OFF'}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={styles.sbActionBtn}
+                  onPress={() => setShowVoiceSettingsModal(true)}
+                >
+                  <Text style={styles.sbActionBtnTxt}>⚙️ 음성설정</Text>
+                </TouchableOpacity>
+              </>
+            )}
+
             <TouchableOpacity style={styles.sbActionBtn} onPress={handleToggleScoreboardTheme}>
               <Text style={styles.sbActionBtnTxt}>
                 {scoreboardDark ? '☀️ 라이트' : '🌙 다크'}
@@ -2081,6 +2544,26 @@ export default function TableBoardScreen({
               </TouchableOpacity>
             )}
           </View>
+        </View>
+      )}
+
+      {/* ========================================================= */}
+      {/* 실시간 음성 호출 대형 강조 배너 (음성 송출 중 자동 표시) */}
+      {/* ========================================================= */}
+      {activeVoiceBanner && (
+        <View style={styles.voiceLiveBanner}>
+          <View style={styles.voiceLiveBadge}>
+            <Text style={styles.voiceLiveBadgeTxt}>
+              {activeVoiceBanner.isRecall ? '🔊 재호출 중' : '🔊 음성 호출 중'}
+            </Text>
+          </View>
+          <Text style={styles.voiceLiveTable}>{activeVoiceBanner.tableLabel}</Text>
+          {Boolean(activeVoiceBanner.stageText) && (
+            <Text style={styles.voiceLiveStage}>[{activeVoiceBanner.stageText}]</Text>
+          )}
+          <Text style={styles.voiceLiveMatch} numberOfLines={2}>
+            {activeVoiceBanner.sideAText}  VS  {activeVoiceBanner.sideBText}
+          </Text>
         </View>
       )}
 
@@ -2167,6 +2650,27 @@ export default function TableBoardScreen({
               >
                 <Text style={styles.toolBtnSubTxt}>🖨️ 진행표 인쇄</Text>
               </TouchableOpacity>
+              {Platform.OS === 'web' && (
+                <>
+                  <TouchableOpacity
+                    style={[
+                      styles.toolBtnSub,
+                      voiceEnabled && { backgroundColor: '#DCFCE7', borderColor: '#22C55E' },
+                    ]}
+                    onPress={handleToggleVoiceEnabled}
+                  >
+                    <Text style={[styles.toolBtnSubTxt, voiceEnabled && { color: '#15803D', fontWeight: '800' }]}>
+                      {voiceEnabled ? '🔊 음성 ON' : '🔇 음성 OFF'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.toolBtnSub}
+                    onPress={() => setShowVoiceSettingsModal(true)}
+                  >
+                    <Text style={styles.toolBtnSubTxt}>⚙️ 음성</Text>
+                  </TouchableOpacity>
+                </>
+              )}
               {(onOpenScoreboardWindow || onToggleScoreboardMode) && (
                 <TouchableOpacity
                   style={styles.scoreboardBtn}
@@ -2573,17 +3077,30 @@ export default function TableBoardScreen({
                       </Text>
                       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 }}>
                         {selectedCellObj.cell.status === TABLE_STATUS.CALLING && (
-                          <TouchableOpacity
-                            style={[styles.primarySmallBtn, { backgroundColor: '#EA580C' }]}
-                            onPress={() =>
-                              handleOneClickStartMatch(
-                                selectedCellObj.floorObj.floor,
-                                selectedCellObj.cell.cellId
-                              )
-                            }
-                          >
-                            <Text style={styles.primarySmallTxt}>▶ 경기 시작 (1클릭)</Text>
-                          </TouchableOpacity>
+                          <>
+                            <TouchableOpacity
+                              style={[styles.primarySmallBtn, { backgroundColor: '#EA580C' }]}
+                              onPress={() =>
+                                handleOneClickStartMatch(
+                                  selectedCellObj.floorObj.floor,
+                                  selectedCellObj.cell.cellId
+                                )
+                              }
+                            >
+                              <Text style={styles.primarySmallTxt}>▶ 경기 시작 (1클릭)</Text>
+                            </TouchableOpacity>
+                            <TouchableOpacity
+                              style={[styles.primarySmallBtn, { backgroundColor: '#D97706' }]}
+                              onPress={() =>
+                                handleRecallTable(
+                                  selectedCellObj.floorObj.floor,
+                                  selectedCellObj.cell.cellId
+                                )
+                              }
+                            >
+                              <Text style={styles.primarySmallTxt}>📢 음성 재호출</Text>
+                            </TouchableOpacity>
+                          </>
                         )}
                         <TouchableOpacity
                           style={[styles.primarySmallBtn, { backgroundColor: '#059669' }]}
@@ -3427,6 +3944,300 @@ export default function TableBoardScreen({
           </View>
         </Modal>
       )}
+
+      {/* ========================================================= */}
+      {/* 모달 7: 전광판 음성 호출 설정 (성별 · 호칭 · 동호회/팀원 · 속도 · 반복 · 테스트) */}
+      {/* ========================================================= */}
+      {showVoiceSettingsModal && (
+        <Modal
+          visible={true}
+          transparent
+          animationType="fade"
+          onRequestClose={() => setShowVoiceSettingsModal(false)}
+        >
+          <View style={styles.modalBg}>
+            <View style={[styles.modalCard, { maxWidth: 540 }]}>
+              <View style={styles.modalHeader}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.modalTitle}>🔊 전광판 음성 호출 설정</Text>
+                  <Text style={styles.modalSub}>
+                    현재 선택된 구장 탭({floorViewTab === 'all' ? '전체 구장' : (floors.find((f) => String(f.floor) === String(floorViewTab))?.name || `${floorViewTab}구장`)})의 호출을 실시간 음성 방송합니다.
+                  </Text>
+                </View>
+                <TouchableOpacity onPress={() => setShowVoiceSettingsModal(false)}>
+                  <Text style={{ fontSize: 18, fontWeight: '800', color: '#64748B' }}>✕</Text>
+                </TouchableOpacity>
+              </View>
+
+              <ScrollView style={{ maxHeight: 490 }}>
+                {/* 1. 목소리 성별 선택 (여자 / 남자 / 기본) */}
+                <Text style={styles.fieldLbl}>1. 목소리 성별 선택</Text>
+                <View style={{ flexDirection: 'row', gap: 6, marginBottom: 8 }}>
+                  {[
+                    { k: 'female', l: '👩 여자 목소리' },
+                    { k: 'male', l: '👨 남자 목소리' },
+                    { k: 'default', l: '🤖 기본' },
+                  ].map((opt) => {
+                    const active = voiceSettings.gender === opt.k && !voiceSettings.voiceURI;
+                    return (
+                      <TouchableOpacity
+                        key={`vg-${opt.k}`}
+                        style={[styles.voiceOptBtn, active && styles.voiceOptBtnOn]}
+                        onPress={() => updateVoiceSetting({ gender: opt.k, voiceURI: '' })}
+                      >
+                        <Text style={[styles.voiceOptTxt, active && styles.voiceOptTxtOn]}>{opt.l}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+                {(() => {
+                  const resolved = resolveKoreanVoiceAndPitch(voiceSettings);
+                  return (
+                    <Text style={{ fontSize: 11.5, color: '#475569', marginBottom: 10 }}>
+                      적용 음성: <Text style={{ fontWeight: '800', color: '#1D4ED8' }}>{resolved.label}</Text>
+                      {resolved.isPitchSimulatedMale
+                        ? ' (기기에 한국어 남성 음성이 없어 저음 보정 모드로 재생됩니다)'
+                        : ''}
+                    </Text>
+                  );
+                })()}
+
+                {/* 설치된 한국어 시스템 음성이 2개 이상이면 직접 선택 옵션도 제공 */}
+                {koreanVoices.length > 1 && (
+                  <View style={{ marginBottom: 12 }}>
+                    <Text style={styles.fieldLbl}>설치된 한국어 음성 직접 선택 (선택 사항)</Text>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 5 }}>
+                      <TouchableOpacity
+                        style={[styles.miniEditChip, !voiceSettings.voiceURI && styles.miniEditChipOn]}
+                        onPress={() => updateVoiceSetting({ voiceURI: '' })}
+                      >
+                        <Text style={[styles.miniEditChipTxt, !voiceSettings.voiceURI && { color: '#FFF' }]}>
+                          성별 자동 선택
+                        </Text>
+                      </TouchableOpacity>
+                      {koreanVoices.map((kv) => {
+                        const active = voiceSettings.voiceURI === kv.voiceURI;
+                        return (
+                          <TouchableOpacity
+                            key={kv.voiceURI}
+                            style={[styles.miniEditChip, active && styles.miniEditChipOn]}
+                            onPress={() => updateVoiceSetting({ voiceURI: kv.voiceURI })}
+                          >
+                            <Text style={[styles.miniEditChipTxt, active && { color: '#FFF' }]}>
+                              {kv.detectedGender === 'male' ? '👨 ' : kv.detectedGender === 'female' ? '👩 ' : ''}
+                              {kv.name}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                )}
+
+                {/* 2. 이름 뒤 호칭 선택 ('선수' vs '님') */}
+                <Text style={styles.fieldLbl}>2. 선수 이름 뒤 호칭 선택</Text>
+                <View style={{ flexDirection: 'row', gap: 6, marginBottom: 12 }}>
+                  {[
+                    { k: '선수', l: '🏓 ~ 선수 (예: 홍길동 선수)' },
+                    { k: '님', l: '🙂 ~ 님 (예: 홍길동 님)' },
+                  ].map((opt) => {
+                    const active = (voiceSettings.honorific || '선수') === opt.k;
+                    return (
+                      <TouchableOpacity
+                        key={`vh-${opt.k}`}
+                        style={[styles.voiceOptBtn, active && styles.voiceOptBtnOn]}
+                        onPress={() => updateVoiceSetting({ honorific: opt.k })}
+                      >
+                        <Text style={[styles.voiceOptTxt, active && styles.voiceOptTxtOn]}>{opt.l}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                {/* 3. 호출 정보 포함 옵션 (동호회 / 단체전 선수명 / 차임벨) */}
+                <Text style={styles.fieldLbl}>3. 호출 멘트 포함 정보</Text>
+                <View style={styles.voiceSwitchBox}>
+                  <View style={styles.voiceSwitchRow}>
+                    <Text style={styles.voiceSwitchLbl}>개인전: 동호회 + 선수 이름 호출</Text>
+                    <Switch
+                      value={voiceSettings.includeClub !== false}
+                      onValueChange={(v) => updateVoiceSetting({ includeClub: v })}
+                    />
+                  </View>
+                  <View style={styles.voiceSwitchRow}>
+                    <Text style={styles.voiceSwitchLbl}>단체전: 팀명 + 소속 선수 이름 호출</Text>
+                    <Switch
+                      value={voiceSettings.includeTeamMembers !== false}
+                      onValueChange={(v) => updateVoiceSetting({ includeTeamMembers: v })}
+                    />
+                  </View>
+                  <View style={[styles.voiceSwitchRow, { borderBottomWidth: 0 }]}>
+                    <Text style={styles.voiceSwitchLbl}>안내 차임벨 (&quot;딩-동&quot;) 선행 송출</Text>
+                    <Switch
+                      value={voiceSettings.chime !== false}
+                      onValueChange={(v) => updateVoiceSetting({ chime: v })}
+                    />
+                  </View>
+                </View>
+
+                {/* 4. 음성 속도 / 반복 / 미입장 자동 재호출 */}
+                <Text style={styles.fieldLbl}>4. 음성 속도</Text>
+                <View style={{ flexDirection: 'row', gap: 6, marginBottom: 12 }}>
+                  {[
+                    { k: 0.85, l: '천천히 (0.85x)' },
+                    { k: 0.96, l: '보통 (1.0x)' },
+                    { k: 1.12, l: '빠르게 (1.15x)' },
+                  ].map((opt) => {
+                    const active = Math.abs(Number(voiceSettings.rate || 0.96) - opt.k) < 0.05;
+                    return (
+                      <TouchableOpacity
+                        key={`vr-${opt.k}`}
+                        style={[styles.voiceOptBtn, active && styles.voiceOptBtnOn]}
+                        onPress={() => updateVoiceSetting({ rate: opt.k })}
+                      >
+                        <Text style={[styles.voiceOptTxt, active && styles.voiceOptTxtOn]}>{opt.l}</Text>
+                      </TouchableOpacity>
+                    );
+                  })}
+                </View>
+
+                <View style={{ flexDirection: 'row', gap: 10, marginBottom: 12 }}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.fieldLbl}>5. 반복 방송</Text>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      {[
+                        { k: 1, l: '1회' },
+                        { k: 2, l: '2회 반복' },
+                      ].map((opt) => {
+                        const active = Number(voiceSettings.repeatCount || 1) === opt.k;
+                        return (
+                          <TouchableOpacity
+                            key={`vrep-${opt.k}`}
+                            style={[styles.voiceOptBtn, active && styles.voiceOptBtnOn]}
+                            onPress={() => updateVoiceSetting({ repeatCount: opt.k })}
+                          >
+                            <Text style={[styles.voiceOptTxt, active && styles.voiceOptTxtOn]}>{opt.l}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.fieldLbl}>6. 미입장 자동 재호출</Text>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      {[
+                        { k: 0, l: '끄기' },
+                        { k: 3, l: '3분 후 1회' },
+                      ].map((opt) => {
+                        const active = Number(voiceSettings.autoRecallMinutes || 0) === opt.k;
+                        return (
+                          <TouchableOpacity
+                            key={`var-${opt.k}`}
+                            style={[styles.voiceOptBtn, active && styles.voiceOptBtnOn]}
+                            onPress={() => updateVoiceSetting({ autoRecallMinutes: opt.k })}
+                          >
+                            <Text style={[styles.voiceOptTxt, active && styles.voiceOptTxtOn]}>{opt.l}</Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  </View>
+                </View>
+
+                {/* 테스트 방송 미리듣기 버튼 */}
+                <Text style={styles.fieldLbl}>7. 스피커 테스트 방송 (현재 설정 즉시 미리듣기)</Text>
+                <View style={{ flexDirection: 'row', gap: 8, marginBottom: 8 }}>
+                  <TouchableOpacity
+                    style={[styles.primarySmallBtn, { flex: 1, backgroundColor: '#0F766E', paddingVertical: 10 }]}
+                    onPress={() => {
+                      unlockAudioEngine();
+                      const sampleCall = {
+                        id: `test_ind_${Date.now()}`,
+                        floor: 1,
+                        floorName: floors[0]?.name || '주경기장',
+                        tableLabel: '4번',
+                        phase: 'ind_league',
+                        groupName: '4조',
+                        sideA: '오유진(7)',
+                        sideB: '송유정(8)',
+                      };
+                      const txt = buildVoiceAnnouncementText({
+                        call: sampleCall,
+                        settings: voiceSettings,
+                        hasTwoFloors,
+                        clubA: '가온탁구장',
+                        clubB: '미르탁구클럽',
+                      });
+                      voiceQueue.clear();
+                      voiceQueue.enqueue({
+                        id: sampleCall.id,
+                        text: txt,
+                        settings: voiceSettings,
+                        banner: {
+                          tableLabel: `${hasTwoFloors ? `${sampleCall.floorName} ` : ''}4번`,
+                          stageText: '개인 예선 · 4조 (테스트)',
+                          sideAText: voiceSettings.includeClub !== false ? '[가온탁구장] 오유진' : '오유진',
+                          sideBText: voiceSettings.includeClub !== false ? '[미르탁구클럽] 송유정' : '송유정',
+                          spokenText: txt,
+                          isRecall: false,
+                        },
+                      });
+                    }}
+                  >
+                    <Text style={styles.primarySmallTxt}>▶ 개인전 테스트</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.primarySmallBtn, { flex: 1, backgroundColor: '#1E3A8A', paddingVertical: 10 }]}
+                    onPress={() => {
+                      unlockAudioEngine();
+                      const sampleCall = {
+                        id: `test_team_${Date.now()}`,
+                        floor: 1,
+                        floorName: floors[0]?.name || '주경기장',
+                        tableLabel: '7·8번',
+                        phase: 'team_league',
+                        groupName: '2조',
+                        sideA: '단체1팀',
+                        sideB: '단체9팀',
+                      };
+                      const txt = buildVoiceAnnouncementText({
+                        call: sampleCall,
+                        settings: voiceSettings,
+                        hasTwoFloors,
+                        membersA: ['김태민', '박상일', '신사임당'],
+                        membersB: ['이영희', '최민수', '정하늘'],
+                      });
+                      voiceQueue.clear();
+                      voiceQueue.enqueue({
+                        id: sampleCall.id,
+                        text: txt,
+                        settings: voiceSettings,
+                        banner: {
+                          tableLabel: `${hasTwoFloors ? `${sampleCall.floorName} ` : ''}7·8번`,
+                          stageText: '단체 예선 · 2조 (테스트)',
+                          sideAText: '단체1팀 (김태민·박상일·신사임당)',
+                          sideBText: '단체9팀 (이영희·최민수·정하늘)',
+                          spokenText: txt,
+                          isRecall: false,
+                        },
+                      });
+                    }}
+                  >
+                    <Text style={styles.primarySmallTxt}>▶ 단체전 테스트</Text>
+                  </TouchableOpacity>
+                </View>
+
+                <TouchableOpacity
+                  style={[styles.graySmallBtn, { paddingVertical: 11, marginTop: 4 }]}
+                  onPress={() => setShowVoiceSettingsModal(false)}
+                >
+                  <Text style={styles.graySmallTxt}>설정 완료 · 닫기</Text>
+                </TouchableOpacity>
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
+      )}
     </View>
   );
 }
@@ -3998,4 +4809,21 @@ const styles = StyleSheet.create({
   priorityOptTxt: { fontSize: 13, fontWeight: '700', color: '#334155' },
 
   presetItemRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 10, paddingHorizontal: 10, borderRadius: 8, borderWidth: 1, borderColor: '#E2E8F0', backgroundColor: '#F8FAFC', marginBottom: 6 },
+  teamMemberSubLine: { fontSize: 10, fontWeight: '600', color: '#475569', textAlign: 'center', marginTop: 1 },
+  teamMemberSubLineScoreboard: { fontSize: 11.5, fontWeight: '700', color: '#1E40AF', marginTop: 2 },
+  oneClickRecallBtn: { backgroundColor: '#FEF3C7', borderWidth: 1, borderColor: '#F59E0B', paddingVertical: 5, paddingHorizontal: 7, borderRadius: 7, alignItems: 'center', justifyContent: 'center' },
+  oneClickRecallTxt: { color: '#B45309', fontSize: 10.5, fontWeight: '800' },
+  voiceLiveBanner: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 10, backgroundColor: '#EA580C', borderBottomWidth: 2, borderColor: '#FDE047', paddingVertical: 11, paddingHorizontal: 16 },
+  voiceLiveBadge: { backgroundColor: '#7C2D12', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 999 },
+  voiceLiveBadgeTxt: { color: '#FDE047', fontSize: 12, fontWeight: '900' },
+  voiceLiveTable: { color: '#FFFFFF', fontSize: 17, fontWeight: '900' },
+  voiceLiveStage: { color: '#FFEDD5', fontSize: 13.5, fontWeight: '800' },
+  voiceLiveMatch: { color: '#FFFFFF', fontSize: 15.5, fontWeight: '900', flex: 1, minWidth: 200 },
+  voiceOptBtn: { flex: 1, paddingVertical: 9, paddingHorizontal: 8, borderRadius: 9, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC', alignItems: 'center' },
+  voiceOptBtnOn: { backgroundColor: '#1D4ED8', borderColor: '#1D4ED8' },
+  voiceOptTxt: { fontSize: 12, fontWeight: '700', color: '#334155', textAlign: 'center' },
+  voiceOptTxtOn: { color: '#FFFFFF', fontWeight: '800' },
+  voiceSwitchBox: { backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, paddingHorizontal: 12, marginBottom: 12 },
+  voiceSwitchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 9, borderBottomWidth: 1, borderColor: '#E2E8F0' },
+  voiceSwitchLbl: { fontSize: 12.5, fontWeight: '700', color: '#1E293B', flex: 1, paddingRight: 8 },
 });

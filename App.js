@@ -380,12 +380,16 @@ export default function App() {
       activeTourneyTab === 'operation');
 
   useEffect(() => {
-    if (standaloneScoreboard) return;
     const dbRef = doc(db, 'global', 'playerDb');
 
-    // 일반 관전자는 로그인 모달을 열거나 PIN 인증이 필요할 때만 1회 조회(getDoc)
+    // 전광판 전용 새 창 또는 테이블 현황판 진입 시에도 개인전 동호회 음성 호출용으로 1회만 가볍게 조회(getDoc)
     if (!needsLivePlayerDb) {
-      if (!loginModalVisible && !isPlayerScorer) return;
+      const needsOneTimeLookup =
+        standaloneScoreboard ||
+        activeTourneyTab === 'tableBoard' ||
+        loginModalVisible ||
+        isPlayerScorer;
+      if (!needsOneTimeLookup) return;
       let cancelled = false;
       getDoc(dbRef)
         .then((snap) => {
@@ -419,7 +423,7 @@ export default function App() {
       }
     );
     return () => unsub();
-  }, [needsLivePlayerDb, loginModalVisible, isPlayerScorer, standaloneScoreboard]);
+  }, [needsLivePlayerDb, loginModalVisible, isPlayerScorer, standaloneScoreboard, activeTourneyTab]);
 
   const saveGlobalPlayers = useCallback(
     async (nextPlayersOrUpdater) => {
@@ -2751,6 +2755,7 @@ export default function App() {
             db={db}
             tournament={activeTournament}
             groupAssignmentsMap={groupAssignmentsMap}
+            playerDB={globalPlayers}
             isAdmin={false}
             isStaffScorer={false}
             actorName="전광판"
@@ -3961,6 +3966,7 @@ export default function App() {
             db={db}
             tournament={activeTournament}
             groupAssignmentsMap={groupAssignmentsMap}
+            playerDB={globalPlayers}
             isAdmin={isAdmin}
             isStaffScorer={isStaffScorer}
             actorName={scorerDisplayName || userProfileName || '운영자'}
