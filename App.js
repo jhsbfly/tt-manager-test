@@ -3296,8 +3296,8 @@ export default function App() {
                         </View>
                       </View>
 
-                      {/* 우측 주요 액션 버튼 (운영자: 개설/DB, 비로그인 관전자: 참가선수 로그인 안내) */}
-                      {isAdmin ? (
+                      {/* 우측 주요 액션 버튼 (운영자 전용: 대회 개설 / 공용 선수 DB) */}
+                      {isAdmin && (
                         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                           <TouchableOpacity
                             style={{
@@ -3333,23 +3333,7 @@ export default function App() {
                             </Text>
                           </TouchableOpacity>
                         </View>
-                      ) : !currentUser && !isPlayerScorer ? (
-                        <TouchableOpacity
-                          style={{
-                            backgroundColor: 'rgba(16, 185, 129, 0.2)',
-                            borderWidth: 1,
-                            borderColor: 'rgba(52, 211, 153, 0.5)',
-                            paddingVertical: 10,
-                            paddingHorizontal: 14,
-                            borderRadius: 12
-                          }}
-                          onPress={() => openLoginModal('player')}
-                        >
-                          <Text style={{ color: '#A7F3D0', fontSize: 12.5, fontWeight: '800' }}>
-                            {t('playerQuickLoginBtn')}
-                          </Text>
-                        </TouchableOpacity>
-                      ) : null}
+                      )}
                     </View>
                   </View>
 

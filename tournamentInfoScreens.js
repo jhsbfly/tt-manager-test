@@ -75,7 +75,7 @@ export function TournamentTopNavBar({
   isEnhancedTournament,
   enableTableBoard
 }) {
-  const { t } = useContext(TranslationContext);
+  const { t, lang } = useContext(TranslationContext);
   const { width: winWidth } = useWindowDimensions();
   const isWideNav = winWidth >= 780;
   const authCtx = useContext(AuthContext) || {};
@@ -99,21 +99,28 @@ export function TournamentTopNavBar({
     return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
   };
 
+  const isEn = lang === 'en';
   const tabs = [
-    { key: 'overview', icon: '🏠', label: t('navOverview') },
+    { key: 'overview', icon: '🏠', label: t('navOverview'), shortLabel: isEn ? 'Home' : '메인', badgeCount: 0 },
     {
       key: 'registration',
       icon: '✍️',
       label:
         !closed && pendingCount > 0
           ? t('navRegistrationPending', { count: pendingCount })
-          : t('navRegistration')
+          : t('navRegistration'),
+      shortLabel: isEn ? 'Reg' : '신청·조회',
+      badgeCount: !closed && pendingCount > 0 ? pendingCount : 0
     },
-    ...(isAdmin && isEnhanced && !closed ? [{ key: 'operation', icon: '🧩', label: t('navOperation') }] : []),
-    { key: 'bracketOverview', icon: '📊', label: t('navBracketOverview') },
-    { key: 'play', icon: '🏓', label: t('navPlay') },
-    ...(hasTableBoard ? [{ key: 'tableBoard', icon: '📋', label: t('navTableBoard') }] : []),
-    { key: 'results', icon: '🏆', label: t('navResults') }
+    ...(isAdmin && isEnhanced && !closed
+      ? [{ key: 'operation', icon: '🧩', label: t('navOperation'), shortLabel: isEn ? 'Setup' : '구조·매칭', badgeCount: 0 }]
+      : []),
+    { key: 'bracketOverview', icon: '📊', label: t('navBracketOverview'), shortLabel: isEn ? 'Draws' : '대진현황', badgeCount: 0 },
+    { key: 'play', icon: '🏓', label: t('navPlay'), shortLabel: isEn ? 'Play' : '대회보기', badgeCount: 0 },
+    ...(hasTableBoard
+      ? [{ key: 'tableBoard', icon: '📋', label: t('navTableBoard'), shortLabel: isEn ? 'Tables' : '테이블', badgeCount: 0 }]
+      : []),
+    { key: 'results', icon: '🏆', label: t('navResults'), shortLabel: isEn ? 'Results' : '결과', badgeCount: 0 }
   ];
 
   return (
@@ -211,51 +218,84 @@ export function TournamentTopNavBar({
           )}
         </View>
 
-        {/* 반응형 가로 스크롤 + 세그먼트 탭 바 (모바일 7개 탭 잘림 완전 방지) */}
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={{ marginHorizontal: 12, marginBottom: 8 }}
-          contentContainerStyle={{
-            flexGrow: 1,
+        {/* 반응형 균등 배치 세그먼트 탭 바 (모바일: 좌우 균등 아이콘+라벨 세로 배치 / PC: 가로 1줄 균등 배치) */}
+        <View
+          style={{
+            marginHorizontal: isWideNav ? 12 : 10,
+            marginBottom: 8,
             flexDirection: 'row',
+            alignItems: 'stretch',
             backgroundColor: '#EEF2F7',
             padding: 4,
             borderRadius: 13,
             borderWidth: 1,
             borderColor: '#E2E8F0',
-            gap: 4
+            gap: isWideNav ? 4 : 3
           }}
         >
           {tabs.map((tab) => {
             const isActive = activeTab === tab.key;
+            const mobileFontSize = tabs.length >= 7 && winWidth < 400 ? 9.5 : 10.5;
             return (
               <TouchableOpacity
                 key={tab.key}
+                activeOpacity={0.8}
                 style={[
                   styles.topNavTab,
                   {
-                    flex: isWideNav ? 1 : 0,
-                    paddingHorizontal: isWideNav ? 8 : 13,
-                    paddingVertical: 8.5,
-                    flexDirection: 'row',
-                    gap: 4
+                    flex: 1,
+                    minWidth: 0,
+                    position: 'relative',
+                    flexDirection: isWideNav ? 'row' : 'column',
+                    paddingHorizontal: isWideNav ? 8 : 2,
+                    paddingVertical: isWideNav ? 9 : 7,
+                    gap: isWideNav ? 5 : 3
                   },
                   isActive && styles.topNavTabActive
                 ]}
                 onPress={() => onSelectTab(tab.key)}
               >
-                <Text style={{ fontSize: 12 }}>{tab.icon}</Text>
+                <Text style={{ fontSize: isWideNav ? 13 : 16, lineHeight: isWideNav ? 16 : 19 }}>
+                  {tab.icon}
+                </Text>
                 <Text
                   numberOfLines={1}
-                  style={[styles.topNavTabText, { fontSize: 12.5 }, isActive && styles.topNavTabTextActive]}
+                  style={[
+                    styles.topNavTabText,
+                    {
+                      fontSize: isWideNav ? 12.5 : mobileFontSize,
+                      fontWeight: isActive ? '800' : '700',
+                      letterSpacing: isWideNav ? 0 : -0.3
+                    },
+                    isActive && styles.topNavTabTextActive
+                  ]}
                 >
-                  {tab.label}
+                  {isWideNav ? tab.label : tab.shortLabel}
                 </Text>
+                {!isWideNav && tab.badgeCount > 0 && (
+                  <View
+                    style={{
+                      position: 'absolute',
+                      top: 2,
+                      right: 3,
+                      backgroundColor: '#DC2626',
+                      borderRadius: 999,
+                      minWidth: 15,
+                      height: 15,
+                      paddingHorizontal: 3.5,
+                      alignItems: 'center',
+                      justifyContent: 'center'
+                    }}
+                  >
+                    <Text style={{ fontSize: 9, fontWeight: '800', color: '#FFFFFF' }}>
+                      {tab.badgeCount > 99 ? '99+' : tab.badgeCount}
+                    </Text>
+                  </View>
+                )}
               </TouchableOpacity>
             );
           })}
-        </ScrollView>
+        </View>
       </View>
 
       {/* v10-1 최적화: 관전자 전용 수동 새로고침(getDoc) & 실시간 ON/OFF 절감 바 */}
