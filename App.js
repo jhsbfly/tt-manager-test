@@ -232,6 +232,7 @@ export default function App() {
   // '대회보기(play)' 내부 화면: 'hub' | 'teamDivision' | 'league' | 'tournament' | 'playerDb' | 'manual'
   const [playSubView, setPlaySubView] = useState('hub');
   const [playMenuCollapsed, setPlayMenuCollapsed] = useState(false); // 기본: 펼침, 대회보기 원터치 감추기/펼치기
+  const [tableMenuCollapsed, setTableMenuCollapsed] = useState(false); // 기본: 펼침, 테이블 현황 원터치 감추기/펼치기
   const [tableBoardScoreboardMode, setTableBoardScoreboardMode] = useState(
     initialScoreboardLaunch.isStandalone
   );
@@ -3733,6 +3734,7 @@ export default function App() {
       }
       if (nextTab !== 'tableBoard') {
         setTableBoardScoreboardMode(false);
+        setTableMenuCollapsed(false);
       }
       if (nextTab === 'play') {
         // v10-3: 단체전·오픈 대회는 대회보기 클릭 시 편성된 부서 통합 화면으로 바로 직행
@@ -3745,6 +3747,7 @@ export default function App() {
       setActiveTourneyTab('overview');
       setPlaySubView('hub');
       setPlayMenuCollapsed(false);
+      setTableMenuCollapsed(false);
       setTableBoardScoreboardMode(false);
     };
 
@@ -3951,7 +3954,7 @@ export default function App() {
     ) {
       return (
         <View style={styles.screenContainer}>
-          {!tableBoardScoreboardMode && (
+          {!tableBoardScoreboardMode && !tableMenuCollapsed && (
             <TournamentTopNavBar
               activeTab="tableBoard"
               onSelectTab={handleSelectTopTab}
@@ -3974,6 +3977,8 @@ export default function App() {
             lastTourneySyncAt={lastTourneySyncAt}
             scoreboardMode={tableBoardScoreboardMode}
             standaloneScoreboard={false}
+            menuCollapsed={tableMenuCollapsed}
+            onToggleMenuCollapsed={() => setTableMenuCollapsed((v) => !v)}
             onOpenScoreboardWindow={handleOpenScoreboardWindow}
             onToggleScoreboardMode={() => setTableBoardScoreboardMode((v) => !v)}
           />

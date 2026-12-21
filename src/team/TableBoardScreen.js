@@ -162,6 +162,8 @@ export default function TableBoardScreen({
   scoreboardMode = false,
   standaloneScoreboard = false,
   initialFloorTab = 'all',
+  menuCollapsed = false,
+  onToggleMenuCollapsed = null,
   onOpenScoreboardWindow = null,
   onToggleScoreboardMode = null,
 }) {
@@ -2612,9 +2614,61 @@ export default function TableBoardScreen({
       )}
 
       {/* ========================================================= */}
-      {/* 상단 현황 요약 & 검색 · 운영 툴바 (전광판 모드에서는 숨김) */}
+      {/* 원터치 집중 모드: 메뉴 감추기 시 초슬림 1줄 헤더 바 */}
       {/* ========================================================= */}
-      {!scoreboardMode && (
+      {!scoreboardMode && menuCollapsed && (
+        <View style={styles.compactMenuBar}>
+          <View style={styles.compactMenuLeft}>
+            <Text style={styles.compactMenuTitle} numberOfLines={1}>
+              🏓 {tournament?.name || '테이블 현황'}
+            </Text>
+            <Text style={styles.compactMenuStat}>
+              진행 {summaryStats.playing} · 호출 {summaryStats.calling}
+            </Text>
+          </View>
+
+          <View style={styles.compactMenuRight}>
+            {hasTwoFloors && (
+              <View style={styles.compactFloorGroup}>
+                <TouchableOpacity
+                  style={[styles.compactFloorBtn, floorViewTab === 'all' && styles.compactFloorBtnOn]}
+                  onPress={() => setFloorViewTab('all')}
+                >
+                  <Text style={[styles.compactFloorTxt, floorViewTab === 'all' && styles.compactFloorTxtOn]}>
+                    전체
+                  </Text>
+                </TouchableOpacity>
+                {floors.map((fl) => {
+                  const active = String(floorViewTab) === String(fl.floor);
+                  const shortHall = (fl.name || (fl.floor === 1 ? '주경기장' : '보조구장')).slice(0, 4);
+                  return (
+                    <TouchableOpacity
+                      key={`cftab-${fl.floor}`}
+                      style={[styles.compactFloorBtn, active && styles.compactFloorBtnOn]}
+                      onPress={() => setFloorViewTab(String(fl.floor))}
+                    >
+                      <Text style={[styles.compactFloorTxt, active && styles.compactFloorTxtOn]}>
+                        {shortHall}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            )}
+
+            {onToggleMenuCollapsed && (
+              <TouchableOpacity style={styles.menuExpandBtn} onPress={onToggleMenuCollapsed}>
+                <Text style={styles.menuExpandTxt}>☰ 메뉴 펼치기 ▼</Text>
+              </TouchableOpacity>
+            )}
+          </View>
+        </View>
+      )}
+
+      {/* ========================================================= */}
+      {/* 상단 현황 요약 & 검색 · 운영 툴바 (전광판·메뉴 감추기 모드에서는 숨김) */}
+      {/* ========================================================= */}
+      {!scoreboardMode && !menuCollapsed && (
         <View style={styles.topControlBox}>
           {/* 1행: 현황 배지 + 전광판/대기목록 버튼 */}
           <View style={styles.topRow}>
@@ -2708,6 +2762,14 @@ export default function TableBoardScreen({
                       ? '📺 전광판 (새 창)'
                       : '📺 전광판'}
                   </Text>
+                </TouchableOpacity>
+              )}
+              {onToggleMenuCollapsed && (
+                <TouchableOpacity
+                  style={styles.menuCollapseBtn}
+                  onPress={onToggleMenuCollapsed}
+                >
+                  <Text style={styles.menuCollapseTxt}>▲ 메뉴 감추기</Text>
                 </TouchableOpacity>
               )}
             </View>
@@ -4919,4 +4981,67 @@ const styles = StyleSheet.create({
   voiceSwitchBox: { backgroundColor: '#F8FAFC', borderWidth: 1, borderColor: '#E2E8F0', borderRadius: 10, paddingHorizontal: 12, marginBottom: 12 },
   voiceSwitchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 9, borderBottomWidth: 1, borderColor: '#E2E8F0' },
   voiceSwitchLbl: { fontSize: 12.5, fontWeight: '700', color: '#1E293B', flex: 1, paddingRight: 8 },
+  compactMenuBar: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    backgroundColor: '#0F172A',
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderColor: '#1E293B',
+  },
+  compactMenuLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  compactMenuTitle: { color: '#FFFFFF', fontSize: 13.5, fontWeight: '800', flexShrink: 1 },
+  compactMenuStat: {
+    color: '#93C5FD',
+    fontSize: 11.5,
+    fontWeight: '700',
+    backgroundColor: 'rgba(59,130,246,0.18)',
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+  },
+  compactMenuRight: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+    marginLeft: 'auto',
+  },
+  compactFloorGroup: {
+    flexDirection: 'row',
+    backgroundColor: '#1E293B',
+    borderRadius: 8,
+    padding: 2,
+    gap: 2,
+  },
+  compactFloorBtn: { paddingHorizontal: 7, paddingVertical: 4, borderRadius: 6 },
+  compactFloorBtnOn: { backgroundColor: '#2563EB' },
+  compactFloorTxt: { color: '#CBD5E1', fontSize: 11, fontWeight: '700' },
+  compactFloorTxtOn: { color: '#FFFFFF', fontWeight: '800' },
+  menuCollapseBtn: {
+    backgroundColor: '#E2E8F0',
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  menuCollapseTxt: { color: '#1E293B', fontSize: 11.5, fontWeight: '800' },
+  menuExpandBtn: {
+    backgroundColor: '#FACC15',
+    paddingHorizontal: 11,
+    paddingVertical: 6,
+    borderRadius: 999,
+  },
+  menuExpandTxt: { color: '#0F172A', fontSize: 11.5, fontWeight: '900' },
 });
