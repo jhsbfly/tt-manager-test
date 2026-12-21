@@ -5493,6 +5493,29 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
 // ==========================================
 // 🔄 화면 4: 리그전 (조별 예선) 편성 및 실시간 현황판
 // ==========================================
+// 3전2선승 / 5전3선승 등 한쪽에 2점 이상 입력되고 반대쪽이 비어 있으면 자동으로 0점 보정
+const resolveLeagueScorePair = (rawS1, rawS2) => {
+  let s1 = String(rawS1 ?? '').trim();
+  let s2 = String(rawS2 ?? '').trim();
+  if (s1 !== '') s1 = s1.replace(/^0+(\d)/, '$1');
+  if (s2 !== '') s2 = s2.replace(/^0+(\d)/, '$1');
+  const n1 = s1 !== '' ? parseInt(s1, 10) : NaN;
+  const n2 = s2 !== '' ? parseInt(s2, 10) : NaN;
+  if (s1 !== '' && s2 === '' && !Number.isNaN(n1) && n1 >= 2) {
+    s2 = '0';
+  } else if (s2 !== '' && s1 === '' && !Number.isNaN(n2) && n2 >= 2) {
+    s1 = '0';
+  }
+  const completed = s1 !== '' && s2 !== '';
+  return { s1, s2, completed };
+};
+
+const isLeagueMatchCompleted = (m) => {
+  if (!m || m.isVoid) return false;
+  if (m.completed) return true;
+  return resolveLeagueScorePair(m.s1, m.s2).completed;
+};
+
 const LeagueMatchCard = React.memo(({
   matchInfo,
   idx,
@@ -5508,18 +5531,20 @@ const LeagueMatchCard = React.memo(({
   tableStatus = ''
 }) => {
   const { t } = useContext(TranslationContext);
-  const [localS1, setLocalS1] = useState(matchInfo.s1);
-  const [localS2, setLocalS2] = useState(matchInfo.s2);
+  const initialPair = resolveLeagueScorePair(matchInfo.s1, matchInfo.s2);
+  const [localS1, setLocalS1] = useState(initialPair.s1);
+  const [localS2, setLocalS2] = useState(initialPair.s2);
   const debounceRef = useRef(null);
   const dirtyRef = useRef(false);
-  const latestScoresRef = useRef({ s1: matchInfo.s1, s2: matchInfo.s2 });
+  const latestScoresRef = useRef({ s1: initialPair.s1, s2: initialPair.s2 });
   const updateScoreRef = useRef(updateScore);
   updateScoreRef.current = updateScore;
 
   useEffect(() => {
-    setLocalS1(matchInfo.s1);
-    setLocalS2(matchInfo.s2);
-    latestScoresRef.current = { s1: matchInfo.s1, s2: matchInfo.s2 };
+    const resolved = resolveLeagueScorePair(matchInfo.s1, matchInfo.s2);
+    setLocalS1(resolved.s1);
+    setLocalS2(resolved.s2);
+    latestScoresRef.current = { s1: resolved.s1, s2: resolved.s2 };
     dirtyRef.current = false;
   }, [matchInfo.s1, matchInfo.s2]);
 
@@ -5531,78 +5556,73 @@ const LeagueMatchCard = React.memo(({
       }
       if (dirtyRef.current && canScore) {
         dirtyRef.current = false;
-        updateScoreRef.current(matchInfo.id, latestScoresRef.current.s1, latestScoresRef.current.s2);
+        const resolved = resolveLeagueScorePair(latestScoresRef.current.s1, latestScoresRef.current.s2);
+        updateScoreRef.current(matchInfo.id, resolved.s1, resolved.s2);
       }
     };
   }, [matchInfo.id, canScore]);
 
-  const scheduleDebouncedUpdate = (nextS1, nextS2) => {
+  const scheduleDebouncedUpdate = (nextS1, nextS2, delayMs = 450) => {
     latestScoresRef.current = { s1: nextS1, s2: nextS2 };
     dirtyRef.current = true;
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    // 한쪽만 입력 중일 때는 조기 완료·현황판 오호출을 막기 위해 양쪽 입력 또는 양쪽 비움 시에만 자동 저장
-    const bothFilled = String(nextS1 ?? '').trim() !== '' && String(nextS2 ?? '').trim() !== '';
-    const bothEmpty = String(nextS1 ?? '').trim() === '' && String(nextS2 ?? '').trim() === '';
-    if (!bothFilled && !bothEmpty) return;
+    // 양쪽 모두 입력, 양쪽 모두 비움, 또는 한쪽에 2점 이상 입력(반대쪽 자동 0점 보정) 시 자동 저장
+    const resolved = resolveLeagueScorePair(nextS1, nextS2);
+    const bothEmpty = resolved.s1 === '' && resolved.s2 === '';
+    if (!resolved.completed && !bothEmpty) return;
     debounceRef.current = setTimeout(() => {
       dirtyRef.current = false;
-      updateScoreRef.current(matchInfo.id, nextS1, nextS2);
-    }, 350);
+      if (resolved.s1 !== nextS1) setLocalS1(resolved.s1);
+      if (resolved.s2 !== nextS2) setLocalS2(resolved.s2);
+      latestScoresRef.current = { s1: resolved.s1, s2: resolved.s2 };
+      updateScoreRef.current(matchInfo.id, resolved.s1, resolved.s2);
+    }, delayMs);
   };
 
-  const handleBlur1 = () => {
+  const commitScoreOnBlur = (raw1, raw2) => {
     if (!canScore) return;
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    let val1 = localS1;
-    let val2 = localS2;
-    if (val1 === '' && val2 !== '') {
-      val1 = '0';
-      setLocalS1('0');
+    const resolved = resolveLeagueScorePair(raw1, raw2);
+    const bothEmpty = resolved.s1 === '' && resolved.s2 === '';
+    // 1점만 입력하고 상대 칸으로 이동하는 중에는 조기 완료를 막고 대기, 2점 이상 또는 양쪽 입력/초기화 시 즉시 반영
+    if (!resolved.completed && !bothEmpty) {
+      latestScoresRef.current = { s1: resolved.s1, s2: resolved.s2 };
+      return;
     }
-    latestScoresRef.current = { s1: val1, s2: val2 };
+    if (resolved.s1 !== raw1) setLocalS1(resolved.s1);
+    if (resolved.s2 !== raw2) setLocalS2(resolved.s2);
+    latestScoresRef.current = { s1: resolved.s1, s2: resolved.s2 };
     dirtyRef.current = false;
-    updateScore(matchInfo.id, val1, val2);
+    updateScore(matchInfo.id, resolved.s1, resolved.s2);
   };
 
-  const handleBlur2 = () => {
-    if (!canScore) return;
-    if (debounceRef.current) clearTimeout(debounceRef.current);
-    let val1 = localS1;
-    let val2 = localS2;
-    if (val2 === '' && val1 !== '') {
-      val2 = '0';
-      setLocalS2('0');
-    }
-    latestScoresRef.current = { s1: val1, s2: val2 };
-    dirtyRef.current = false;
-    updateScore(matchInfo.id, val1, val2);
-  };
+  const handleBlur1 = () => commitScoreOnBlur(localS1, localS2);
+  const handleBlur2 = () => commitScoreOnBlur(localS1, localS2);
 
   const adjustScore = (player, delta) => {
     if (!canScore) return;
-    if (debounceRef.current) clearTimeout(debounceRef.current);
+    let next1 = localS1;
+    let next2 = localS2;
     if (player === 1) {
       const current = parseInt(localS1 || '0', 10);
-      const next = Math.max(0, current + delta).toString();
-      setLocalS1(next);
-      latestScoresRef.current = { s1: next, s2: localS2 };
-      dirtyRef.current = false;
-      updateScore(matchInfo.id, next, localS2);
+      next1 = Math.max(0, current + delta).toString();
     } else {
       const current = parseInt(localS2 || '0', 10);
-      const next = Math.max(0, current + delta).toString();
-      setLocalS2(next);
-      latestScoresRef.current = { s1: localS1, s2: next };
-      dirtyRef.current = false;
-      updateScore(matchInfo.id, localS1, next);
+      next2 = Math.max(0, current + delta).toString();
     }
+    // 2점 이상 도달 시 반대쪽 미입력 칸을 즉시 '0'으로 표시하고 짧은 디바운스(450ms)로 일괄 저장
+    const resolved = resolveLeagueScorePair(next1, next2);
+    setLocalS1(resolved.s1);
+    setLocalS2(resolved.s2);
+    scheduleDebouncedUpdate(resolved.s1, resolved.s2, 450);
   };
 
+  const isEffectivelyCompleted = isLeagueMatchCompleted(matchInfo);
   const cardAccentColor = matchInfo.isVoid
     ? '#94A3B8'
     : isMyMatch
     ? '#2563EB'
-    : matchInfo.completed
+    : isEffectivelyCompleted
     ? '#10B981'
     : '#CBD5E1';
 
@@ -5614,7 +5634,7 @@ const LeagueMatchCard = React.memo(({
           borderLeftWidth: 4,
           borderLeftColor: cardAccentColor
         },
-        matchInfo.completed && !isMyMatch && { borderColor: '#A7F3D0', backgroundColor: '#FCFFFE' },
+        isEffectivelyCompleted && !isMyMatch && { borderColor: '#A7F3D0', backgroundColor: '#FCFFFE' },
         isMyMatch && { borderColor: '#2563EB', borderWidth: 1.5, borderLeftWidth: 4, backgroundColor: '#F8FAFF' },
         matchInfo.isVoid && { opacity: 0.55, backgroundColor: '#F1F5F9' }
       ]}
@@ -5669,7 +5689,7 @@ const LeagueMatchCard = React.memo(({
               </Text>
             </View>
           )}
-          {matchInfo.completed && !matchInfo.isVoid && (
+          {isEffectivelyCompleted && !matchInfo.isVoid && (
             <View style={{ backgroundColor: '#ECFDF5', borderWidth: 1, borderColor: '#A7F3D0', paddingVertical: 2, paddingHorizontal: 7, borderRadius: 999 }}>
               <Text style={{ fontSize: 10, fontWeight: '800', color: '#047857' }}>✓ 완료</Text>
             </View>
@@ -5710,7 +5730,7 @@ const LeagueMatchCard = React.memo(({
               </Text>
             </View>
           )}
-          {canManageLock && (matchInfo.completed || lockReason === 'manual' || lockReason === 'auto') && (
+          {canManageLock && (isEffectivelyCompleted || lockReason === 'manual' || lockReason === 'auto') && (
             <TouchableOpacity
               style={{
                 backgroundColor: lockReason === 'manual' || lockReason === 'auto' ? '#ECFDF5' : '#F8FAFC',
@@ -5772,11 +5792,12 @@ const LeagueMatchCard = React.memo(({
               maxLength={3}
               placeholder="0"
               placeholderTextColor="#CBD5E1"
+              selectTextOnFocus
               editable={canScore}
               value={localS1}
               onChangeText={(v) => {
                 if (!canScore) return;
-                const cleaned = v.replace(/[^0-9]/g, '');
+                const cleaned = v.replace(/[^0-9]/g, '').replace(/^0+(\d)/, '$1');
                 setLocalS1(cleaned);
                 scheduleDebouncedUpdate(cleaned, localS2);
               }}
@@ -5809,11 +5830,12 @@ const LeagueMatchCard = React.memo(({
               maxLength={3}
               placeholder="0"
               placeholderTextColor="#CBD5E1"
+              selectTextOnFocus
               editable={canScore}
               value={localS2}
               onChangeText={(v) => {
                 if (!canScore) return;
-                const cleaned = v.replace(/[^0-9]/g, '');
+                const cleaned = v.replace(/[^0-9]/g, '').replace(/^0+(\d)/, '$1');
                 setLocalS2(cleaned);
                 scheduleDebouncedUpdate(localS1, cleaned);
               }}
@@ -7877,9 +7899,10 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                         cellBg = '#F1F5F9';
                         scoreColor = '#94A3B8';
                         displayScore = '-';
-                      } else if (match?.completed) {
-                        const myRaw = match.p1 === rowPlayer ? match.s1 || '0' : match.s2 || '0';
-                        const oppRaw = match.p1 === rowPlayer ? match.s2 || '0' : match.s1 || '0';
+                      } else if (isLeagueMatchCompleted(match)) {
+                        const resolvedPair = resolveLeagueScorePair(match.s1, match.s2);
+                        const myRaw = match.p1 === rowPlayer ? (resolvedPair.s1 || '0') : (resolvedPair.s2 || '0');
+                        const oppRaw = match.p1 === rowPlayer ? (resolvedPair.s2 || '0') : (resolvedPair.s1 || '0');
                         const myNum = parseInt(myRaw, 10) || 0;
                         const oppNum = parseInt(oppRaw, 10) || 0;
                         displayScore = myRaw;
@@ -8112,7 +8135,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
                 (s.players || []).some((p) => normalizeName(p) === normalizeName(playerScorer.name));
               const activeGroupMatches = (s.matches || []).filter((m) => !m.isVoid);
               const isGroupDone =
-                activeGroupMatches.length > 0 && activeGroupMatches.every((m) => Boolean(m.completed));
+                activeGroupMatches.length > 0 && activeGroupMatches.every((m) => isLeagueMatchCompleted(m));
               return (
                 <TouchableOpacity
                   key={s.id}
@@ -8800,7 +8823,7 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
           {sessions.map((s) => {
             const activeGroupMatches = (s.matches || []).filter((m) => !m.isVoid);
             const isGroupDone =
-              activeGroupMatches.length > 0 && activeGroupMatches.every((m) => Boolean(m.completed));
+              activeGroupMatches.length > 0 && activeGroupMatches.every((m) => isLeagueMatchCompleted(m));
             return (
               <TouchableOpacity
                 key={s.id}

@@ -289,9 +289,16 @@ function IndividualDivisionBridge({
                 deniedReason = ls.isLocked ? ls.reason : 'permission';
                 return m;
               }
-              const nextS1 = String(s1 ?? '').trim();
-              const nextS2 = String(s2 ?? '').trim();
-              // 핵심 수정(3차 2-2): 양쪽 점수가 모두 입력되었을 때만 완료 처리 및 현황판 다음 경기 자동 호출
+              let nextS1 = String(s1 ?? '').trim().replace(/^0+(\d)/, '$1');
+              let nextS2 = String(s2 ?? '').trim().replace(/^0+(\d)/, '$1');
+              const numS1 = nextS1 !== '' ? parseInt(nextS1, 10) : NaN;
+              const numS2 = nextS2 !== '' ? parseInt(nextS2, 10) : NaN;
+              // 3전2선승·5전3선승 등 한쪽에 2점 이상 입력되고 반대쪽이 비어 있으면 자동 0점 보정
+              if (nextS1 !== '' && nextS2 === '' && !Number.isNaN(numS1) && numS1 >= 2) {
+                nextS2 = '0';
+              } else if (nextS2 !== '' && nextS1 === '' && !Number.isNaN(numS2) && numS2 >= 2) {
+                nextS1 = '0';
+              }
               const isNowCompleted = nextS1 !== '' && nextS2 !== '';
               return {
                 ...m,
@@ -324,7 +331,13 @@ function IndividualDivisionBridge({
         setDivSyncStatus('saved');
         if (!deniedReason) {
           parentCtx.showSaveToast?.(t('savedToastMsg'));
-          const isCompletedScore = String(s1 ?? '').trim() !== '' && String(s2 ?? '').trim() !== '';
+          let normA = String(s1 ?? '').trim().replace(/^0+(\d)/, '$1');
+          let normB = String(s2 ?? '').trim().replace(/^0+(\d)/, '$1');
+          const nA = normA !== '' ? parseInt(normA, 10) : NaN;
+          const nB = normB !== '' ? parseInt(normB, 10) : NaN;
+          if (normA !== '' && normB === '' && !Number.isNaN(nA) && nA >= 2) normB = '0';
+          else if (normB !== '' && normA === '' && !Number.isNaN(nB) && nB >= 2) normA = '0';
+          const isCompletedScore = normA !== '' && normB !== '';
           if (
             isCompletedScore &&
             (tournament?.enableTableBoard || tournament?.details?.enableTableBoard)
@@ -333,8 +346,8 @@ function IndividualDivisionBridge({
               db,
               tournamentId,
               matchKey: makeIndDivLeagueMatchKey(structureId, sessionId, matchId),
-              scoreA: String(s1 ?? ''),
-              scoreB: String(s2 ?? ''),
+              scoreA: normA,
+              scoreB: normB,
               actorName: authCtx.scorerDisplayName || '시스템',
             }).catch(() => {});
           }
@@ -535,7 +548,12 @@ function IndividualDivisionBridge({
       totalPlayers += Array.isArray(g.players) ? g.players.length : 0;
       const ms = (Array.isArray(g.matches) ? g.matches : []).filter((m) => !m.isVoid);
       totalMatches += ms.length;
-      doneMatches += ms.filter((m) => m.completed).length;
+      doneMatches += ms.filter((m) => {
+        if (m.completed) return true;
+        const a = String(m.s1 ?? '').trim();
+        const b = String(m.s2 ?? '').trim();
+        return (a !== '' && b !== '') || parseInt(a, 10) >= 2 || parseInt(b, 10) >= 2;
+      }).length;
     });
     const activeBrackets = (tourneySessions || []).filter(
       (s) => Array.isArray(s.rounds) && s.rounds.length > 0
