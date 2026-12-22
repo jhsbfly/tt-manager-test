@@ -60,6 +60,7 @@ import { formatTeamWithMembers, extractTeamBracketDocsForStructure } from './src
 import { calculateStandingsWithExceptions } from './src/team/dayOfExceptionUtils';
 import { extractLeagueMatches } from './src/team/firestoreOptimizedUtils';
 import { exportWinnerPosterPng } from './src/team/winnerPosterUtils';
+import CertificatePrintModal from './src/team/CertificatePrintModal';
 
 // =========================================================
 // 1. 대회 상세 상단 4대 메뉴 네비게이션 바
@@ -4136,6 +4137,7 @@ export function TournamentResultsScreen({
   const lastTourneySyncAt = tourneyCtx.lastTourneySyncAt ?? 0;
 
   const resultsCaptureRef = useRef(null);
+  const [certModalVisible, setCertModalVisible] = useState(false);
 
   // v11.1.2: 단체전·다중부서 결과 서브컬렉션(brackets, team_leagues, ind_divisions) 실시간/수동 동기화
   const [bracketsMap, setBracketsMap] = useState({});
@@ -4522,6 +4524,152 @@ export function TournamentResultsScreen({
     () => divisionResults.filter((d) => d.status === 'completed').length,
     [divisionResults]
   );
+
+  const certificateRawAwardees = useMemo(() => {
+    const globalPlayers = Array.isArray(tourneyCtx.globalPlayers) ? tourneyCtx.globalPlayers : [];
+    const regs = Array.isArray(tournament?.registrations) ? tournament.registrations : [];
+
+    // 개인전 표시 문자열('정용준(8)' 등)에서 소속·부수·playerId·PIN 역추적
+    const lookupIndMeta = (displayStr) => {
+      const raw = String(displayStr || '').trim();
+      const parsed = splitPlayerNameAndGrade(raw);
+      const normRaw = normalizeName(raw);
+      const pureRaw = stripGradeSuffix(raw);
+
+      const matchRec = (r) => {
+        if (!r) return false;
+        const n1 = normalizeName(r.name || '');
+        const p1 = stripGradeSuffix(r.realName || r.name || '');
+        return (normRaw && n1 && normRaw === n1) || (pureRaw && p1 && pureRaw === p1);
+      };
+
+      let found = null;
+      Object.values(groupAssignmentsMap || {}).some((assignDoc) =>
+        (assignDoc?.groups || []).some((g) => {
+          const hit = (g.entries || []).find((e) => !Array.isArray(e.members) && matchRec(e));
+          if (hit) {
+            found = hit;
+            return true;
+          }
+          return false;
+        })
+      );
+      if (!found) found = regs.find((r) => r.status !== 'rejected' && matchRec(r)) || null;
+      if (!found) found = globalPlayers.find((p) => matchRec(p)) || null;
+
+      return {
+        name: raw,
+        realName: found?.realName || parsed.realName || raw,
+        grade:
+          found?.grade !== undefined && found?.grade !== null && found?.grade !== ''
+            ? found.grade
+            : parsed.grade ?? '',
+        plusMinus: found?.plusMinus || (found?.gradePlus ? '+' : '') || parsed.plusMinus || '',
+        club: found?.club && found.club !== DEFAULT_CLUB_KEY ? found.club : '',
+        playerId: found?.playerId || null,
+        pin: found?.pin || found?.scorerPin || extractPhoneLast4(found?.phone || '') || '',
+      };
+    };
+
+    // 단체전 표시 문자열에서 원본 팀 객체(팀명·소속·팀원 명단·PIN) 역추적
+    const allTeamEntries = [];
+    Object.values(groupAssignmentsMap || {}).forEach((assignDoc) => {
+      (assignDoc?.groups || []).forEach((g) => {
+        (g.entries || []).forEach((entry) => {
+          if (Array.isArray(entry.members)) allTeamEntries.push(entry);
+        });
+      });
+    });
+
+    const lookupTeamMeta = (formattedLabel) => {
+      const raw = String(formattedLabel || '').trim();
+      const baseName = raw.split('(')[0].trim();
+      const hit =
+        allTeamEntries.find((t) => formatTeamWithMembers(t) === raw) ||
+        allTeamEntries.find((t) => String(t.teamName || t.name || '').trim() === baseName) ||
+        null;
+
+      const firstMemberClub =
+        hit?.members?.find((m) => m.club && m.club !== DEFAULT_CLUB_KEY)?.club || '';
+      return {
+        teamId: hit?.id || null,
+        teamName: hit?.teamName || baseName || raw,
+        club: (hit?.club && hit.club !== DEFAULT_CLUB_KEY ? hit.club : '') || firstMemberClub,
+        captainPin: hit?.captainPin || hit?.pin || '',
+        members: Array.isArray(hit?.members)
+          ? hit.members.map((m) => {
+              const p = splitPlayerNameAndGrade(m.realName || m.name || '', m.grade);
+              return {
+                name: m.name || m.realName || '',
+                realName: m.realName || p.realName || m.name || '',
+                grade:
+                  m.grade !== undefined && m.grade !== null && m.grade !== ''
+                    ? m.grade
+                    : p.grade ?? '',
+                plusMinus: m.plusMinus || (m.gradePlus ? '+' : '') || p.plusMinus || '',
+                club: m.club && m.club !== DEFAULT_CLUB_KEY ? m.club : '',
+                playerId: m.playerId || null,
+                pin: m.pin || '',
+              };
+            })
+          : [],
+      };
+    };
+
+    const list = [];
+    (divisionResults || []).forEach((div, dIdx) => {
+      if (!div || div.status === 'waiting') return;
+      const isTeam = div.eventType === 'team';
+      const eventLabel = `${isTeam ? '단체전' : '개인전'}_${div.name}`;
+
+      const pushEntry = (rankLabel, rawValue, suffix) => {
+        if (!rawValue) return;
+        if (isTeam) {
+          const tm = lookupTeamMeta(rawValue);
+          list.push({
+            id: `${div.id || dIdx}_${suffix}`,
+            divisionId: div.id || '',
+            eventName: eventLabel,
+            rank: rankLabel,
+            club: tm.club,
+            name: tm.teamName,
+            realName: tm.teamName,
+            teamId: tm.teamId,
+            teamName: tm.teamName,
+            captainPin: tm.captainPin,
+            isTeam: true,
+            members: tm.members,
+          });
+        } else {
+          const im = lookupIndMeta(rawValue);
+          list.push({
+            id: `${div.id || dIdx}_${suffix}`,
+            divisionId: div.id || '',
+            eventName: eventLabel,
+            rank: rankLabel,
+            club: im.club,
+            name: im.name,
+            realName: im.realName,
+            grade: im.grade,
+            plusMinus: im.plusMinus,
+            playerId: im.playerId,
+            pin: im.pin,
+            isTeam: false,
+            members: [],
+          });
+        }
+      };
+
+      if (div.winner) pushEntry('우승', div.winner, '1st');
+      if (div.runnerUp) pushEntry('준우승', div.runnerUp, '2nd');
+      if (Array.isArray(div.thirds) && div.thirds.length > 0) {
+        const rank3 = div.isFullLeague ? '3위' : div.thirds.length > 1 ? '공동 3위' : '3위';
+        div.thirds.forEach((th, tIdx) => pushEntry(rank3, th, `3rd_${tIdx}`));
+      }
+    });
+
+    return list;
+  }, [divisionResults, groupAssignmentsMap, tournament, tourneyCtx.globalPlayers]);
 
   const formattedClosedAt = useMemo(() => {
     if (!tournament?.closedAt) return '-';
@@ -4973,6 +5121,20 @@ export function TournamentResultsScreen({
             <Text style={[styles.actionBtn3Text, { color: '#FDE047' }]}>{t('winnerPosterBtn')}</Text>
           </TouchableOpacity>
           <TouchableOpacity
+            style={[styles.actionBtn3, { minWidth: 130, backgroundColor: '#B45309' }]}
+            onPress={() => {
+              if (!isAdmin && certificateRawAwardees.length === 0) {
+                showNotice('안내', '아직 확정된 토너먼트 수상 결과가 없습니다.');
+                return;
+              }
+              setCertModalVisible(true);
+            }}
+          >
+            <Text style={[styles.actionBtn3Text, { color: '#FFFFFF' }]}>
+              {isAdmin ? '📜 상장 출력 (A4)' : '📜 내 상장 저장 (A4)'}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
             style={[styles.actionBtn3, { minWidth: 120, backgroundColor: '#2563EB' }]}
             onPress={handleSaveResultsImage}
           >
@@ -5048,6 +5210,17 @@ export function TournamentResultsScreen({
           </View>
         )}
       </ScrollView>
+
+      <CertificatePrintModal
+        visible={certModalVisible}
+        onClose={() => setCertModalVisible(false)}
+        isAdmin={isAdmin}
+        tournament={tournament}
+        rawAwardees={certificateRawAwardees}
+        globalPlayers={tourneyCtx.globalPlayers || []}
+        groupAssignmentsMap={groupAssignmentsMap}
+        playerScorer={authCtx.playerScorer || null}
+      />
     </View>
   );
 }
