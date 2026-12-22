@@ -1,8 +1,9 @@
 // src/team/certificateUtils.js
-// v13.4 A4(210mm x 297mm) 수상자 상장 렌더링 · 인쇄 · 무의존성 다중페이지 PDF · 고해상도 PNG 저장/공유 엔진
+// v13.4.1 A4(210mm x 297mm) 수상자 상장 렌더링 · 인쇄 · 무의존성 다중페이지 PDF · 고해상도 PNG 저장/공유 · 공용 서식 저장/불러오기 엔진
 // - 외부 npm 패키지 및 CDN 의존성 없음 (pdfDriver.web.js / winnerPosterUtils.js와 동일한 순수 Canvas + PDF 1.4 방식)
 
 import { Platform } from 'react-native';
+import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import {
   DEFAULT_CLUB_KEY,
   downloadImageOnWeb,
@@ -15,6 +16,9 @@ export const A4_MM = { width: 210, height: 297 };
 export const A4_PT = { width: 595.28, height: 841.89 };
 export const A4_PX = { width: 1654, height: 2339 }; // A4 @ 200 DPI
 
+export const LEGACY_DEFAULT_BODY_TEMPLATE =
+  '{subject} {tournamentName}에서\n뛰어난 기량으로 위와 같은\n성적을 거두었기에 이 상장을 드립니다.';
+
 export const DEFAULT_CERTIFICATE_CONFIG = {
   serialPrefix: `${new Date().getFullYear()}-`,
   serialStartNumber: 1,
@@ -22,12 +26,11 @@ export const DEFAULT_CERTIFICATE_CONFIG = {
   offsetXmm: 0, // 기성 상장용지 좌우 미세 보정 (mm)
   offsetYmm: 0, // 기성 상장용지 상하 미세 보정 (mm)
   fontStyle: 'gungsuh', // 'gungsuh' | 'batang'
-  showGradeInName: true, // 성명 뒤 부수 괄호 표기 (예: 정용준(8))
-  splitTeamMembers: false, // 단체전 팀원별 개별 1장씩 자동 분할
+  showGradeInName: true, // 성명 뒤 부수 괄호 표기 (예: 홍길동(6))
   allowPlayerImageSave: true, // 참가 선수 본인 A4 이미지(PNG) 저장 권한 허용
   subjectPrefix: '귀하(팀)는',
   bodyTemplate:
-    '{subject} {tournamentName}에서\n뛰어난 기량으로 위와 같은\n성적을 거두었기에 이 상장을 드립니다.',
+    '{subject} {tournamentName}에서 뛰어난 기량으로 위와 같은 성적을 거두었기에 이 상장을 드립니다.',
   awardDate: '', // 'YYYY-MM-DD' (비어 있으면 오늘 날짜)
   issuerTitle: '탁구협회장',
   issuerSubtitle: 'Tabletennis Association',
@@ -38,6 +41,9 @@ export const DEFAULT_CERTIFICATE_CONFIG = {
   showSeal: true,
   autoSealText: '탁구협회장인',
 };
+
+const TPL_INDEX_LOCAL_KEY = 'tt_manager_cert_tpl_index_v1';
+const TPL_DATA_LOCAL_PREFIX = 'tt_manager_cert_tpl_data_v1_';
 
 let _webFontInjected = false;
 
@@ -105,6 +111,14 @@ function sanitizeFilename(raw, fallback = '상장_A4') {
   return clean || fallback;
 }
 
+export function normalizeCertificateConfig(rawConfig = {}) {
+  const merged = { ...DEFAULT_CERTIFICATE_CONFIG, ...(rawConfig || {}) };
+  if (merged.bodyTemplate === LEGACY_DEFAULT_BODY_TEMPLATE) {
+    merged.bodyTemplate = DEFAULT_CERTIFICATE_CONFIG.bodyTemplate;
+  }
+  return merged;
+}
+
 export function formatRankDisplay(rank = '') {
   const clean = String(rank || '').trim();
   if (clean === '우승' || clean === '1위') return '우   승';
@@ -159,91 +173,172 @@ function formatGradeBadgeText(grade, plusMinus = '') {
   return `${String(grade).trim()}${pm}`;
 }
 
-/** 토너먼트 결과 원천 목록을 상장 발급 목록으로 정규화 */
-export function buildAwardeeList(rawAwardees = [], config = DEFAULT_CERTIFICATE_CONFIG) {
+/** 단일 선수 표기 (부수 괄호 표기 ON/OFF 반영: 예 홍길동(6) 또는 홍길동) */
+export function formatMemberLabel(member, showGradeInName = true) {
+  if (!member) return '';
+  const parsed = splitPlayerNameAndGrade(member.realName || member.name || '', member.grade);
+  const pureName = String(member.realName || parsed.realName || member.name || '').trim();
+  if (!showGradeInName) return pureName;
+  const resolvedGrade =
+    member.grade !== undefined && member.grade !== null && member.grade !== ''
+      ? member.grade
+      : parsed.grade ?? '';
+  const resolvedPm = member.plusMinus || (member.gradePlus ? '+' : '') || parsed.plusMinus || '';
+  const badge = formatGradeBadgeText(resolvedGrade, resolvedPm);
+  return badge ? `${pureName}(${badge})` : pureName;
+}
+
+/** 단체전 팀원 명단 문자열 생성 (예: 홍길동(6), 김철수(7), 이영희(8)) */
+export function formatTeamMembersLine(orderedMembers = [], showGradeInName = true) {
+  return (orderedMembers || [])
+    .map((m) => formatMemberLabel(m, showGradeInName))
+    .filter(Boolean)
+    .join(', ');
+}
+
+function normalizeTeamMember(m) {
+  const parsed = splitPlayerNameAndGrade(m?.realName || m?.name || '', m?.grade);
+  const pureName = String(m?.realName || parsed.realName || m?.name || '').trim();
+  const resolvedGrade =
+    m?.grade !== undefined && m?.grade !== null && m?.grade !== ''
+      ? m.grade
+      : parsed.grade ?? '';
+  const resolvedPm = m?.plusMinus || (m?.gradePlus ? '+' : '') || parsed.plusMinus || '';
+  return {
+    name: m?.name || pureName,
+    realName: pureName,
+    grade: resolvedGrade,
+    plusMinus: resolvedPm,
+    club: cleanClubLabel(m?.club),
+    playerId: m?.playerId || null,
+    pin: m?.pin || '',
+  };
+}
+
+/**
+ * 토너먼트 결과 원천 목록을 상장 발급 목록으로 정규화
+ * - 개인전: 선수별 1매
+ * - 단체전: 팀원 2명이면 순서 바꿔 2매, 3명이면 순서 바꿔 3매 (N명이면 각 선수가 맨 앞에 오도록 N매 생성)
+ */
+export function buildAwardeeList(rawAwardees = [], configInput = DEFAULT_CERTIFICATE_CONFIG) {
+  const config = normalizeCertificateConfig(configInput);
   const result = [];
   let seq = Math.max(1, parseInt(config.serialStartNumber, 10) || 1);
 
   (rawAwardees || []).forEach((item, idx) => {
     if (!item) return;
-    if (
-      item.isTeam &&
-      config.splitTeamMembers &&
-      Array.isArray(item.members) &&
-      item.members.length > 0
-    ) {
-      item.members.forEach((m, mIdx) => {
-        const parsed = splitPlayerNameAndGrade(m.realName || m.name || '', m.grade);
-        const pureName = (m.realName || parsed.realName || m.name || '').trim();
-        const resolvedGrade =
-          m.grade !== undefined && m.grade !== null && m.grade !== ''
-            ? m.grade
-            : parsed.grade ?? '';
-        const resolvedPm = m.plusMinus || (m.gradePlus ? '+' : '') || parsed.plusMinus || '';
+
+    if (item.isTeam) {
+      const normMembers = Array.isArray(item.members)
+        ? item.members.map(normalizeTeamMember).filter((m) => m.realName)
+        : [];
+      const resolvedTeamName = String(item.teamName || item.name || '').trim();
+
+      if (normMembers.length >= 1) {
+        // 팀원 수(N명)만큼 각 선수가 맨 앞에 오도록 순서 회전하여 N매 생성
+        normMembers.forEach((primaryMember, mIdx) => {
+          const orderedMembers = [
+            primaryMember,
+            ...normMembers.filter((_, oIdx) => oIdx !== mIdx),
+          ];
+          const membersLine = formatTeamMembersLine(orderedMembers, config.showGradeInName);
+          result.push({
+            id: `cert_${item.id || idx}_t${mIdx}`,
+            selected: true,
+            serialNo: seq++,
+            divisionId: item.divisionId || '',
+            eventName: item.eventName || '단체전',
+            rank: item.rank || '우승',
+            club: cleanClubLabel(item.club),
+            teamName: resolvedTeamName,
+            name: membersLine,
+            rawName: primaryMember.name || primaryMember.realName,
+            grade: primaryMember.grade,
+            plusMinus: primaryMember.plusMinus,
+            playerId: primaryMember.playerId || null,
+            pin: primaryMember.pin || '',
+            teamId: item.teamId || null,
+            isTeam: true,
+            primaryMember,
+            orderedMembers,
+            members: orderedMembers,
+            copyIndex: mIdx + 1,
+            copyTotal: normMembers.length,
+            manualNameEdited: false,
+          });
+        });
+      } else {
         result.push({
-          id: `cert_${item.id || idx}_m${mIdx}`,
+          id: `cert_${item.id || idx}`,
           selected: true,
           serialNo: seq++,
           divisionId: item.divisionId || '',
           eventName: item.eventName || '단체전',
           rank: item.rank || '우승',
-          club: cleanClubLabel(m.club) || cleanClubLabel(item.club) || item.teamName || '',
-          name: pureName,
-          rawName: m.name || pureName,
-          grade: resolvedGrade,
-          plusMinus: resolvedPm,
-          playerId: m.playerId || null,
-          pin: m.pin || '',
+          club: cleanClubLabel(item.club),
+          teamName: resolvedTeamName,
+          name: resolvedTeamName,
+          rawName: resolvedTeamName,
+          grade: '',
+          plusMinus: '',
+          playerId: null,
+          pin: '',
           teamId: item.teamId || null,
-          teamName: item.teamName || item.name || '',
           isTeam: true,
-          isSplitMember: true,
-          members: [m],
+          primaryMember: null,
+          orderedMembers: [],
+          members: [],
+          copyIndex: 1,
+          copyTotal: 1,
+          manualNameEdited: false,
         });
-      });
-    } else {
-      const parsed = item.isTeam
-        ? { realName: item.teamName || item.name || '', grade: '', plusMinus: '' }
-        : splitPlayerNameAndGrade(item.realName || item.name || '', item.grade);
-      const displayName = item.isTeam
-        ? (item.teamName || item.name || '').trim()
-        : (item.realName || parsed.realName || item.name || '').trim();
-      const resolvedGrade = item.isTeam
-        ? ''
-        : item.grade !== undefined && item.grade !== null && item.grade !== ''
+      }
+      return;
+    }
+
+    // 개인전
+    const parsed = splitPlayerNameAndGrade(item.realName || item.name || '', item.grade);
+    const displayName = (item.realName || parsed.realName || item.name || '').trim();
+    const resolvedGrade =
+      item.grade !== undefined && item.grade !== null && item.grade !== ''
         ? item.grade
         : parsed.grade ?? '';
-      const resolvedPm = item.isTeam
-        ? ''
-        : item.plusMinus || (item.gradePlus ? '+' : '') || parsed.plusMinus || '';
+    const resolvedPm = item.plusMinus || (item.gradePlus ? '+' : '') || parsed.plusMinus || '';
 
-      result.push({
-        id: `cert_${item.id || idx}`,
-        selected: true,
-        serialNo: seq++,
-        divisionId: item.divisionId || '',
-        eventName: item.eventName || (item.isTeam ? '단체전' : '개인전'),
-        rank: item.rank || '우승',
-        club: cleanClubLabel(item.club),
-        name: displayName,
-        rawName: item.name || displayName,
-        grade: resolvedGrade,
-        plusMinus: resolvedPm,
-        playerId: item.playerId || null,
-        pin: item.pin || '',
-        teamId: item.teamId || null,
-        teamName: item.teamName || '',
-        isTeam: Boolean(item.isTeam),
-        isSplitMember: false,
-        members: Array.isArray(item.members) ? item.members : [],
-      });
-    }
+    result.push({
+      id: `cert_${item.id || idx}`,
+      selected: true,
+      serialNo: seq++,
+      divisionId: item.divisionId || '',
+      eventName: item.eventName || '개인전',
+      rank: item.rank || '우승',
+      club: cleanClubLabel(item.club),
+      teamName: '',
+      name: displayName,
+      rawName: item.name || displayName,
+      grade: resolvedGrade,
+      plusMinus: resolvedPm,
+      playerId: item.playerId || null,
+      pin: item.pin || '',
+      teamId: null,
+      isTeam: false,
+      primaryMember: null,
+      orderedMembers: [],
+      members: [],
+      copyIndex: 1,
+      copyTotal: 1,
+      manualNameEdited: false,
+    });
   });
 
   return result;
 }
 
-/** 참가 선수 본인 여부 판별 (개인전 본인 수상 + 단체전 입상팀 팀원 본인 모두 매칭) */
+/**
+ * 참가 선수 본인 여부 판별
+ * - 개인전: 본인 수상 상장 매칭
+ * - 단체전: 팀원별 순서 회전 상장 중 '본인 이름과 부수가 맨 앞에 배치된(primaryMember)' 1매만 정확히 매칭
+ */
 export function matchAwardeeToPlayer(awardee, playerIdentity) {
   if (!awardee || !playerIdentity) return false;
   const userPure = stripGradeSuffix(playerIdentity.realName || playerIdentity.name || '');
@@ -257,24 +352,26 @@ export function matchAwardeeToPlayer(awardee, playerIdentity) {
     return (userPure && p1 && userPure === p1) || (userNorm && n1 && userNorm === n1);
   };
 
-  if (!awardee.isTeam || awardee.isSplitMember) {
+  if (!awardee.isTeam) {
     if (userId && awardee.playerId && String(awardee.playerId) === userId) return true;
     return nameMatches(awardee.rawName || awardee.name, awardee.name);
   }
 
-  // 단체전(팀 단위 상장): teamId 또는 소속 팀원 명단과 일치 시 본인 팀 상장으로 인정
-  if (userTeamId && awardee.teamId && String(awardee.teamId) === userTeamId) return true;
-  if (Array.isArray(awardee.members) && awardee.members.length > 0) {
-    const memHit = awardee.members.some((m) => {
-      if (userId && m?.playerId && String(m.playerId) === userId) return true;
-      return nameMatches(m?.name, m?.realName);
-    });
-    if (memHit) return true;
+  // 단체전: 본인 이름이 맨 앞에 배치된(primaryMember) 상장 1매만 매칭
+  if (awardee.primaryMember) {
+    const pm = awardee.primaryMember;
+    if (userId && pm.playerId && String(pm.playerId) === userId) return true;
+    return nameMatches(pm.name, pm.realName);
   }
+
+  // 팀원 명단이 없는 예외적 팀 상장은 teamId 또는 이름 폴백
+  if (userTeamId && awardee.teamId && String(awardee.teamId) === userTeamId) return true;
   return nameMatches(awardee.rawName || awardee.name, awardee.name);
 }
 
-export function resolveBodyLines(awardee, config, tournamentName = '') {
+/** 본문 템플릿 치환 후 문단 배열 반환 */
+export function resolveBodyParagraphs(awardee, configInput, tournamentName = '') {
+  const config = normalizeCertificateConfig(configInput);
   const subject = String(config.subjectPrefix || '').trim() || '귀하(팀)는';
   const raw = String(config.bodyTemplate || DEFAULT_CERTIFICATE_CONFIG.bodyTemplate)
     .replace(/\{subject\}/g, subject)
@@ -282,27 +379,114 @@ export function resolveBodyLines(awardee, config, tournamentName = '') {
     .replace(/\{eventName\}/g, String(awardee?.eventName || '').trim())
     .replace(/\{rank\}/g, String(awardee?.rank || '').trim());
 
-  const lines = [];
-  raw.split('\n').forEach((paragraph) => {
-    const trimmed = paragraph.trim();
-    if (!trimmed) return;
-    if (trimmed.length <= 23) {
-      lines.push(trimmed);
-    } else {
-      const words = trimmed.split(/\s+/);
-      let cur = '';
-      words.forEach((word) => {
-        if (cur && `${cur} ${word}`.length > 22) {
-          lines.push(cur);
-          cur = word;
-        } else {
-          cur = cur ? `${cur} ${word}` : word;
+  return raw
+    .split('\n')
+    .map((p) => p.trim())
+    .filter(Boolean);
+}
+
+/** 실제 Canvas 폰트 너비 측정 기반 문단 어절(단어) 줄바꿈 */
+function wrapParagraphsByWord(ctx, paragraphs, maxWidth) {
+  const wrappedLines = [];
+
+  (paragraphs || []).forEach((paragraph) => {
+    const tokens = paragraph.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return;
+
+    const paraLines = [];
+    let currentWords = [];
+
+    const flushLine = () => {
+      if (currentWords.length > 0) {
+        paraLines.push(currentWords);
+        currentWords = [];
+      }
+    };
+
+    tokens.forEach((word) => {
+      // 단일 어절 자체가 박스 너비를 초과하는 특수 경우만 글자 단위로 안전 분할
+      if (ctx.measureText(word).width > maxWidth) {
+        flushLine();
+        let chunk = '';
+        for (const ch of Array.from(word)) {
+          if (chunk && ctx.measureText(chunk + ch).width > maxWidth) {
+            paraLines.push([chunk]);
+            chunk = ch;
+          } else {
+            chunk += ch;
+          }
         }
+        if (chunk) currentWords = [chunk];
+        return;
+      }
+
+      const candidate = currentWords.length > 0 ? `${currentWords.join(' ')} ${word}` : word;
+      if (currentWords.length > 0 && ctx.measureText(candidate).width > maxWidth) {
+        flushLine();
+        currentWords = [word];
+      } else {
+        currentWords.push(word);
+      }
+    });
+    flushLine();
+
+    paraLines.forEach((words, idx) => {
+      wrappedLines.push({
+        words,
+        isLastInParagraph: idx === paraLines.length - 1,
       });
-      if (cur) lines.push(cur);
-    }
+    });
   });
-  return lines;
+
+  return wrappedLines;
+}
+
+/** 한글 상장 표준 양쪽 정렬 렌더링 (마지막 줄 제외 좌우 끝 완전 정렬 · 마지막 줄 왼쪽 정렬) */
+function drawJustifiedBodyLine(ctx, words, xLeft, y, boxWidth, fontSize, isLastInParagraph) {
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+
+  const joined = words.join(' ');
+  if (isLastInParagraph || words.length === 0) {
+    ctx.fillText(joined, xLeft, y);
+    return;
+  }
+
+  const wordWidths = words.map((wd) => ctx.measureText(wd).width);
+  const totalWordW = wordWidths.reduce((acc, v) => acc + v, 0);
+  const remaining = boxWidth - totalWordW;
+  const gaps = words.length - 1;
+
+  if (remaining <= 0) {
+    ctx.fillText(joined, xLeft, y);
+    return;
+  }
+
+  // 어절 간격으로 자연스럽게 양쪽 정렬 (어절 간격이 지나치게 벌어지지 않는 경우)
+  if (gaps > 0 && remaining / gaps <= fontSize * 1.25) {
+    const gapW = remaining / gaps;
+    let cursorX = xLeft;
+    words.forEach((wd, idx) => {
+      ctx.fillText(wd, cursorX, y);
+      cursorX += wordWidths[idx] + gapW;
+    });
+    return;
+  }
+
+  // 어절 수가 적거나 간격이 매우 넓을 때: HWP 방식(어간 + 자간 균등 배분)으로 빈틈없이 좌우 정렬
+  const chars = Array.from(joined);
+  if (chars.length <= 1) {
+    ctx.fillText(joined, xLeft, y);
+    return;
+  }
+  const charWidths = chars.map((ch) => ctx.measureText(ch).width);
+  const totalCharW = charWidths.reduce((acc, v) => acc + v, 0);
+  const extraPerCharGap = Math.max(0, (boxWidth - totalCharW) / (chars.length - 1));
+  let cursorX = xLeft;
+  chars.forEach((ch, idx) => {
+    ctx.fillText(ch, cursorX, y);
+    cursorX += charWidths[idx] + extraPerCharGap;
+  });
 }
 
 function getFontFamily(fontStyle) {
@@ -477,7 +661,7 @@ export async function renderCertificateToCanvas(awardee, configInput, tournament
   }
   await ensureCertificateWebFonts();
 
-  const config = { ...DEFAULT_CERTIFICATE_CONFIG, ...(configInput || {}) };
+  const config = normalizeCertificateConfig(configInput);
   const canvas = document.createElement('canvas');
   canvas.width = A4_PX.width;
   canvas.height = A4_PX.height;
@@ -511,7 +695,7 @@ export async function renderCertificateToCanvas(awardee, configInput, tournament
         const drawH = aspect >= 1 ? wmMax / aspect : wmMax;
         ctx.save();
         ctx.globalAlpha = Math.max(0.04, Math.min(0.45, Number(config.watermarkOpacity ?? 0.14)));
-        ctx.drawImage(wmImg, (w - drawW) / 2, h * 0.585 - drawH / 2, drawW, drawH);
+        ctx.drawImage(wmImg, (w - drawW) / 2, h * 0.592 - drawH / 2, drawW, drawH);
         ctx.restore();
       }
     } catch (_) {}
@@ -534,72 +718,133 @@ export async function renderCertificateToCanvas(awardee, configInput, tournament
   }
 
   // 3) 중앙 제목
-  drawFitSerifText(ctx, '상    장', w * 0.5, h * 0.274, w * 0.65, Math.round(w * 0.084), fontFamily, {
+  drawFitSerifText(ctx, '상    장', w * 0.5, h * 0.272, w * 0.65, Math.round(w * 0.084), fontFamily, {
     weight: '700',
     align: 'center',
     color: '#1f2328',
     minSize: 56,
   });
 
-  // 4) 2열 인적사항 블록
+  // 4) 인적사항 블록
+  //    - 개인전: 2열 (종목/순위 | 소속/성명)
+  //    - 단체전: 1행 종목 + 팀명(소속 대체) / 2행 순위 / 3행 순위 아래 줄바꿈 성명(팀원 목록)
   const metaSize = Math.round(w * 0.0265);
   const leftX = w * 0.168;
   const rightX = w * 0.588;
   const leftMaxW = w * 0.395;
-  const rightMaxW = w * 0.275;
-  const row1Y = h * 0.392;
-  const row2Y = h * 0.434;
+  const rightMaxW = w * 0.244;
+  const fullContentW = w * 0.664;
 
-  const gradeBadge =
-    config.showGradeInName && awardee?.grade !== '' && awardee?.grade !== undefined && awardee?.grade !== null
-      ? formatGradeBadgeText(awardee.grade, awardee.plusMinus)
-      : '';
-  const displayName = gradeBadge ? `${awardee?.name || ''}(${gradeBadge})` : String(awardee?.name || '');
+  if (awardee?.isTeam) {
+    const row1Y = h * 0.378;
+    const row2Y = h * 0.420;
+    const row3Y = h * 0.462;
+    const teamTitle = String(awardee.teamName || awardee.club || '-').trim();
+    const membersDisplay =
+      awardee.manualNameEdited || !Array.isArray(awardee.orderedMembers) || awardee.orderedMembers.length === 0
+        ? String(awardee.name || '')
+        : formatTeamMembersLine(awardee.orderedMembers, config.showGradeInName);
 
-  drawFitSerifText(ctx, `종목 : ${awardee?.eventName || ''}`, leftX, row1Y, leftMaxW, metaSize, fontFamily, {
-    weight: '700',
-    align: 'left',
-    minSize: 22,
-  });
-  drawFitSerifText(
-    ctx,
-    `순위 : ${formatRankDisplay(awardee?.rank || '')}`,
-    leftX,
-    row2Y,
-    leftMaxW,
-    metaSize,
-    fontFamily,
-    { weight: '700', align: 'left', minSize: 22 }
-  );
-  drawFitSerifText(ctx, `소속 : ${awardee?.club || '-'}`, rightX, row1Y, rightMaxW, metaSize, fontFamily, {
-    weight: '700',
-    align: 'left',
-    minSize: 22,
-  });
-  drawFitSerifText(ctx, `성명 : ${displayName}`, rightX, row2Y, rightMaxW, metaSize, fontFamily, {
-    weight: '700',
-    align: 'left',
-    minSize: 22,
-  });
-
-  // 5) 중앙 본문
-  const bodyLines = resolveBodyLines(awardee, config, tournamentName);
-  const bodyFontSize = bodyLines.length > 3 ? Math.round(w * 0.031) : Math.round(w * 0.0345);
-  const bodyLineH = bodyFontSize * 1.92;
-  const bodyTotalH = (Math.max(1, bodyLines.length) - 1) * bodyLineH;
-  const bodyStartY = h * 0.585 - bodyTotalH / 2;
-
-  bodyLines.forEach((line, i) => {
-    drawFitSerifText(ctx, line, w * 0.5, bodyStartY + i * bodyLineH, w * 0.69, bodyFontSize, fontFamily, {
+    drawFitSerifText(ctx, `종목 : ${awardee.eventName || ''}`, leftX, row1Y, leftMaxW, metaSize, fontFamily, {
       weight: '700',
-      align: 'center',
-      color: '#1b1f24',
-      minSize: 26,
+      align: 'left',
+      minSize: 22,
     });
+    drawFitSerifText(ctx, `팀명 : ${teamTitle}`, rightX, row1Y, rightMaxW, metaSize, fontFamily, {
+      weight: '700',
+      align: 'left',
+      minSize: 22,
+    });
+    drawFitSerifText(
+      ctx,
+      `순위 : ${formatRankDisplay(awardee.rank || '')}`,
+      leftX,
+      row2Y,
+      leftMaxW,
+      metaSize,
+      fontFamily,
+      { weight: '700', align: 'left', minSize: 22 }
+    );
+    drawFitSerifText(
+      ctx,
+      `성명 : ${membersDisplay}`,
+      leftX,
+      row3Y,
+      fullContentW,
+      metaSize,
+      fontFamily,
+      { weight: '700', align: 'left', minSize: 20 }
+    );
+  } else {
+    const row1Y = h * 0.390;
+    const row2Y = h * 0.432;
+    const gradeBadge =
+      config.showGradeInName && awardee?.grade !== '' && awardee?.grade !== undefined && awardee?.grade !== null
+        ? formatGradeBadgeText(awardee.grade, awardee.plusMinus)
+        : '';
+    const displayName = gradeBadge ? `${awardee?.name || ''}(${gradeBadge})` : String(awardee?.name || '');
+
+    drawFitSerifText(ctx, `종목 : ${awardee?.eventName || ''}`, leftX, row1Y, leftMaxW, metaSize, fontFamily, {
+      weight: '700',
+      align: 'left',
+      minSize: 22,
+    });
+    drawFitSerifText(
+      ctx,
+      `순위 : ${formatRankDisplay(awardee?.rank || '')}`,
+      leftX,
+      row2Y,
+      leftMaxW,
+      metaSize,
+      fontFamily,
+      { weight: '700', align: 'left', minSize: 22 }
+    );
+    drawFitSerifText(ctx, `소속 : ${awardee?.club || '-'}`, rightX, row1Y, rightMaxW, metaSize, fontFamily, {
+      weight: '700',
+      align: 'left',
+      minSize: 22,
+    });
+    drawFitSerifText(ctx, `성명 : ${displayName}`, rightX, row2Y, rightMaxW, metaSize, fontFamily, {
+      weight: '700',
+      align: 'left',
+      minSize: 22,
+    });
+  }
+
+  // 5) 중앙 본문: 문단 어절 단위 줄바꿈 + 양쪽 정렬 (좌우 여백 leftX ~ leftX + fullContentW)
+  const paragraphs = resolveBodyParagraphs(awardee, config, tournamentName);
+  let bodyFontSize = Math.round(w * 0.0345);
+  ctx.font = `700 ${bodyFontSize}px ${fontFamily}`;
+  let wrappedLines = wrapParagraphsByWord(ctx, paragraphs, fullContentW);
+
+  // 본문이 길어 4줄을 초과하면 가독성 균형을 위해 폰트 크기 자동 축소 후 재줄바꿈
+  while (wrappedLines.length > 4 && bodyFontSize > Math.round(w * 0.026)) {
+    bodyFontSize -= 2;
+    ctx.font = `700 ${bodyFontSize}px ${fontFamily}`;
+    wrappedLines = wrapParagraphsByWord(ctx, paragraphs, fullContentW);
+  }
+
+  const bodyLineH = bodyFontSize * 1.92;
+  const bodyTotalH = (Math.max(1, wrappedLines.length) - 1) * bodyLineH;
+  const bodyCenterY = awardee?.isTeam ? h * 0.598 : h * 0.588;
+  const bodyStartY = bodyCenterY - bodyTotalH / 2;
+
+  ctx.fillStyle = '#1b1f24';
+  ctx.font = `700 ${bodyFontSize}px ${fontFamily}`;
+  wrappedLines.forEach((lineObj, i) => {
+    drawJustifiedBodyLine(
+      ctx,
+      lineObj.words,
+      leftX,
+      bodyStartY + i * bodyLineH,
+      fullContentW,
+      bodyFontSize,
+      lineObj.isLastInParagraph
+    );
   });
 
   // 6) 수여일자
-  drawFitSerifText(ctx, formatKoreanDate(config.awardDate), w * 0.5, h * 0.728, w * 0.6, Math.round(w * 0.0255), fontFamily, {
+  drawFitSerifText(ctx, formatKoreanDate(config.awardDate), w * 0.5, h * 0.730, w * 0.6, Math.round(w * 0.0255), fontFamily, {
     weight: '600',
     align: 'center',
     color: '#22262c',
@@ -693,6 +938,189 @@ export async function renderCertificateToCanvas(awardee, configInput, tournament
 
   ctx.restore();
   return canvas;
+}
+
+// ============================================================================
+// 공용 상장 서식 라이브러리 (Firestore global/certificateTemplates + global/cert_tpl_{id} + 로컬 백업)
+// ============================================================================
+function readLocalTemplateIndex() {
+  if (Platform.OS !== 'web' || typeof localStorage === 'undefined') return [];
+  try {
+    const raw = localStorage.getItem(TPL_INDEX_LOCAL_KEY);
+    const arr = raw ? JSON.parse(raw) : [];
+    return Array.isArray(arr) ? arr : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function writeLocalTemplateIndex(list) {
+  if (Platform.OS !== 'web' || typeof localStorage === 'undefined') return;
+  try {
+    localStorage.setItem(TPL_INDEX_LOCAL_KEY, JSON.stringify(list || []));
+  } catch (_) {}
+}
+
+/** 저장된 공용 상장 서식 목록 불러오기 (전체 대회에서 재사용) */
+export async function loadSavedCertificateTemplates(db) {
+  let remoteList = [];
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, 'global', 'certificateTemplates'));
+      if (snap.exists() && Array.isArray(snap.data()?.templates)) {
+        remoteList = snap.data().templates;
+      }
+    } catch (_) {}
+  }
+
+  const localList = readLocalTemplateIndex();
+  const mergedMap = new Map();
+  localList.forEach((item) => {
+    if (item?.id) mergedMap.set(item.id, item);
+  });
+  remoteList.forEach((item) => {
+    if (item?.id) mergedMap.set(item.id, item);
+  });
+
+  const sorted = Array.from(mergedMap.values()).sort(
+    (a, b) => (Number(b.savedAt) || 0) - (Number(a.savedAt) || 0)
+  );
+  writeLocalTemplateIndex(sorted);
+  return sorted;
+}
+
+/** 현재 상장 서식을 이름 붙여 저장 (로고·직인 포함, 별도 문서 분리 저장으로 1MB 한도 안전) */
+export async function saveCertificateTemplate(db, templateName, configInput) {
+  const cleanName = String(templateName || '').trim();
+  if (!cleanName) throw new Error('저장할 서식 이름을 입력해 주세요.');
+
+  const config = normalizeCertificateConfig(configInput);
+  const templateConfig = {
+    serialPrefix: config.serialPrefix,
+    serialStartNumber: config.serialStartNumber,
+    includeBorder: config.includeBorder,
+    offsetXmm: config.offsetXmm,
+    offsetYmm: config.offsetYmm,
+    fontStyle: config.fontStyle,
+    showGradeInName: config.showGradeInName,
+    allowPlayerImageSave: config.allowPlayerImageSave,
+    subjectPrefix: config.subjectPrefix,
+    bodyTemplate: config.bodyTemplate,
+    issuerTitle: config.issuerTitle,
+    issuerSubtitle: config.issuerSubtitle,
+    issuerName: config.issuerName,
+    watermarkDataUrl: config.watermarkDataUrl || '',
+    watermarkOpacity: config.watermarkOpacity,
+    sealDataUrl: config.sealDataUrl || '',
+    showSeal: config.showSeal,
+    autoSealText: config.autoSealText,
+  };
+
+  if (JSON.stringify(templateConfig).length > 780000) {
+    throw new Error('로고·직인 이미지 용량이 너무 큽니다. 더 작은 이미지로 다시 등록해 주세요.');
+  }
+
+  const existingList = await loadSavedCertificateTemplates(db);
+  const existingByName = existingList.find((item) => item.name === cleanName);
+  const id = existingByName?.id || `tpl_${Date.now()}`;
+  const now = Date.now();
+
+  const meta = {
+    id,
+    name: cleanName,
+    savedAt: now,
+    issuerTitle: templateConfig.issuerTitle || '',
+    issuerName: templateConfig.issuerName || '',
+    includeBorder: templateConfig.includeBorder !== false,
+    hasWatermark: Boolean(templateConfig.watermarkDataUrl),
+    hasSeal: Boolean(templateConfig.sealDataUrl),
+  };
+
+  const nextIndex = [meta, ...existingList.filter((item) => item.id !== id)];
+
+  // 로컬 즉시 백업
+  if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.setItem(`${TPL_DATA_LOCAL_PREFIX}${id}`, JSON.stringify(templateConfig));
+    } catch (_) {}
+  }
+  writeLocalTemplateIndex(nextIndex);
+
+  let syncedToServer = false;
+  if (db) {
+    try {
+      await setDoc(doc(db, 'global', `cert_tpl_${id}`), {
+        id,
+        name: cleanName,
+        config: templateConfig,
+        savedAt: now,
+      });
+      await setDoc(
+        doc(db, 'global', 'certificateTemplates'),
+        { templates: nextIndex, updatedAt: now },
+        { merge: true }
+      );
+      syncedToServer = true;
+    } catch (_) {}
+  }
+
+  return { meta, templates: nextIndex, syncedToServer, overwritten: Boolean(existingByName) };
+}
+
+/** 저장된 공용 상장 서식 상세 불러오기 */
+export async function loadCertificateTemplateConfig(db, templateId) {
+  if (!templateId) throw new Error('불러올 서식 ID가 없습니다.');
+
+  if (db) {
+    try {
+      const snap = await getDoc(doc(db, 'global', `cert_tpl_${templateId}`));
+      if (snap.exists() && snap.data()?.config) {
+        const cfg = normalizeCertificateConfig(snap.data().config);
+        if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
+          try {
+            localStorage.setItem(`${TPL_DATA_LOCAL_PREFIX}${templateId}`, JSON.stringify(cfg));
+          } catch (_) {}
+        }
+        return cfg;
+      }
+    } catch (_) {}
+  }
+
+  if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(`${TPL_DATA_LOCAL_PREFIX}${templateId}`);
+      if (raw) return normalizeCertificateConfig(JSON.parse(raw));
+    } catch (_) {}
+  }
+
+  throw new Error('저장된 서식 데이터를 찾을 수 없습니다.');
+}
+
+/** 저장된 공용 상장 서식 삭제 */
+export async function deleteSavedCertificateTemplate(db, templateId) {
+  if (!templateId) return [];
+  const existingList = await loadSavedCertificateTemplates(db);
+  const nextIndex = existingList.filter((item) => item.id !== templateId);
+
+  writeLocalTemplateIndex(nextIndex);
+  if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(`${TPL_DATA_LOCAL_PREFIX}${templateId}`);
+    } catch (_) {}
+  }
+
+  if (db) {
+    try {
+      await deleteDoc(doc(db, 'global', `cert_tpl_${templateId}`)).catch(() => {});
+      await setDoc(
+        doc(db, 'global', 'certificateTemplates'),
+        { templates: nextIndex, updatedAt: Date.now() },
+        { merge: true }
+      );
+    } catch (_) {}
+  }
+
+  return nextIndex;
 }
 
 // --- 무의존성 PDF 1.4 바이너리 생성기 ---
@@ -791,8 +1219,11 @@ export async function exportCertificatePng(awardee, config, tournamentName = '')
   if (!awardee) throw new Error('저장할 상장 정보가 없습니다.');
 
   const canvas = await renderCertificateToCanvas(awardee, config, tournamentName);
+  const recipientPart = awardee.isTeam
+    ? `${awardee.teamName || '팀'}_${awardee.primaryMember?.realName || awardee.name || ''}`
+    : awardee.name || '선수';
   const safeBase = sanitizeFilename(
-    `상장_${awardee.eventName || ''}_${awardee.rank || '수상'}_${awardee.name || '선수'}`
+    `상장_${awardee.eventName || ''}_${awardee.rank || '수상'}_${recipientPart}`
   );
   const filename = `${safeBase}.png`;
 
@@ -816,7 +1247,7 @@ export async function exportCertificatePng(awardee, config, tournamentName = '')
       if (navigator.canShare({ files: [pngFile] })) {
         await navigator.share({
           files: [pngFile],
-          title: `${tournamentName || '탁구대회'} 상장 (${awardee.name || ''})`,
+          title: `${tournamentName || '탁구대회'} 상장 (${recipientPart})`,
         });
         return { method: 'share', filename };
       }

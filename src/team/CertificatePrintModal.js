@@ -1,5 +1,5 @@
 // src/team/CertificatePrintModal.js
-// v13.4 운영자(전체 인쇄·PDF·PNG·서식 서버저장) & 참가 선수 본인(본인인증 후 내 상장 PNG 저장) 공용 A4 상장 모달
+// v13.4.1 운영자(전체 인쇄·PDF·PNG·공용 서식 저장/불러오기) & 참가 선수 본인(본인인증 후 내 상장 PNG 저장) 공용 A4 상장 모달
 
 import React, { useEffect, useState, useMemo, useCallback } from 'react';
 import {
@@ -18,6 +18,7 @@ import {
 import { collection, doc, getDoc, getDocs, setDoc } from 'firebase/firestore';
 import { db } from '../../firebaseConfig';
 import {
+  confirmAction,
   extractPhoneLast4,
   hasDecimalGradeError,
   normalizeName,
@@ -26,7 +27,9 @@ import {
 } from '../../appUtils';
 import {
   DEFAULT_CERTIFICATE_CONFIG,
+  normalizeCertificateConfig,
   buildAwardeeList,
+  formatTeamMembersLine,
   compressTransparentPngOnWeb,
   extractIsoDateString,
   matchAwardeeToPlayer,
@@ -34,9 +37,20 @@ import {
   printCertificatesA4Web,
   exportCertificatesToA4Pdf,
   exportCertificatePng,
+  loadSavedCertificateTemplates,
+  saveCertificateTemplate,
+  loadCertificateTemplateConfig,
+  deleteSavedCertificateTemplate,
 } from './certificateUtils';
 
-const LOCAL_KEY_PREFIX = 'tt_manager_cert_cfg_v1_';
+const LOCAL_KEY_PREFIX = 'tt_manager_cert_cfg_v2_';
+
+function formatSavedShortDate(ms) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return '';
+  return `${d.getFullYear()}.${String(d.getMonth() + 1).padStart(2, '0')}.${String(d.getDate()).padStart(2, '0')}`;
+}
 
 export default function CertificatePrintModal({
   visible,
@@ -69,6 +83,12 @@ export default function CertificatePrintModal({
   const [loadingConfig, setLoadingConfig] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
 
+  // 공용 상장 서식 저장/불러오기 라이브러리 상태
+  const [savedTemplates, setSavedTemplates] = useState([]);
+  const [templateNameInput, setTemplateNameInput] = useState('');
+  const [templateBusy, setTemplateBusy] = useState(false);
+  const [showTemplatePanel, setShowTemplatePanel] = useState(false);
+
   const [awardees, setAwardees] = useState([]);
   const [activeIndex, setActiveIndex] = useState(0);
   const [previewDataUrl, setPreviewDataUrl] = useState('');
@@ -80,7 +100,7 @@ export default function CertificatePrintModal({
   const [verifyPinInput, setVerifyPinInput] = useState('');
   const [verifying, setVerifying] = useState(false);
 
-  // 모달 열릴 때 Firestore(tournaments/{id}/assets/certificate) -> localStorage 순으로 서식 로드
+  // 모달 열릴 때 Firestore(tournaments/{id}/assets/certificate) -> localStorage 순으로 서식 로드 + 공용 서식 목록 로드
   useEffect(() => {
     if (!visible) return;
     let cancelled = false;
@@ -105,9 +125,17 @@ export default function CertificatePrintModal({
         } catch (_) {}
       }
 
+      const normalized = normalizeCertificateConfig(merged);
       if (!cancelled) {
-        setConfig(merged);
+        setConfig(normalized);
         setLoadingConfig(false);
+      }
+
+      if (isAdmin) {
+        try {
+          const tplList = await loadSavedCertificateTemplates(db);
+          if (!cancelled) setSavedTemplates(tplList);
+        } catch (_) {}
       }
     };
 
@@ -115,7 +143,7 @@ export default function CertificatePrintModal({
     return () => {
       cancelled = true;
     };
-  }, [visible, tournamentId, initialDefaultConfig]);
+  }, [visible, tournamentId, initialDefaultConfig, isAdmin]);
 
   // 기존 PIN 세션 자동 연결
   useEffect(() => {
@@ -132,15 +160,31 @@ export default function CertificatePrintModal({
     }
   }, [visible, isAdmin, playerScorer]);
 
-  // 수상자 목록 생성
+  // 수상자 목록 생성 (단체전은 팀원 수만큼 순서 회전 매수 자동 생성)
   useEffect(() => {
     if (!visible) return;
     const list = buildAwardeeList(rawAwardees, config);
     setAwardees(list);
     setActiveIndex(0);
-  }, [visible, rawAwardees, config.splitTeamMembers]);
+  }, [visible, rawAwardees]);
 
-  // 참가 선수 본인 모드일 때 본인 수상 상장만 엄격하게 필터링 (4강 이상 / 풀리그 1~3위)
+  // 부수 괄호 표기 ON/OFF 전환 시 수동 편집되지 않은 단체전 성명 문자열 실시간 갱신
+  useEffect(() => {
+    setAwardees((prev) =>
+      prev.map((item) => {
+        if (!item.isTeam || item.manualNameEdited || !Array.isArray(item.orderedMembers) || item.orderedMembers.length === 0) {
+          return item;
+        }
+        return {
+          ...item,
+          name: formatTeamMembersLine(item.orderedMembers, config.showGradeInName),
+        };
+      })
+    );
+  }, [config.showGradeInName]);
+
+  // 참가 선수 본인 모드일 때 본인 수상 상장만 엄격하게 필터링
+  // (단체전은 본인 이름과 부수가 맨 앞에 배치된 1매만 매칭)
   const visibleAwardees = useMemo(() => {
     if (isAdmin) return awardees;
     if (!verifiedPlayer) return [];
@@ -156,11 +200,11 @@ export default function CertificatePrintModal({
 
   const activeAwardee = visibleAwardees[activeIndex] || null;
 
-  // 설정 변경 시 로컬 즉시 백업
+  // 설정 변경 시 현재 대회 로컬 즉시 백업
   const updateConfig = useCallback(
     (patch) => {
       setConfig((prev) => {
-        const next = { ...prev, ...patch };
+        const next = normalizeCertificateConfig({ ...prev, ...patch });
         if (Platform.OS === 'web' && typeof localStorage !== 'undefined') {
           try {
             localStorage.setItem(`${LOCAL_KEY_PREFIX}${tournamentId}`, JSON.stringify(next));
@@ -172,7 +216,7 @@ export default function CertificatePrintModal({
     [tournamentId]
   );
 
-  // 운영자 전용: 상장 서식·로고·직인을 Firestore(assets/certificate)에 저장 (참가 선수에게 동일 반영)
+  // 운영자 전용: 현재 대회 공식 서식 서버 적용 (tournaments/{id}/assets/certificate)
   const handleSaveConfigToServer = async () => {
     if (!isAdmin || !tournament?.id || savingConfig) return;
     setSavingConfig(true);
@@ -194,8 +238,8 @@ export default function CertificatePrintModal({
         { merge: true }
       );
       showNotice(
-        '저장 완료',
-        '상장 서식(기관명·직인·로고·호수 설정)이 대회 서버에 저장되었습니다.\n참가 선수가 본인 상장을 저장할 때도 동일한 서식이 적용됩니다.'
+        '대회 서식 적용 완료',
+        '현재 설정된 상장 서식(기관명·직인·로고·본문·호수)이 이 대회 서버에 저장되었습니다.\n참가 선수가 본인 상장을 저장할 때도 동일한 서식이 적용됩니다.'
       );
     } catch (err) {
       showNotice(
@@ -207,6 +251,84 @@ export default function CertificatePrintModal({
     }
   };
 
+  // 공용 상장 서식 프리셋 저장 (향후 다른 대회에서도 불러와 재사용 가능)
+  const handleSaveReusableTemplate = async () => {
+    if (!isAdmin || templateBusy) return;
+    const trimmed = templateNameInput.trim();
+    if (!trimmed) {
+      showNotice('입력 확인', '저장할 서식 이름을 입력해 주세요. (예: 부여군탁구협회 기본 상장)');
+      return;
+    }
+    setTemplateBusy(true);
+    try {
+      const res = await saveCertificateTemplate(db, trimmed, config);
+      setSavedTemplates(res.templates);
+      setTemplateNameInput('');
+      showNotice(
+        res.overwritten ? '서식 업데이트 완료' : '서식 저장 완료',
+        `[${trimmed}] 서식이 저장되었습니다.${
+          res.syncedToServer
+            ? '\n전체 대회 공용 서버에 저장되어 향후 새 대회에서도 바로 불러와 사용할 수 있습니다.'
+            : '\n현재 기기에 저장되었습니다.'
+        }`
+      );
+    } catch (err) {
+      showNotice('서식 저장 오류', err?.message || '서식 저장 중 오류가 발생했습니다.');
+    } finally {
+      setTemplateBusy(false);
+    }
+  };
+
+  // 저장된 공용 상장 서식 불러오기 (현재 대회의 수여일자 awardDate는 유지)
+  const handleLoadReusableTemplate = async (tplMeta) => {
+    if (!isAdmin || templateBusy || !tplMeta?.id) return;
+    setTemplateBusy(true);
+    try {
+      const loadedCfg = await loadCertificateTemplateConfig(db, tplMeta.id);
+      const keepAwardDate = config.awardDate || extractIsoDateString(details.eventDate);
+      const nextCfg = normalizeCertificateConfig({
+        ...loadedCfg,
+        awardDate: keepAwardDate,
+      });
+      updateConfig(nextCfg);
+
+      // 불러온 시작 번호에 맞춰 호수 연번도 재정렬
+      const startNum = Math.max(1, parseInt(nextCfg.serialStartNumber, 10) || 1);
+      setAwardees((prev) => prev.map((item, idx) => ({ ...item, serialNo: startNum + idx })));
+
+      showNotice(
+        '서식 불러오기 완료',
+        `[${tplMeta.name}] 서식을 불러왔습니다. (수여일자는 현재 대회 일정으로 유지됩니다.)\n참가 선수에게도 이 서식을 적용하려면 [☁️ 이 대회 적용]을 눌러주세요.`
+      );
+    } catch (err) {
+      showNotice('불러오기 오류', err?.message || '저장된 서식을 불러오지 못했습니다.');
+    } finally {
+      setTemplateBusy(false);
+    }
+  };
+
+  // 저장된 공용 상장 서식 삭제
+  const handleDeleteReusableTemplate = (tplMeta) => {
+    if (!isAdmin || templateBusy || !tplMeta?.id) return;
+    confirmAction(
+      '저장된 서식 삭제',
+      `[${tplMeta.name}] 서식을 삭제하시겠습니까?`,
+      async () => {
+        setTemplateBusy(true);
+        try {
+          const nextList = await deleteSavedCertificateTemplate(db, tplMeta.id);
+          setSavedTemplates(nextList);
+        } catch (err) {
+          showNotice('삭제 오류', err?.message || '서식 삭제 중 오류가 발생했습니다.');
+        } finally {
+          setTemplateBusy(false);
+        }
+      },
+      '삭제',
+      '취소'
+    );
+  };
+
   // 시작 호수 변경 시 전체 수상자 일괄 연번 재계산
   const handleStartNumberChange = (val) => {
     const startNum = Math.max(1, parseInt(val, 10) || 1);
@@ -214,7 +336,7 @@ export default function CertificatePrintModal({
     setAwardees((prev) => prev.map((item, idx) => ({ ...item, serialNo: startNum + idx })));
   };
 
-  // 워터마크 / 직인 투명 PNG 업로드
+  // 워터마크 / 직인 투명 PNG 업로드 (원본 5MB 제한 + 자동 리사이즈 + 합산 저장 용량 검증)
   const handleImageUpload = (fieldKey, maxDim = 480) => {
     if (!isAdmin || Platform.OS !== 'web') return;
     const input = document.createElement('input');
@@ -223,10 +345,31 @@ export default function CertificatePrintModal({
     input.onchange = (e) => {
       const file = e.target.files?.[0];
       if (!file) return;
+      if (file.size > 5 * 1024 * 1024) {
+        showNotice(
+          '파일 용량 초과',
+          '원본 이미지 파일 용량은 5MB 이하만 업로드할 수 있습니다.\n이미지 크기를 줄인 뒤 다시 시도해 주세요.'
+        );
+        return;
+      }
       const reader = new FileReader();
       reader.onload = async () => {
         try {
-          const resized = await compressTransparentPngOnWeb(reader.result, maxDim);
+          let targetDim = maxDim;
+          let resized = await compressTransparentPngOnWeb(reader.result, targetDim);
+          // 단일 이미지가 과도하게 크면(Base64 420KB 초과) 해상도를 단계적으로 낮춰 안전 저장
+          while (resized.length > 420000 && targetDim > 180) {
+            targetDim = Math.round(targetDim * 0.78);
+            resized = await compressTransparentPngOnWeb(reader.result, targetDim);
+          }
+          const nextCandidate = { ...config, [fieldKey]: resized };
+          if (JSON.stringify(nextCandidate).length > 780000) {
+            showNotice(
+              '저장 용량 초과',
+              '배경 로고와 직인 이미지의 합산 용량이 서버 저장 한도(약 550KB)를 초과했습니다.\n더 가벼운 투명 PNG 이미지로 등록해 주세요.'
+            );
+            return;
+          }
           updateConfig({ [fieldKey]: resized });
         } catch (err) {
           showNotice('이미지 오류', err?.message || '이미지 처리에 실패했습니다.');
@@ -465,13 +608,18 @@ export default function CertificatePrintModal({
         eventName: '개인전',
         rank: '장려상',
         club: '',
+        teamName: '',
         name: '홍길동',
         rawName: '홍길동',
-        grade: '',
+        grade: '6',
         plusMinus: '',
         isTeam: false,
-        isSplitMember: false,
+        primaryMember: null,
+        orderedMembers: [],
         members: [],
+        copyIndex: 1,
+        copyTotal: 1,
+        manualNameEdited: false,
       },
     ];
     setAwardees(nextList);
@@ -494,6 +642,20 @@ export default function CertificatePrintModal({
 
   const selectedCount = awardees.filter((a) => a.selected !== false).length;
 
+  const getChipLabel = (item) => {
+    if (item.isTeam) {
+      const firstP = item.primaryMember?.realName || '';
+      const suffix =
+        firstP && item.copyTotal > 1
+          ? ` · ${firstP} (${item.copyIndex}/${item.copyTotal})`
+          : firstP
+          ? ` · ${firstP}`
+          : '';
+      return `[${item.rank}] ${item.teamName || item.name}${suffix}`;
+    }
+    return `[${item.rank}] ${item.name}`;
+  };
+
   return (
     <Modal visible={visible} animationType="slide" transparent={false} onRequestClose={onClose}>
       <View style={styles.root}>
@@ -505,7 +667,7 @@ export default function CertificatePrintModal({
             </Text>
             <Text style={styles.headerSub}>
               {isAdmin
-                ? '운영자 모드 · A4 정사이즈 인쇄 / 다중 PDF / PNG 저장 및 공식 서식 서버 저장'
+                ? '운영자 모드 · A4 정사이즈 인쇄 / 다중 PDF / PNG 저장 및 공용 서식 저장·불러오기'
                 : verifiedPlayer
                 ? `참가 선수 본인 모드 · ${verifiedPlayer.name}님 본인 수상 상장만 이미지 저장 가능`
                 : '참가 선수 본인 확인 후 본인 수상 상장을 A4 이미지(PNG)로 저장할 수 있습니다.'}
@@ -537,7 +699,8 @@ export default function CertificatePrintModal({
               <Text style={styles.verifyTitle}>🎯 참가 선수 본인 확인</Text>
               <Text style={styles.verifyDesc}>
                 개인정보 보호를 위해 본인 성명과 4자리 PIN 번호를 확인한 뒤{'\n'}
-                본인이 수상한 상장(4강 이상 · 풀리그 1~3위)만 A4 고화질 이미지(PNG)로 저장할 수 있습니다.
+                본인이 수상한 상장(4강 이상 · 풀리그 1~3위)만 A4 고화질 이미지(PNG)로 저장할 수 있습니다.{'\n'}
+                단체전 수상 시 본인 이름과 부수가 맨 앞에 출력됩니다.
               </Text>
 
               <Text style={styles.label}>성명</Text>
@@ -609,7 +772,7 @@ export default function CertificatePrintModal({
                           style={[styles.chip, idx === activeIndex && styles.chipActive]}
                         >
                           <Text style={[styles.chipText, idx === activeIndex && { color: '#1D4ED8', fontWeight: '800' }]}>
-                            [{item.rank}] {item.eventName} · {item.name}
+                            [{item.rank}] {item.eventName} · {item.isTeam ? item.teamName : item.name}
                           </Text>
                         </TouchableOpacity>
                       ))}
@@ -644,7 +807,7 @@ export default function CertificatePrintModal({
                 <View style={styles.section}>
                   <View style={styles.rowBetween}>
                     <Text style={styles.sectionTitle}>
-                      1. 수상자 목록 ({selectedCount}/{awardees.length}명 선택)
+                      1. 수상자 목록 ({selectedCount}/{awardees.length}매 선택)
                     </Text>
                     <View style={{ flexDirection: 'row', gap: 6 }}>
                       <TouchableOpacity
@@ -663,6 +826,10 @@ export default function CertificatePrintModal({
                       </TouchableOpacity>
                     </View>
                   </View>
+
+                  <Text style={styles.helperText}>
+                    ※ 단체전은 팀원 수(2명→2매, 3명→3매)만큼 각 선수 이름이 맨 앞에 오도록 자동 순번 생성됩니다.
+                  </Text>
 
                   {awardees.length === 0 ? (
                     <Text style={{ fontSize: 12.5, color: '#64748B', paddingVertical: 10 }}>
@@ -685,7 +852,7 @@ export default function CertificatePrintModal({
                             </Text>
                           </TouchableOpacity>
                           <Text style={[styles.chipText, idx === activeIndex && { color: '#1D4ED8', fontWeight: '800' }]}>
-                            [{item.rank}] {item.name}
+                            {getChipLabel(item)}
                           </Text>
                         </TouchableOpacity>
                       ))}
@@ -718,35 +885,140 @@ export default function CertificatePrintModal({
                           onChangeText={(v) => updateAwardee(activeIndex, { eventName: v })}
                         />
                       </View>
-                      <View style={styles.field}>
-                        <Text style={styles.label}>소속</Text>
-                        <TextInput
-                          style={styles.input}
-                          value={activeAwardee.club}
-                          onChangeText={(v) => updateAwardee(activeIndex, { club: v })}
-                        />
-                      </View>
-                      <View style={styles.field}>
-                        <Text style={styles.label}>성명</Text>
-                        <TextInput
-                          style={styles.input}
-                          value={activeAwardee.name}
-                          onChangeText={(v) => updateAwardee(activeIndex, { name: v })}
-                        />
-                      </View>
-                      <View style={styles.field}>
-                        <Text style={styles.label}>부수 (괄호 표기용)</Text>
-                        <TextInput
-                          style={styles.input}
-                          value={String(activeAwardee.grade ?? '')}
-                          onChangeText={(v) => updateAwardee(activeIndex, { grade: v })}
-                        />
-                      </View>
+                      {activeAwardee.isTeam ? (
+                        <>
+                          <View style={styles.field}>
+                            <Text style={styles.label}>팀명 (소속 대신 출력)</Text>
+                            <TextInput
+                              style={styles.input}
+                              value={activeAwardee.teamName}
+                              onChangeText={(v) => updateAwardee(activeIndex, { teamName: v })}
+                            />
+                          </View>
+                          <View style={styles.fieldFull}>
+                            <Text style={styles.label}>성명 (순위 아래 줄 출력 · 앞 선수부터 순서대로 표기)</Text>
+                            <TextInput
+                              style={styles.input}
+                              value={activeAwardee.name}
+                              onChangeText={(v) =>
+                                updateAwardee(activeIndex, { name: v, manualNameEdited: true })
+                              }
+                            />
+                          </View>
+                        </>
+                      ) : (
+                        <>
+                          <View style={styles.field}>
+                            <Text style={styles.label}>소속</Text>
+                            <TextInput
+                              style={styles.input}
+                              value={activeAwardee.club}
+                              onChangeText={(v) => updateAwardee(activeIndex, { club: v })}
+                            />
+                          </View>
+                          <View style={styles.field}>
+                            <Text style={styles.label}>성명</Text>
+                            <TextInput
+                              style={styles.input}
+                              value={activeAwardee.name}
+                              onChangeText={(v) => updateAwardee(activeIndex, { name: v })}
+                            />
+                          </View>
+                          <View style={styles.field}>
+                            <Text style={styles.label}>부수 (괄호 표기용)</Text>
+                            <TextInput
+                              style={styles.input}
+                              value={String(activeAwardee.grade ?? '')}
+                              onChangeText={(v) => updateAwardee(activeIndex, { grade: v })}
+                            />
+                          </View>
+                        </>
+                      )}
                     </View>
                   )}
                 </View>
 
-                {/* 2. A4 상장 서식 · 기관 · 직인 · 권한 설정 */}
+                {/* 2. 저장된 공용 상장 서식 저장 / 불러오기 */}
+                <View style={styles.section}>
+                  <TouchableOpacity
+                    style={styles.rowBetween}
+                    onPress={() => setShowTemplatePanel((v) => !v)}
+                  >
+                    <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>
+                      📂 공용 상장 서식 저장 · 불러오기 ({savedTemplates.length}개)
+                    </Text>
+                    <Text style={{ fontSize: 12, fontWeight: '700', color: '#2563EB' }}>
+                      {showTemplatePanel ? '접기 ▲' : '열기 ▼'}
+                    </Text>
+                  </TouchableOpacity>
+
+                  {showTemplatePanel && (
+                    <View style={{ marginTop: 10 }}>
+                      <Text style={styles.helperText}>
+                        현재 기관명·직인·로고·테두리·본문 서식을 이름으로 저장해 두면, 향후 다른 대회에서도 바로 불러와 재사용할 수 있습니다.
+                      </Text>
+
+                      <View style={{ flexDirection: 'row', gap: 6, marginTop: 8, marginBottom: 10 }}>
+                        <TextInput
+                          style={[styles.input, { flex: 1 }]}
+                          placeholder="서식 이름 입력 (예: 부여군탁구협회 기본 상장)"
+                          value={templateNameInput}
+                          onChangeText={setTemplateNameInput}
+                        />
+                        <TouchableOpacity
+                          disabled={templateBusy}
+                          onPress={handleSaveReusableTemplate}
+                          style={[styles.smallBtn, { justifyContent: 'center', backgroundColor: '#1E3A8A' }]}
+                        >
+                          <Text style={styles.smallBtnText}>
+                            {templateBusy ? '처리 중...' : '💾 서식 저장'}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      {savedTemplates.length === 0 ? (
+                        <Text style={{ fontSize: 12, color: '#94A3B8', paddingVertical: 6 }}>
+                          아직 저장된 공용 서식이 없습니다.
+                        </Text>
+                      ) : (
+                        savedTemplates.map((tpl) => (
+                          <View key={tpl.id} style={styles.templateRow}>
+                            <View style={{ flex: 1 }}>
+                              <Text style={styles.templateName} numberOfLines={1}>
+                                {tpl.name}
+                              </Text>
+                              <Text style={styles.templateMeta} numberOfLines={1}>
+                                {tpl.issuerTitle || '기관'} {tpl.issuerName || ''} ·{' '}
+                                {tpl.includeBorder ? '금박테두리' : '기성용지'}
+                                {tpl.hasWatermark ? ' · 로고' : ''}
+                                {tpl.hasSeal ? ' · 직인PNG' : ''}
+                                {tpl.savedAt ? ` · ${formatSavedShortDate(tpl.savedAt)}` : ''}
+                              </Text>
+                            </View>
+                            <View style={{ flexDirection: 'row', gap: 6 }}>
+                              <TouchableOpacity
+                                disabled={templateBusy}
+                                onPress={() => handleLoadReusableTemplate(tpl)}
+                                style={[styles.smallBtn, { backgroundColor: '#059669' }]}
+                              >
+                                <Text style={styles.smallBtnText}>불러오기</Text>
+                              </TouchableOpacity>
+                              <TouchableOpacity
+                                disabled={templateBusy}
+                                onPress={() => handleDeleteReusableTemplate(tpl)}
+                                style={[styles.smallBtn, { backgroundColor: '#DC2626' }]}
+                              >
+                                <Text style={styles.smallBtnText}>삭제</Text>
+                              </TouchableOpacity>
+                            </View>
+                          </View>
+                        ))
+                      )}
+                    </View>
+                  )}
+                </View>
+
+                {/* 3. A4 상장 서식 · 기관 · 직인 · 권한 설정 */}
                 <View style={styles.section}>
                   <View style={styles.rowBetween}>
                     <Text style={styles.sectionTitle}>2. A4 상장 서식 · 기관 · 직인 설정</Text>
@@ -756,7 +1028,7 @@ export default function CertificatePrintModal({
                       style={[styles.smallBtn, { backgroundColor: '#0F766E' }]}
                     >
                       <Text style={styles.smallBtnText}>
-                        {savingConfig ? '저장 중...' : '☁️ 서식 서버 저장'}
+                        {savingConfig ? '저장 중...' : '☁️ 이 대회 적용'}
                       </Text>
                     </TouchableOpacity>
                   </View>
@@ -801,18 +1073,10 @@ export default function CertificatePrintModal({
                   )}
 
                   <View style={styles.switchRow}>
-                    <Text style={styles.switchLabel}>성명 뒤 부수 괄호 표기 (예: 정용준(8))</Text>
+                    <Text style={styles.switchLabel}>성명 뒤 부수 괄호 표기 (예: 홍길동(6))</Text>
                     <Switch
                       value={Boolean(config.showGradeInName)}
                       onValueChange={(v) => updateConfig({ showGradeInName: v })}
-                    />
-                  </View>
-
-                  <View style={styles.switchRow}>
-                    <Text style={styles.switchLabel}>단체전 팀원별 개별 1인 1장 자동 분할</Text>
-                    <Switch
-                      value={Boolean(config.splitTeamMembers)}
-                      onValueChange={(v) => updateConfig({ splitTeamMembers: v })}
                     />
                   </View>
 
@@ -873,7 +1137,7 @@ export default function CertificatePrintModal({
 
                   <View style={{ marginTop: 8 }}>
                     <Text style={styles.label}>
-                      본문 문구 ({'{subject}'}, {'{tournamentName}'} 자동 치환)
+                      본문 문구 (어절 줄바꿈 · 양쪽 정렬 자동 적용 / {'{subject}'}, {'{tournamentName}'} 치환)
                     </Text>
                     <TextInput
                       style={[styles.input, { height: 74, textAlignVertical: 'top' }]}
@@ -936,6 +1200,24 @@ export default function CertificatePrintModal({
                       </TouchableOpacity>
                     )}
                   </View>
+
+                  <View style={styles.uploadGuideBox}>
+                    <Text style={styles.uploadGuideTitle}>📌 배경 로고 · 직인 이미지 권장 규격 및 제한</Text>
+                    <Text style={styles.uploadGuideItem}>
+                      • 배경 로고: 권장 해상도 520×520px 이하 (초과 시 자동 축소) · 투명 PNG 권장 (JPG/WebP 가능)
+                    </Text>
+                    <Text style={styles.uploadGuideItem}>
+                      • 직인 로고: 권장 해상도 360×360px 이하 (1:1 정사각형, 초과 시 자동 축소) · 배경 투명 PNG 권장
+                    </Text>
+                    <Text style={styles.uploadGuideItem}>
+                      • 용량 제한: 원본 파일 개당 최대 5MB 이하 / 자동 변환 후 배경 로고 + 직인 합산 약 550KB 이하 (서버 저장 한도 780KB)
+                    </Text>
+                    {(Boolean(config.watermarkDataUrl) || Boolean(config.sealDataUrl)) && (
+                      <Text style={styles.uploadGuideUsage}>
+                        현재 등록 용량: 배경 로고 {Math.round((config.watermarkDataUrl?.length || 0) * 0.75 / 1024)}KB · 직인 {Math.round((config.sealDataUrl?.length || 0) * 0.75 / 1024)}KB (합산 {Math.round(((config.watermarkDataUrl?.length || 0) + (config.sealDataUrl?.length || 0)) * 0.75 / 1024)}KB / 약 550KB)
+                      </Text>
+                    )}
+                  </View>
                 </View>
               </View>
 
@@ -943,7 +1225,12 @@ export default function CertificatePrintModal({
               {Platform.OS === 'web' && (
                 <View style={[styles.section, isWide && styles.wideRight]}>
                   <Text style={styles.sectionTitle}>
-                    3. A4 실시간 미리보기 {activeAwardee ? `(${activeAwardee.name})` : ''}
+                    3. A4 실시간 미리보기{' '}
+                    {activeAwardee
+                      ? activeAwardee.isTeam
+                        ? `(${activeAwardee.teamName} · ${activeAwardee.primaryMember?.realName || ''})`
+                        : `(${activeAwardee.name})`
+                      : ''}
                   </Text>
                   {previewDataUrl ? (
                     <View style={styles.previewWrap}>
@@ -1006,7 +1293,11 @@ export default function CertificatePrintModal({
                     activeAwardee &&
                     runAction(
                       () => exportCertificatePng(activeAwardee, config, tournamentName),
-                      `${activeAwardee.name} 상장 이미지(PNG)가 저장되었습니다.`
+                      `${
+                        activeAwardee.isTeam
+                          ? `${activeAwardee.teamName} (${activeAwardee.primaryMember?.realName || ''})`
+                          : activeAwardee.name
+                      } 상장 이미지(PNG)가 저장되었습니다.`
                     )
                   }
                 >
@@ -1020,7 +1311,7 @@ export default function CertificatePrintModal({
                   activeAwardee &&
                   runAction(
                     () => exportCertificatePng(activeAwardee, config, tournamentName),
-                    `${activeAwardee.name} 상장 A4 이미지(PNG)가 저장되었습니다.`
+                    `${verifiedPlayer?.name || activeAwardee.name}님 상장 A4 이미지(PNG)가 저장되었습니다.`
                   )
                 }
               >
@@ -1063,11 +1354,13 @@ const styles = StyleSheet.create({
     borderColor: '#E2E8F0',
   },
   sectionTitle: { fontSize: 14, fontWeight: '800', color: '#0F172A', marginBottom: 8 },
+  helperText: { fontSize: 11.5, color: '#64748B', lineHeight: 17, marginBottom: 4 },
   rowBetween: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 8, marginBottom: 6 },
   switchRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 6, gap: 8 },
   switchLabel: { flex: 1, fontSize: 12.5, color: '#334155', fontWeight: '600' },
   grid2: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 6 },
   field: { width: '48%', minWidth: 140, flexGrow: 1 },
+  fieldFull: { width: '100%' },
   label: { fontSize: 12, color: '#334155', marginBottom: 4, fontWeight: '700' },
   input: {
     borderWidth: 1,
@@ -1108,6 +1401,32 @@ const styles = StyleSheet.create({
   smallBtnText: { color: '#FFFFFF', fontSize: 12, fontWeight: '700' },
   fontBtn: { paddingHorizontal: 12, paddingVertical: 7, borderRadius: 7, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F8FAFC' },
   fontBtnActive: { backgroundColor: '#0F172A', borderColor: '#0F172A' },
+  templateRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+    backgroundColor: '#F8FAFC',
+    marginBottom: 6,
+  },
+  templateName: { fontSize: 13, fontWeight: '800', color: '#0F172A' },
+  templateMeta: { fontSize: 11, color: '#64748B', marginTop: 2 },
+  uploadGuideBox: {
+    marginTop: 10,
+    padding: 10,
+    borderRadius: 8,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  uploadGuideTitle: { fontSize: 11.5, fontWeight: '800', color: '#334155', marginBottom: 4 },
+  uploadGuideItem: { fontSize: 11, color: '#64748B', lineHeight: 17 },
+  uploadGuideUsage: { fontSize: 11, fontWeight: '700', color: '#0F766E', marginTop: 4 },
   previewWrap: { alignItems: 'center', paddingVertical: 6 },
   footerBar: {
     flexDirection: 'row',

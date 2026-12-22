@@ -4529,7 +4529,7 @@ export function TournamentResultsScreen({
     const globalPlayers = Array.isArray(tourneyCtx.globalPlayers) ? tourneyCtx.globalPlayers : [];
     const regs = Array.isArray(tournament?.registrations) ? tournament.registrations : [];
 
-    // 개인전 표시 문자열('정용준(8)' 등)에서 소속·부수·playerId·PIN 역추적
+    // 개인전 표시 문자열('홍길동(6)' 등)에서 소속·부수·playerId·PIN 역추적
     const lookupIndMeta = (displayStr) => {
       const raw = String(displayStr || '').trim();
       const parsed = splitPlayerNameAndGrade(raw);
@@ -4591,12 +4591,30 @@ export function TournamentResultsScreen({
 
       const firstMemberClub =
         hit?.members?.find((m) => m.club && m.club !== DEFAULT_CLUB_KEY)?.club || '';
-      return {
-        teamId: hit?.id || null,
-        teamName: hit?.teamName || baseName || raw,
-        club: (hit?.club && hit.club !== DEFAULT_CLUB_KEY ? hit.club : '') || firstMemberClub,
-        captainPin: hit?.captainPin || hit?.pin || '',
-        members: Array.isArray(hit?.members)
+      const fallbackParsedMembers = (() => {
+        const parenMatch = raw.match(/\(([^)]+)\)/);
+        if (!parenMatch) return [];
+        const beforeDot = parenMatch[1].split('·')[0];
+        return beforeDot
+          .split(',')
+          .map((token) => token.trim())
+          .filter(Boolean)
+          .map((token) => {
+            const p = splitPlayerNameAndGrade(token);
+            return {
+              name: token,
+              realName: p.realName || token,
+              grade: p.grade ?? '',
+              plusMinus: p.plusMinus || '',
+              club: '',
+              playerId: null,
+              pin: '',
+            };
+          });
+      })();
+
+      const resolvedMembers =
+        Array.isArray(hit?.members) && hit.members.length > 0
           ? hit.members.map((m) => {
               const p = splitPlayerNameAndGrade(m.realName || m.name || '', m.grade);
               return {
@@ -4612,7 +4630,14 @@ export function TournamentResultsScreen({
                 pin: m.pin || '',
               };
             })
-          : [],
+          : fallbackParsedMembers;
+
+      return {
+        teamId: hit?.id || null,
+        teamName: hit?.teamName || baseName || raw,
+        club: (hit?.club && hit.club !== DEFAULT_CLUB_KEY ? hit.club : '') || firstMemberClub,
+        captainPin: hit?.captainPin || hit?.pin || '',
+        members: resolvedMembers,
       };
     };
 
