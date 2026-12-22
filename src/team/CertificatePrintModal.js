@@ -33,6 +33,7 @@ import {
   compressTransparentPngOnWeb,
   extractIsoDateString,
   matchAwardeeToPlayer,
+  personalizeAwardeeForPlayer,
   renderCertificateToCanvas,
   printCertificatesA4Web,
   exportCertificatesToA4Pdf,
@@ -90,7 +91,8 @@ export default function CertificatePrintModal({
   const [showTemplatePanel, setShowTemplatePanel] = useState(false);
 
   const [awardees, setAwardees] = useState([]);
-  const [activeIndex, setActiveIndex] = useState(0);
+  const [activeAwardeeId, setActiveAwardeeId] = useState(null);
+  const [eventFilter, setEventFilter] = useState('ALL'); // 'ALL' | 'IND' | 'TEAM' | 'EV::<eventName>'
   const [previewDataUrl, setPreviewDataUrl] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -160,13 +162,20 @@ export default function CertificatePrintModal({
     }
   }, [visible, isAdmin, playerScorer]);
 
-  // 수상자 목록 생성 (단체전은 팀원 수만큼 순서 회전 매수 자동 생성)
+  // 수상자 목록 생성 (단체전 순서 회전 생성 옵션 ON/OFF 실시간 반영)
   useEffect(() => {
     if (!visible) return;
     const list = buildAwardeeList(rawAwardees, config);
     setAwardees(list);
-    setActiveIndex(0);
-  }, [visible, rawAwardees]);
+    setActiveAwardeeId((prevId) =>
+      prevId && list.some((a) => a.id === prevId) ? prevId : list[0]?.id || null
+    );
+  }, [visible, rawAwardees, config.rotateTeamMemberCopies]);
+
+  // 모달 새로 열릴 때 종목 필터 초기화
+  useEffect(() => {
+    if (visible) setEventFilter('ALL');
+  }, [visible]);
 
   // 부수 괄호 표기 ON/OFF 전환 시 수동 편집되지 않은 단체전 성명 문자열 실시간 갱신
   useEffect(() => {
@@ -183,22 +192,71 @@ export default function CertificatePrintModal({
     );
   }, [config.showGradeInName]);
 
-  // 참가 선수 본인 모드일 때 본인 수상 상장만 엄격하게 필터링
-  // (단체전은 본인 이름과 부수가 맨 앞에 배치된 1매만 매칭)
-  const visibleAwardees = useMemo(() => {
-    if (isAdmin) return awardees;
-    if (!verifiedPlayer) return [];
-    return awardees.filter((item) => matchAwardeeToPlayer(item, verifiedPlayer));
-  }, [isAdmin, awardees, verifiedPlayer]);
+  // 운영자용 종목/경기별 필터 탭 목록 자동 구성
+  const eventFilterTabs = useMemo(() => {
+    if (!isAdmin || awardees.length === 0) return [];
+    const tabs = [{ key: 'ALL', label: `전체 (${awardees.length}매)` }];
+    const indCount = awardees.filter((a) => !a.isTeam).length;
+    const teamCount = awardees.filter((a) => a.isTeam).length;
+    const eventCounts = new Map();
+    awardees.forEach((a) => {
+      const ev = String(a.eventName || (a.isTeam ? '단체전' : '개인전')).trim();
+      const prev = eventCounts.get(ev) || { count: 0, isTeam: Boolean(a.isTeam) };
+      eventCounts.set(ev, { count: prev.count + 1, isTeam: prev.isTeam });
+    });
 
-  // 인덱스 안전 보정
-  useEffect(() => {
-    if (activeIndex >= visibleAwardees.length) {
-      setActiveIndex(0);
+    const uniqueEvents = Array.from(eventCounts.entries());
+    const hasBothTypes = indCount > 0 && teamCount > 0;
+    const indEventsCnt = uniqueEvents.filter(([, v]) => !v.isTeam).length;
+    const teamEventsCnt = uniqueEvents.filter(([, v]) => v.isTeam).length;
+
+    if (hasBothTypes && (indEventsCnt > 1 || teamEventsCnt > 1)) {
+      tabs.push({ key: 'IND', label: `🏓 개인전 전체 (${indCount}매)` });
+      tabs.push({ key: 'TEAM', label: `🤝 단체전 전체 (${teamCount}매)` });
     }
-  }, [visibleAwardees.length, activeIndex]);
 
-  const activeAwardee = visibleAwardees[activeIndex] || null;
+    if (uniqueEvents.length > 1) {
+      uniqueEvents.forEach(([evName, info]) => {
+        const icon = info.isTeam ? '🤝' : '🏓';
+        tabs.push({ key: `EV::${evName}`, label: `${icon} ${evName} (${info.count}매)` });
+      });
+    }
+
+    return tabs;
+  }, [isAdmin, awardees]);
+
+  // 현재 표시 대상 수상자 목록
+  // - 운영자: 선택한 종목/경기 탭으로 필터링
+  // - 참가 선수 본인: 본인 수상 상장만 필터링 (+ 단체전 팀당 1매 모드에서도 본인 이름·부수를 맨 앞으로 자동 배치)
+  const visibleAwardees = useMemo(() => {
+    if (isAdmin) {
+      if (eventFilter === 'ALL') return awardees;
+      if (eventFilter === 'IND') return awardees.filter((a) => !a.isTeam);
+      if (eventFilter === 'TEAM') return awardees.filter((a) => a.isTeam);
+      if (eventFilter.startsWith('EV::')) {
+        const targetEv = eventFilter.slice(4);
+        return awardees.filter((a) => String(a.eventName || '').trim() === targetEv);
+      }
+      return awardees;
+    }
+    if (!verifiedPlayer) return [];
+    return awardees
+      .filter((item) => matchAwardeeToPlayer(item, verifiedPlayer))
+      .map((item) => personalizeAwardeeForPlayer(item, verifiedPlayer, config.showGradeInName));
+  }, [isAdmin, awardees, eventFilter, verifiedPlayer, config.showGradeInName]);
+
+  // 활성 선택 ID 안전 보정
+  useEffect(() => {
+    if (visibleAwardees.length === 0) return;
+    if (!activeAwardeeId || !visibleAwardees.some((a) => a.id === activeAwardeeId)) {
+      setActiveAwardeeId(visibleAwardees[0].id);
+    }
+  }, [visibleAwardees, activeAwardeeId]);
+
+  const activeAwardee = useMemo(
+    () => visibleAwardees.find((a) => a.id === activeAwardeeId) || visibleAwardees[0] || null,
+    [visibleAwardees, activeAwardeeId]
+  );
 
   // 설정 변경 시 현재 대회 로컬 즉시 백업
   const updateConfig = useCallback(
@@ -590,8 +648,9 @@ export default function CertificatePrintModal({
     }
   };
 
-  const updateAwardee = (idx, patch) => {
-    setAwardees((prev) => prev.map((item, i) => (i === idx ? { ...item, ...patch } : item)));
+  const updateAwardeeById = (id, patch) => {
+    if (!id) return;
+    setAwardees((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
   };
 
   const addManualAwardee = () => {
@@ -599,10 +658,11 @@ export default function CertificatePrintModal({
       awardees.length > 0
         ? Math.max(...awardees.map((a) => Number(a.serialNo) || 0)) + 1
         : Math.max(1, parseInt(config.serialStartNumber, 10) || 1);
+    const newId = `manual_${Date.now()}`;
     const nextList = [
       ...awardees,
       {
-        id: `manual_${Date.now()}`,
+        id: newId,
         selected: true,
         serialNo: nextSerial,
         eventName: '개인전',
@@ -614,6 +674,7 @@ export default function CertificatePrintModal({
         grade: '6',
         plusMinus: '',
         isTeam: false,
+        isRotatedCopy: false,
         primaryMember: null,
         orderedMembers: [],
         members: [],
@@ -623,7 +684,8 @@ export default function CertificatePrintModal({
       },
     ];
     setAwardees(nextList);
-    setActiveIndex(nextList.length - 1);
+    setEventFilter('ALL');
+    setActiveAwardeeId(newId);
   };
 
   const runAction = async (fn, successMsg = '') => {
@@ -764,19 +826,22 @@ export default function CertificatePrintModal({
               ) : (
                 <>
                   {visibleAwardees.length > 1 && (
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginBottom: 10 }}>
-                      {visibleAwardees.map((item, idx) => (
-                        <TouchableOpacity
-                          key={item.id}
-                          onPress={() => setActiveIndex(idx)}
-                          style={[styles.chip, idx === activeIndex && styles.chipActive]}
-                        >
-                          <Text style={[styles.chipText, idx === activeIndex && { color: '#1D4ED8', fontWeight: '800' }]}>
-                            [{item.rank}] {item.eventName} · {item.isTeam ? item.teamName : item.name}
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
-                    </ScrollView>
+                    <View style={[styles.chipWrapGrid, { marginBottom: 10 }]}>
+                      {visibleAwardees.map((item) => {
+                        const isCur = activeAwardee?.id === item.id;
+                        return (
+                          <TouchableOpacity
+                            key={item.id}
+                            onPress={() => setActiveAwardeeId(item.id)}
+                            style={[styles.chip, isCur && styles.chipActive]}
+                          >
+                            <Text style={[styles.chipText, isCur && { color: '#1D4ED8', fontWeight: '800' }]}>
+                              [{item.rank}] {item.eventName} · {item.isTeam ? item.teamName : item.name}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
                   )}
 
                   {Platform.OS === 'web' && Boolean(previewDataUrl) && (
@@ -809,7 +874,27 @@ export default function CertificatePrintModal({
                     <Text style={styles.sectionTitle}>
                       1. 수상자 목록 ({selectedCount}/{awardees.length}매 선택)
                     </Text>
-                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+                      {eventFilter !== 'ALL' && visibleAwardees.length > 0 && (
+                        <TouchableOpacity
+                          style={[styles.smallBtn, { backgroundColor: '#0F766E' }]}
+                          onPress={() => {
+                            const visibleIds = new Set(visibleAwardees.map((a) => a.id));
+                            const allVisibleChecked = visibleAwardees.every((a) => a.selected !== false);
+                            setAwardees((prev) =>
+                              prev.map((a) =>
+                                visibleIds.has(a.id) ? { ...a, selected: !allVisibleChecked } : a
+                              )
+                            );
+                          }}
+                        >
+                          <Text style={styles.smallBtnText}>
+                            {visibleAwardees.every((a) => a.selected !== false)
+                              ? '현재 종목 해제'
+                              : '현재 종목 선택'}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
                       <TouchableOpacity
                         style={styles.smallBtnGray}
                         onPress={() => {
@@ -828,34 +913,68 @@ export default function CertificatePrintModal({
                   </View>
 
                   <Text style={styles.helperText}>
-                    ※ 단체전은 팀원 수(2명→2매, 3명→3매)만큼 각 선수 이름이 맨 앞에 오도록 자동 순번 생성됩니다.
+                    {config.rotateTeamMemberCopies !== false
+                      ? '※ 단체전 순서 회전 생성 ON: 팀원 수(2명→2매, 3명→3매)만큼 각 선수 이름이 맨 앞에 오도록 생성됩니다.'
+                      : '※ 단체전 팀당 1매 모드: 팀별로 1매만 생성됩니다. (선수 본인 저장 시에는 본인 이름·부수가 맨 앞에 출력)'}
                   </Text>
+
+                  {/* 종목/경기별 선택 탭 (개인전 · 단체전 및 부서별 전환) */}
+                  {eventFilterTabs.length > 1 && (
+                    <View style={styles.eventFilterRow}>
+                      {eventFilterTabs.map((tab) => {
+                        const isTabActive = eventFilter === tab.key;
+                        return (
+                          <TouchableOpacity
+                            key={tab.key}
+                            onPress={() => setEventFilter(tab.key)}
+                            style={[styles.eventFilterPill, isTabActive && styles.eventFilterPillActive]}
+                          >
+                            <Text
+                              style={[
+                                styles.eventFilterText,
+                                isTabActive && styles.eventFilterTextActive,
+                              ]}
+                            >
+                              {tab.label}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </View>
+                  )}
 
                   {awardees.length === 0 ? (
                     <Text style={{ fontSize: 12.5, color: '#64748B', paddingVertical: 10 }}>
                       확정된 토너먼트 수상자가 아직 없습니다. [+ 수동 추가]로 상장을 직접 작성할 수 있습니다.
                     </Text>
                   ) : (
-                    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginVertical: 8 }}>
-                      {awardees.map((item, idx) => (
-                        <TouchableOpacity
-                          key={item.id}
-                          onPress={() => setActiveIndex(idx)}
-                          style={[styles.chip, idx === activeIndex && styles.chipActive]}
-                        >
+                    <ScrollView
+                      nestedScrollEnabled
+                      style={styles.awardeeListScroll}
+                      contentContainerStyle={styles.chipWrapGrid}
+                    >
+                      {visibleAwardees.map((item) => {
+                        const isCur = activeAwardee?.id === item.id;
+                        return (
                           <TouchableOpacity
-                            onPress={() => updateAwardee(idx, { selected: !item.selected })}
-                            style={[styles.checkbox, item.selected !== false && styles.checkboxOn]}
+                            key={item.id}
+                            onPress={() => setActiveAwardeeId(item.id)}
+                            style={[styles.chip, isCur && styles.chipActive]}
                           >
-                            <Text style={{ color: '#fff', fontSize: 11 }}>
-                              {item.selected !== false ? '✓' : ''}
+                            <TouchableOpacity
+                              onPress={() => updateAwardeeById(item.id, { selected: !item.selected })}
+                              style={[styles.checkbox, item.selected !== false && styles.checkboxOn]}
+                            >
+                              <Text style={{ color: '#fff', fontSize: 11 }}>
+                                {item.selected !== false ? '✓' : ''}
+                              </Text>
+                            </TouchableOpacity>
+                            <Text style={[styles.chipText, isCur && { color: '#1D4ED8', fontWeight: '800' }]}>
+                              {getChipLabel(item)}
                             </Text>
                           </TouchableOpacity>
-                          <Text style={[styles.chipText, idx === activeIndex && { color: '#1D4ED8', fontWeight: '800' }]}>
-                            {getChipLabel(item)}
-                          </Text>
-                        </TouchableOpacity>
-                      ))}
+                        );
+                      })}
                     </ScrollView>
                   )}
 
@@ -866,7 +985,7 @@ export default function CertificatePrintModal({
                         <TextInput
                           style={styles.input}
                           value={String(activeAwardee.serialNo ?? '')}
-                          onChangeText={(v) => updateAwardee(activeIndex, { serialNo: v })}
+                          onChangeText={(v) => updateAwardeeById(activeAwardee.id, { serialNo: v })}
                         />
                       </View>
                       <View style={styles.field}>
@@ -874,7 +993,7 @@ export default function CertificatePrintModal({
                         <TextInput
                           style={styles.input}
                           value={activeAwardee.rank}
-                          onChangeText={(v) => updateAwardee(activeIndex, { rank: v })}
+                          onChangeText={(v) => updateAwardeeById(activeAwardee.id, { rank: v })}
                         />
                       </View>
                       <View style={styles.field}>
@@ -882,7 +1001,7 @@ export default function CertificatePrintModal({
                         <TextInput
                           style={styles.input}
                           value={activeAwardee.eventName}
-                          onChangeText={(v) => updateAwardee(activeIndex, { eventName: v })}
+                          onChangeText={(v) => updateAwardeeById(activeAwardee.id, { eventName: v })}
                         />
                       </View>
                       {activeAwardee.isTeam ? (
@@ -892,7 +1011,7 @@ export default function CertificatePrintModal({
                             <TextInput
                               style={styles.input}
                               value={activeAwardee.teamName}
-                              onChangeText={(v) => updateAwardee(activeIndex, { teamName: v })}
+                              onChangeText={(v) => updateAwardeeById(activeAwardee.id, { teamName: v })}
                             />
                           </View>
                           <View style={styles.fieldFull}>
@@ -901,7 +1020,7 @@ export default function CertificatePrintModal({
                               style={styles.input}
                               value={activeAwardee.name}
                               onChangeText={(v) =>
-                                updateAwardee(activeIndex, { name: v, manualNameEdited: true })
+                                updateAwardeeById(activeAwardee.id, { name: v, manualNameEdited: true })
                               }
                             />
                           </View>
@@ -913,7 +1032,7 @@ export default function CertificatePrintModal({
                             <TextInput
                               style={styles.input}
                               value={activeAwardee.club}
-                              onChangeText={(v) => updateAwardee(activeIndex, { club: v })}
+                              onChangeText={(v) => updateAwardeeById(activeAwardee.id, { club: v })}
                             />
                           </View>
                           <View style={styles.field}>
@@ -921,7 +1040,7 @@ export default function CertificatePrintModal({
                             <TextInput
                               style={styles.input}
                               value={activeAwardee.name}
-                              onChangeText={(v) => updateAwardee(activeIndex, { name: v })}
+                              onChangeText={(v) => updateAwardeeById(activeAwardee.id, { name: v })}
                             />
                           </View>
                           <View style={styles.field}>
@@ -929,7 +1048,7 @@ export default function CertificatePrintModal({
                             <TextInput
                               style={styles.input}
                               value={String(activeAwardee.grade ?? '')}
-                              onChangeText={(v) => updateAwardee(activeIndex, { grade: v })}
+                              onChangeText={(v) => updateAwardeeById(activeAwardee.id, { grade: v })}
                             />
                           </View>
                         </>
@@ -1077,6 +1196,16 @@ export default function CertificatePrintModal({
                     <Switch
                       value={Boolean(config.showGradeInName)}
                       onValueChange={(v) => updateConfig({ showGradeInName: v })}
+                    />
+                  </View>
+
+                  <View style={styles.switchRow}>
+                    <Text style={styles.switchLabel}>
+                      단체전 팀원 수만큼 순서 회전 생성 (ON: 2명→2매·3명→3매 / OFF: 팀당 1매)
+                    </Text>
+                    <Switch
+                      value={config.rotateTeamMemberCopies !== false}
+                      onValueChange={(v) => updateConfig({ rotateTeamMemberCopies: v })}
                     />
                   </View>
 
@@ -1372,6 +1501,47 @@ const styles = StyleSheet.create({
     backgroundColor: '#FFFFFF',
     color: '#0F172A',
   },
+  eventFilterRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 6,
+    marginBottom: 8,
+  },
+  eventFilterPill: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#F8FAFC',
+  },
+  eventFilterPillActive: {
+    borderColor: '#0F172A',
+    backgroundColor: '#0F172A',
+  },
+  eventFilterText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#334155',
+  },
+  eventFilterTextActive: {
+    color: '#FFFFFF',
+  },
+  awardeeListScroll: {
+    maxHeight: 200,
+    marginVertical: 6,
+    padding: 8,
+    borderRadius: 10,
+    backgroundColor: '#F8FAFC',
+    borderWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  chipWrapGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+  },
   chip: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1380,8 +1550,7 @@ const styles = StyleSheet.create({
     borderRadius: 20,
     borderWidth: 1,
     borderColor: '#CBD5E1',
-    marginRight: 8,
-    backgroundColor: '#F8FAFC',
+    backgroundColor: '#FFFFFF',
   },
   chipActive: { borderColor: '#2563EB', backgroundColor: '#EFF6FF' },
   chipText: { fontSize: 12, color: '#1E293B', marginLeft: 6, fontWeight: '600' },

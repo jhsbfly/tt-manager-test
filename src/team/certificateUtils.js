@@ -27,6 +27,7 @@ export const DEFAULT_CERTIFICATE_CONFIG = {
   offsetYmm: 0, // 기성 상장용지 상하 미세 보정 (mm)
   fontStyle: 'gungsuh', // 'gungsuh' | 'batang'
   showGradeInName: true, // 성명 뒤 부수 괄호 표기 (예: 홍길동(6))
+  rotateTeamMemberCopies: true, // 단체전 팀원 수만큼 순서 회전 생성 (true: 2명->2매/3명->3매, false: 팀당 1매)
   allowPlayerImageSave: true, // 참가 선수 본인 A4 이미지(PNG) 저장 권한 허용
   subjectPrefix: '귀하(팀)는',
   bodyTemplate:
@@ -235,15 +236,47 @@ export function buildAwardeeList(rawAwardees = [], configInput = DEFAULT_CERTIFI
       const resolvedTeamName = String(item.teamName || item.name || '').trim();
 
       if (normMembers.length >= 1) {
-        // 팀원 수(N명)만큼 각 선수가 맨 앞에 오도록 순서 회전하여 N매 생성
-        normMembers.forEach((primaryMember, mIdx) => {
-          const orderedMembers = [
-            primaryMember,
-            ...normMembers.filter((_, oIdx) => oIdx !== mIdx),
-          ];
-          const membersLine = formatTeamMembersLine(orderedMembers, config.showGradeInName);
+        const shouldRotate = config.rotateTeamMemberCopies !== false;
+        if (shouldRotate) {
+          // 옵션 ON: 팀원 수(N명)만큼 각 선수가 맨 앞에 오도록 순서 회전하여 N매 생성
+          normMembers.forEach((primaryMember, mIdx) => {
+            const orderedMembers = [
+              primaryMember,
+              ...normMembers.filter((_, oIdx) => oIdx !== mIdx),
+            ];
+            const membersLine = formatTeamMembersLine(orderedMembers, config.showGradeInName);
+            result.push({
+              id: `cert_${item.id || idx}_t${mIdx}`,
+              selected: true,
+              serialNo: seq++,
+              divisionId: item.divisionId || '',
+              eventName: item.eventName || '단체전',
+              rank: item.rank || '우승',
+              club: cleanClubLabel(item.club),
+              teamName: resolvedTeamName,
+              name: membersLine,
+              rawName: primaryMember.name || primaryMember.realName,
+              grade: primaryMember.grade,
+              plusMinus: primaryMember.plusMinus,
+              playerId: primaryMember.playerId || null,
+              pin: primaryMember.pin || '',
+              teamId: item.teamId || null,
+              isTeam: true,
+              isRotatedCopy: true,
+              primaryMember,
+              orderedMembers,
+              members: orderedMembers,
+              copyIndex: mIdx + 1,
+              copyTotal: normMembers.length,
+              manualNameEdited: false,
+            });
+          });
+        } else {
+          // 옵션 OFF: 단체전 팀당 1매만 생성 (팀원 전체 이름 순서대로 표기)
+          const membersLine = formatTeamMembersLine(normMembers, config.showGradeInName);
+          const firstMember = normMembers[0];
           result.push({
-            id: `cert_${item.id || idx}_t${mIdx}`,
+            id: `cert_${item.id || idx}_t0`,
             selected: true,
             serialNo: seq++,
             divisionId: item.divisionId || '',
@@ -252,21 +285,22 @@ export function buildAwardeeList(rawAwardees = [], configInput = DEFAULT_CERTIFI
             club: cleanClubLabel(item.club),
             teamName: resolvedTeamName,
             name: membersLine,
-            rawName: primaryMember.name || primaryMember.realName,
-            grade: primaryMember.grade,
-            plusMinus: primaryMember.plusMinus,
-            playerId: primaryMember.playerId || null,
-            pin: primaryMember.pin || '',
+            rawName: firstMember.name || firstMember.realName,
+            grade: firstMember.grade,
+            plusMinus: firstMember.plusMinus,
+            playerId: firstMember.playerId || null,
+            pin: firstMember.pin || '',
             teamId: item.teamId || null,
             isTeam: true,
-            primaryMember,
-            orderedMembers,
-            members: orderedMembers,
-            copyIndex: mIdx + 1,
-            copyTotal: normMembers.length,
+            isRotatedCopy: false,
+            primaryMember: firstMember,
+            orderedMembers: normMembers,
+            members: normMembers,
+            copyIndex: 1,
+            copyTotal: 1,
             manualNameEdited: false,
           });
-        });
+        }
       } else {
         result.push({
           id: `cert_${item.id || idx}`,
@@ -357,16 +391,58 @@ export function matchAwardeeToPlayer(awardee, playerIdentity) {
     return nameMatches(awardee.rawName || awardee.name, awardee.name);
   }
 
-  // 단체전: 본인 이름이 맨 앞에 배치된(primaryMember) 상장 1매만 매칭
-  if (awardee.primaryMember) {
+  // 단체전(순서 회전 생성 ON): 본인 이름이 맨 앞에 배치된(primaryMember) 상장 1매만 매칭
+  if (awardee.isRotatedCopy && awardee.primaryMember) {
     const pm = awardee.primaryMember;
     if (userId && pm.playerId && String(pm.playerId) === userId) return true;
     return nameMatches(pm.name, pm.realName);
   }
 
+  // 단체전(팀당 1매 모드 OFF): 소속 팀원 중 본인이 포함되어 있으면 매칭
+  if (Array.isArray(awardee.orderedMembers) && awardee.orderedMembers.length > 0) {
+    const memHit = awardee.orderedMembers.some((m) => {
+      if (userId && m?.playerId && String(m.playerId) === userId) return true;
+      return nameMatches(m?.name, m?.realName);
+    });
+    if (memHit) return true;
+  }
+
   // 팀원 명단이 없는 예외적 팀 상장은 teamId 또는 이름 폴백
   if (userTeamId && awardee.teamId && String(awardee.teamId) === userTeamId) return true;
   return nameMatches(awardee.rawName || awardee.name, awardee.name);
+}
+
+/**
+ * 참가 선수 본인 출력 시 단체전 상장의 본인 이름과 부수가 맨 앞에 오도록 자동 정렬
+ * (운영자가 팀당 1매 모드로 설정했더라도, 선수 본인이 저장할 때는 본인 이름이 맨 앞에 표기됨)
+ */
+export function personalizeAwardeeForPlayer(awardee, playerIdentity, showGradeInName = true) {
+  if (!awardee || !awardee.isTeam || !playerIdentity) return awardee;
+  const members = Array.isArray(awardee.orderedMembers) ? awardee.orderedMembers : [];
+  if (members.length <= 1) return awardee;
+
+  const userPure = stripGradeSuffix(playerIdentity.realName || playerIdentity.name || '');
+  const userNorm = normalizeName(playerIdentity.name || '');
+  const userId = playerIdentity.playerId ? String(playerIdentity.playerId) : '';
+
+  const hitIdx = members.findIndex((m) => {
+    if (userId && m?.playerId && String(m.playerId) === userId) return true;
+    const p1 = stripGradeSuffix(m?.realName || m?.name || '');
+    const n1 = normalizeName(m?.name || '');
+    return (userPure && p1 && userPure === p1) || (userNorm && n1 && userNorm === n1);
+  });
+
+  if (hitIdx <= 0) return awardee;
+
+  const reordered = [members[hitIdx], ...members.filter((_, idx) => idx !== hitIdx)];
+  return {
+    ...awardee,
+    primaryMember: reordered[0],
+    orderedMembers: reordered,
+    members: reordered,
+    name: formatTeamMembersLine(reordered, showGradeInName),
+    manualNameEdited: false,
+  };
 }
 
 /** 본문 템플릿 치환 후 문단 배열 반환 */
@@ -695,7 +771,7 @@ export async function renderCertificateToCanvas(awardee, configInput, tournament
         const drawH = aspect >= 1 ? wmMax / aspect : wmMax;
         ctx.save();
         ctx.globalAlpha = Math.max(0.04, Math.min(0.45, Number(config.watermarkOpacity ?? 0.14)));
-        ctx.drawImage(wmImg, (w - drawW) / 2, h * 0.592 - drawH / 2, drawW, drawH);
+        ctx.drawImage(wmImg, (w - drawW) / 2, h * 0.585 - drawH / 2, drawW, drawH);
         ctx.restore();
       }
     } catch (_) {}
@@ -709,7 +785,7 @@ export async function renderCertificateToCanvas(awardee, configInput, tournament
     ? `제 ${serialPrefix} ${serialNoStr} 호`.replace(/\s{2,}/g, ' ')
     : '';
   if (serialLabel) {
-    drawFitSerifText(ctx, serialLabel, w * 0.162, h * 0.142, w * 0.4, Math.round(w * 0.022), fontFamily, {
+    drawFitSerifText(ctx, serialLabel, w * 0.162, h * 0.138, w * 0.4, Math.round(w * 0.022), fontFamily, {
       weight: '600',
       align: 'left',
       color: '#333840',
@@ -718,7 +794,7 @@ export async function renderCertificateToCanvas(awardee, configInput, tournament
   }
 
   // 3) 중앙 제목
-  drawFitSerifText(ctx, '상    장', w * 0.5, h * 0.272, w * 0.65, Math.round(w * 0.084), fontFamily, {
+  drawFitSerifText(ctx, '상    장', w * 0.5, h * 0.228, w * 0.65, Math.round(w * 0.084), fontFamily, {
     weight: '700',
     align: 'center',
     color: '#1f2328',
@@ -736,9 +812,9 @@ export async function renderCertificateToCanvas(awardee, configInput, tournament
   const fullContentW = w * 0.664;
 
   if (awardee?.isTeam) {
-    const row1Y = h * 0.378;
-    const row2Y = h * 0.420;
-    const row3Y = h * 0.462;
+    const row1Y = h * 0.354;
+    const row2Y = h * 0.396;
+    const row3Y = h * 0.438;
     const teamTitle = String(awardee.teamName || awardee.club || '-').trim();
     const membersDisplay =
       awardee.manualNameEdited || !Array.isArray(awardee.orderedMembers) || awardee.orderedMembers.length === 0
@@ -776,8 +852,8 @@ export async function renderCertificateToCanvas(awardee, configInput, tournament
       { weight: '700', align: 'left', minSize: 20 }
     );
   } else {
-    const row1Y = h * 0.390;
-    const row2Y = h * 0.432;
+    const row1Y = h * 0.366;
+    const row2Y = h * 0.410;
     const gradeBadge =
       config.showGradeInName && awardee?.grade !== '' && awardee?.grade !== undefined && awardee?.grade !== null
         ? formatGradeBadgeText(awardee.grade, awardee.plusMinus)
@@ -826,7 +902,7 @@ export async function renderCertificateToCanvas(awardee, configInput, tournament
 
   const bodyLineH = bodyFontSize * 1.92;
   const bodyTotalH = (Math.max(1, wrappedLines.length) - 1) * bodyLineH;
-  const bodyCenterY = awardee?.isTeam ? h * 0.598 : h * 0.588;
+  const bodyCenterY = awardee?.isTeam ? h * 0.586 : h * 0.576;
   const bodyStartY = bodyCenterY - bodyTotalH / 2;
 
   ctx.fillStyle = '#1b1f24';
@@ -1003,6 +1079,7 @@ export async function saveCertificateTemplate(db, templateName, configInput) {
     offsetYmm: config.offsetYmm,
     fontStyle: config.fontStyle,
     showGradeInName: config.showGradeInName,
+    rotateTeamMemberCopies: config.rotateTeamMemberCopies !== false,
     allowPlayerImageSave: config.allowPlayerImageSave,
     subjectPrefix: config.subjectPrefix,
     bodyTemplate: config.bodyTemplate,
