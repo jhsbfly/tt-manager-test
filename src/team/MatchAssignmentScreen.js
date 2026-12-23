@@ -138,6 +138,7 @@ export default function MatchAssignmentScreen({
   const [dbGradeFilters, setDbGradeFilters] = useState([]);      // [] = 전체 부수, [6, 7] = 다중 부수 필터
   const [dbGenderFilter, setDbGenderFilter] = useState('ALL');   // 'ALL' | 'male' | 'female'
   const [dbHideExisting, setDbHideExisting] = useState(false);   // 이미 대기/조에 등록된 선수 숨김 토글
+  const [dbOnlyIndividual, setDbOnlyIndividual] = useState(false); // 수동 팀 편성: 개인전 선택 선수만 불러오기 필터
   const [dbPickedNames, setDbPickedNames] = useState([]);
   const [dbImporting, setDbImporting] = useState(false);
   const [quickTeamName, setQuickTeamName] = useState('');
@@ -154,26 +155,91 @@ export default function MatchAssignmentScreen({
     (s) => s.structureId === activeStructureId
   );
 
-  const normalizedDb = useMemo(
-    () =>
-      (playerDB || [])
-        .map(normalizePlayerRecord)
-        .filter((p) => p.name)
-        .map((p) => {
-          const parsed = splitPlayerNameAndGrade(p.name || p.realName, p.grade);
-          const g = p.grade !== null && p.grade !== undefined ? Number(p.grade) : parsed.grade ?? 6;
-          const isPlus = Boolean(p.gradePlus || p.plusMinus === '+' || parsed.plusMinus === '+');
-          return {
-            ...p,
-            realName: p.realName || parsed.realName || p.name,
-            resolvedGrade: g,
-            gradePlus: isPlus,
-            plusMinus: isPlus ? '+' : p.plusMinus || '',
-            resolvedGender: p.gender === 'female' ? 'female' : 'male',
-          };
+  // 개인전에서 선택(등록·조편성)된 전체 선수 목록 (단체전 자동·수동 팀편성 공용 불러오기)
+  const individualSelectedPlayers = useMemo(() => {
+    const byKey = new Map();
+    const pushInd = (entry) => {
+      if (!entry || entry.status === 'rejected' || Array.isArray(entry.members)) return;
+      const k = normKey(entry.realName || entry.name);
+      if (!k || byKey.has(k)) return;
+      byKey.set(k, entry);
+    };
+    (individualEntries || []).forEach(pushInd);
+    (effectiveStructures || [])
+      .filter((s) => s && s.eventType === 'individual')
+      .forEach((s) => {
+        (groupsByStructure?.[s.structureId] || []).forEach((g) => {
+          (g.entries || []).forEach(pushInd);
+        });
+        (existingAssignmentsMap?.[s.structureId]?.groups || []).forEach((g) => {
+          (g.entries || []).forEach(pushInd);
+        });
+      });
+    return Array.from(byKey.values());
+  }, [individualEntries, effectiveStructures, groupsByStructure, existingAssignmentsMap]);
+
+  const individualKeySet = useMemo(() => {
+    const set = new Set();
+    (individualSelectedPlayers || []).forEach((ind) => {
+      const k = normKey(ind.realName || ind.name);
+      if (k) set.add(k);
+    });
+    return set;
+  }, [individualSelectedPlayers]);
+
+  const normalizedDb = useMemo(() => {
+    const baseList = (playerDB || [])
+      .map(normalizePlayerRecord)
+      .filter((p) => p.name)
+      .map((p) => {
+        const parsed = splitPlayerNameAndGrade(p.name || p.realName, p.grade);
+        const g = p.grade !== null && p.grade !== undefined ? Number(p.grade) : parsed.grade ?? 6;
+        const isPlus = Boolean(p.gradePlus || p.plusMinus === '+' || parsed.plusMinus === '+');
+        return {
+          ...p,
+          realName: p.realName || parsed.realName || p.name,
+          resolvedGrade: g,
+          gradePlus: isPlus,
+          plusMinus: isPlus ? '+' : p.plusMinus || '',
+          resolvedGender: p.gender === 'female' ? 'female' : 'male',
+        };
+      });
+
+    // 공용 DB에 아직 없는 개인전 신청/편성 선수도 수동 팀편성에서 누락 없이 불러올 수 있도록 병합
+    const seenKeys = new Set(baseList.map((p) => normKey(p.realName || p.name)));
+    const extras = [];
+    (individualSelectedPlayers || []).forEach((ind) => {
+      const k = normKey(ind.realName || ind.name);
+      if (!k || seenKeys.has(k)) return;
+      seenKeys.add(k);
+      const parsed = splitPlayerNameAndGrade(ind.name || ind.realName, ind.grade);
+      const g =
+        ind.grade !== null && ind.grade !== undefined && ind.grade !== ''
+          ? Number(ind.grade)
+          : parsed.grade ?? 6;
+      const isPlus = Boolean(ind.gradePlus || ind.plusMinus === '+' || parsed.plusMinus === '+');
+      const rName = ind.realName || parsed.realName || ind.name || '';
+      extras.push({
+        ...normalizePlayerRecord({
+          name: formatShortPlayerName(rName, g, isPlus ? '+' : ''),
+          realName: rName,
+          grade: g,
+          gradePlus: isPlus,
+          plusMinus: isPlus ? '+' : ind.plusMinus || '',
+          gender: ind.gender === 'female' ? 'female' : 'male',
+          club: ind.clubName || ind.club || DEFAULT_CLUB_KEY,
+          pin: ind.pin || '',
         }),
-    [playerDB]
-  );
+        realName: rName,
+        resolvedGrade: g,
+        gradePlus: isPlus,
+        plusMinus: isPlus ? '+' : ind.plusMinus || '',
+        resolvedGender: ind.gender === 'female' ? 'female' : 'male',
+      });
+    });
+
+    return [...baseList, ...extras];
+  }, [playerDB, individualSelectedPlayers]);
 
   const currentPool = useMemo(() => {
     if (!currentStructure) return [];
@@ -235,28 +301,6 @@ export default function MatchAssignmentScreen({
     return set;
   }, [currentStructure?.eventType, currentPool]);
 
-  // 개인전에서 선택(등록·조편성)된 전체 선수 목록 (단체전 자동 팀편성 불러오기용)
-  const individualSelectedPlayers = useMemo(() => {
-    const byKey = new Map();
-    const pushInd = (entry) => {
-      if (!entry || entry.status === 'rejected' || Array.isArray(entry.members)) return;
-      const k = normKey(entry.realName || entry.name);
-      if (!k || byKey.has(k)) return;
-      byKey.set(k, entry);
-    };
-    (individualEntries || []).forEach(pushInd);
-    (effectiveStructures || [])
-      .filter((s) => s && s.eventType === 'individual')
-      .forEach((s) => {
-        (groupsByStructure?.[s.structureId] || []).forEach((g) => {
-          (g.entries || []).forEach(pushInd);
-        });
-        (existingAssignmentsMap?.[s.structureId]?.groups || []).forEach((g) => {
-          (g.entries || []).forEach(pushInd);
-        });
-      });
-    return Array.from(byKey.values());
-  }, [individualEntries, effectiveStructures, groupsByStructure, existingAssignmentsMap]);
 
   // 현재 부서(단체전)에서 이미 다른 팀에 편성된 선수 -> 소속 팀명 맵 (수정 중인 본인 팀 제외)
   const assignedTeamMap = useMemo(() => {
@@ -308,10 +352,24 @@ export default function MatchAssignmentScreen({
     return !c || c === DEFAULT_CLUB_KEY || c === '기본클럽' || c === '기본동호회' ? '기본동호회' : c;
   };
 
-  // 1차 필터(부서 조건만 / DB 전체) 적용된 기본 후보군 -> 동호회별/부수별 칩 목록 산출 기준
+  // 수동 팀 편성용: 개인전에서 선택된 선수 중 아직 타 팀 미배정 선수 목록
+  const selectableIndividualForTeam = useMemo(() => {
+    if (currentStructure?.eventType !== 'team') return [];
+    return normalizedDb.filter((p) => {
+      if (getPlayerAssignedTeamName(p)) return false;
+      const k = normKey(p.realName || p.name);
+      return Boolean(k && individualKeySet.has(k));
+    });
+  }, [currentStructure?.eventType, normalizedDb, individualKeySet, assignedTeamMap]);
+
+  // 1차 필터(부서 조건만 / DB 전체 + 개인전 선수 불러오기 필터) 적용된 기본 후보군 -> 동호회별/부수별 칩 목록 산출 기준
   const dbBaseCandidates = useMemo(() => {
     if (!currentStructure) return [];
     return normalizedDb.filter((p) => {
+      if (currentStructure.eventType === 'team' && dbOnlyIndividual) {
+        const k = normKey(p.realName || p.name);
+        if (!k || !individualKeySet.has(k)) return false;
+      }
       if (dbFilterStrict) {
         const gOk = currentStructure.gender === 'mixed' || p.resolvedGender === currentStructure.gender;
         const rOk = isGradeInRange(p.resolvedGrade, currentStructure.minGrade, currentStructure.maxGrade);
@@ -319,7 +377,25 @@ export default function MatchAssignmentScreen({
       }
       return true;
     });
-  }, [normalizedDb, currentStructure, dbFilterStrict]);
+  }, [normalizedDb, currentStructure, dbFilterStrict, dbOnlyIndividual, individualKeySet]);
+
+  const handleToggleManualImportIndividual = () => {
+    if (selectableIndividualForTeam.length === 0) return;
+    if (dbOnlyIndividual) {
+      setDbOnlyIndividual(false);
+    } else {
+      const strictOkAll = selectableIndividualForTeam.every((p) => {
+        const gOk = currentStructure.gender === 'mixed' || p.resolvedGender === currentStructure.gender;
+        const rOk = isGradeInRange(p.resolvedGrade, currentStructure.minGrade, currentStructure.maxGrade);
+        return gOk && rOk;
+      });
+      if (!strictOkAll) setDbFilterStrict(false);
+      setDbOnlyIndividual(true);
+      setDbHideExisting(true);
+      setDbClubFilter('ALL');
+      setDbGradeFilters([]);
+    }
+  };
 
   // 사용 가능한 동호회 목록 (인원수 + 선택수 포함)
   const dbAvailableClubs = useMemo(() => {
@@ -415,6 +491,7 @@ export default function MatchAssignmentScreen({
     setDbGradeFilters([]);
     setDbGenderFilter('ALL');
     setDbHideExisting(false);
+    setDbOnlyIndividual(false);
     setDbImporting(false);
     setDbPickerVisible(true);
   };
@@ -451,6 +528,7 @@ export default function MatchAssignmentScreen({
     setDbGradeFilters([]);
     setDbGenderFilter('ALL');
     setDbHideExisting(false);
+    setDbOnlyIndividual(false);
     setDbImporting(false);
     setDbPickerVisible(true);
   };
@@ -1450,6 +1528,32 @@ export default function MatchAssignmentScreen({
                   </View>
                 )}
 
+                {currentStructure.eventType === 'team' && (
+                  <TouchableOpacity
+                    disabled={selectableIndividualForTeam.length === 0}
+                    style={[
+                      styles.importIndBtn,
+                      dbOnlyIndividual && styles.importIndBtnOn,
+                      selectableIndividualForTeam.length === 0 && styles.importIndBtnDisabled,
+                    ]}
+                    onPress={handleToggleManualImportIndividual}
+                  >
+                    <Text
+                      style={[
+                        styles.importIndTxt,
+                        dbOnlyIndividual && { color: '#FFFFFF' },
+                        selectableIndividualForTeam.length === 0 && styles.importIndTxtDisabled,
+                      ]}
+                    >
+                      {selectableIndividualForTeam.length === 0
+                        ? '🏓 개인전 선수 불러오기'
+                        : dbOnlyIndividual
+                        ? `✓ 개인전 불러옴 (${selectableIndividualForTeam.length}명)`
+                        : `🏓 개인전 선수 불러오기 (${selectableIndividualForTeam.length}명)`}
+                    </Text>
+                  </TouchableOpacity>
+                )}
+
                 {((currentStructure.eventType === 'individual' && existingIndNameSet.size > 0) ||
                   (currentStructure.eventType === 'team' && Object.keys(assignedTeamMap).length > 0)) && (
                   <TouchableOpacity
@@ -1698,6 +1802,25 @@ const styles = StyleSheet.create({
   genderMiniBtn: { paddingHorizontal: 8, paddingVertical: 5, borderRadius: 6, backgroundColor: '#FFF', borderWidth: 1, borderColor: '#CBD5E1' },
   genderMiniBtnOn: { backgroundColor: '#334155', borderColor: '#334155' },
   genderMiniTxt: { fontSize: 11, fontWeight: '700', color: '#475569' },
+  importIndBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+    backgroundColor: '#F0FDFA',
+    borderWidth: 1,
+    borderColor: '#0D9488',
+  },
+  importIndBtnOn: {
+    backgroundColor: '#0D9488',
+    borderColor: '#0D9488',
+  },
+  importIndBtnDisabled: {
+    backgroundColor: '#E2E8F0',
+    borderColor: '#CBD5E1',
+    opacity: 0.65,
+  },
+  importIndTxt: { fontSize: 11.5, fontWeight: '700', color: '#0F766E' },
+  importIndTxtDisabled: { color: '#94A3B8' },
   entryChipDisabled: { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1', opacity: 0.7 },
   teamPoolItem: {
     width: '100%',
