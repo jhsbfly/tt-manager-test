@@ -236,39 +236,60 @@ const runAutoTeamBuilder = ({
     }
   }
 
-  // 2단계: 2-opt 맞교환으로 팀 간 부수 합산 분산(Spread) 최소화
+  // 2단계: 고속 2-opt 맞교환으로 팀 간 부수 합산 분산(Spread) 최소화
+  // (대규모 대회 40~100팀에서도 수 밀리초 내 완료되도록 팀별 합계 캐싱 + 증분 비용 계산 적용)
   if (balanceSkill && groupStrategy !== 'sameClub' && k > 1) {
-    const calcSpreadCost = (teamList) => {
-      const sums = teamList.map((t) => calcTeamSkillSum(t, calcMode));
-      const mean = sums.reduce((a, b) => a + b, 0) / sums.length;
-      const variance = sums.reduce((acc, s) => acc + (s - mean) * (s - mean), 0);
-      const spread = Math.max(...sums) - Math.min(...sums);
-      return spread * 10 + variance;
+    const teamSums = teams.map((t) => calcTeamSkillSum(t, calcMode));
+    let totalSum = teamSums.reduce((a, b) => a + b, 0);
+    let sumSq = teamSums.reduce((a, b) => a + b * b, 0);
+
+    const calcStateCost = (sumsArr, tSum, sSq) => {
+      let minV = sumsArr[0];
+      let maxV = sumsArr[0];
+      for (let i = 1; i < k; i += 1) {
+        if (sumsArr[i] < minV) minV = sumsArr[i];
+        if (sumsArr[i] > maxV) maxV = sumsArr[i];
+      }
+      const variance = Math.max(0, sSq - (tSum * tSum) / k);
+      return (maxV - minV) * 10 + variance;
     };
 
-    for (let iter = 0; iter < 180; iter += 1) {
-      const curCost = calcSpreadCost(teams);
+    const maxIters = k > 25 ? 80 : 180;
+    for (let iter = 0; iter < maxIters; iter += 1) {
+      const curCost = calcStateCost(teamSums, totalSum, sumSq);
       let bestSwap = null;
       let bestCost = curCost - 0.001;
 
       for (let t1 = 0; t1 < k; t1 += 1) {
+        const oldS1 = teamSums[t1];
         for (let t2 = t1 + 1; t2 < k; t2 += 1) {
+          const oldS2 = teamSums[t2];
           for (let i1 = 0; i1 < teams[t1].length; i1 += 1) {
+            const p1 = teams[t1][i1];
             for (let i2 = 0; i2 < teams[t2].length; i2 += 1) {
-              const p1 = teams[t1][i1];
               const p2 = teams[t2][i2];
+              if (p1._skill === p2._skill) continue;
               // 여성 분산 모드일 때는 성별이 다른 선수끼리 교환하지 않음
               if (groupStrategy === 'balanceFemale' && p1._female !== p2._female) continue;
 
               teams[t1][i1] = p2;
               teams[t2][i2] = p1;
-              const nextCost = calcSpreadCost(teams);
+              const newS1 = calcTeamSkillSum(teams[t1], calcMode);
+              const newS2 = calcTeamSkillSum(teams[t2], calcMode);
               teams[t1][i1] = p1;
               teams[t2][i2] = p2;
 
+              teamSums[t1] = newS1;
+              teamSums[t2] = newS2;
+              const nextTotal = totalSum - oldS1 - oldS2 + newS1 + newS2;
+              const nextSumSq = sumSq - oldS1 * oldS1 - oldS2 * oldS2 + newS1 * newS1 + newS2 * newS2;
+              const nextCost = calcStateCost(teamSums, nextTotal, nextSumSq);
+              teamSums[t1] = oldS1;
+              teamSums[t2] = oldS2;
+
               if (nextCost < bestCost) {
                 bestCost = nextCost;
-                bestSwap = { t1, i1, t2, i2 };
+                bestSwap = { t1, i1, t2, i2, newS1, newS2 };
               }
             }
           }
@@ -276,22 +297,43 @@ const runAutoTeamBuilder = ({
       }
 
       if (!bestSwap) break;
-      const { t1, i1, t2, i2 } = bestSwap;
+      const { t1, i1, t2, i2, newS1, newS2 } = bestSwap;
       const tmp = teams[t1][i1];
       teams[t1][i1] = teams[t2][i2];
       teams[t2][i2] = tmp;
+      totalSum = totalSum - teamSums[t1] - teamSums[t2] + newS1 + newS2;
+      sumSq =
+        sumSq -
+        teamSums[t1] * teamSums[t1] -
+        teamSums[t2] * teamSums[t2] +
+        newS1 * newS1 +
+        newS2 * newS2;
+      teamSums[t1] = newS1;
+      teamSums[t2] = newS2;
     }
   }
 
-  // 기존 팀명과 중복 없는 자동 팀명 부여 (기본: 단체1팀, 단체2팀...)
+  // 알파벳 26진법 라벨 변환 (1->A, 26->Z, 27->AA, 28->AB ... 무한 루프 원천 차단)
+  const toAlphaLabel = (num) => {
+    let n = Math.max(1, num);
+    let label = '';
+    while (n > 0) {
+      const rem = (n - 1) % 26;
+      label = String.fromCharCode(65 + rem) + label;
+      n = Math.floor((n - 1) / 26);
+    }
+    return label;
+  };
+
+  // 기존 팀명과 중복 없는 자동 팀명 부여 (기본: 단체1팀, 단체2팀... / 알파벳: A팀~Z팀, AA팀~...)
   const usedNames = new Set((existingTeamNames || []).map((n) => String(n || '').trim()));
   const nextTeamLabel = (() => {
     let cursor = 1;
     return () => {
-      while (true) {
+      for (let guard = 0; guard < 10000; guard += 1) {
         let candidate;
         if (namingStyle === 'alpha') {
-          candidate = `${String.fromCharCode(65 + ((cursor - 1) % 26))}팀`;
+          candidate = `${toAlphaLabel(cursor)}팀`;
         } else if (namingStyle === 'custom' && customPrefix.trim()) {
           candidate = `${customPrefix.trim()}${cursor}팀`;
         } else {
@@ -303,6 +345,7 @@ const runAutoTeamBuilder = ({
           return candidate;
         }
       }
+      return `단체${Date.now()}_${cursor}팀`;
     };
   })();
 

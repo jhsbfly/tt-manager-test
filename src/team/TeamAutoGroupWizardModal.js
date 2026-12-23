@@ -272,7 +272,14 @@ const runWizardAlgorithm = ({
   const labelFor = (index) => {
     if (k === 1) return '풀리그';
     if (namingStyle === 'alpha') {
-      return `${String.fromCharCode(65 + (index % 26))}조`;
+      let n = index + 1;
+      let alpha = '';
+      while (n > 0) {
+        const rem = (n - 1) % 26;
+        alpha = String.fromCharCode(65 + rem) + alpha;
+        n = Math.floor((n - 1) / 26);
+      }
+      return `${alpha}조`;
     }
     return `${index + 1}조`;
   };
