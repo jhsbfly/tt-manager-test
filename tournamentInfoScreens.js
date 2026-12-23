@@ -3647,8 +3647,7 @@ export function TournamentBracketOverviewScreen({
             if (isTeam) {
               lines.push(`  ■ ${g.name} (${g.count}${g.unit})${progressTxt}`);
               String(g.text || '')
-                .split('
-')
+                .split('\n')
                 .filter(Boolean)
                 .forEach((teamLine) => lines.push(`    - ${teamLine}`));
             } else {
@@ -3664,8 +3663,7 @@ export function TournamentBracketOverviewScreen({
             if (ko.text) {
               if (isTeam) {
                 String(ko.text)
-                  .split('
-')
+                  .split('\n')
                   .filter(Boolean)
                   .forEach((teamLine) => lines.push(`    · ${teamLine}`));
               } else {
@@ -3707,8 +3705,7 @@ export function TournamentBracketOverviewScreen({
 
     try {
       const res = await shareTextSafe(
-        lines.join('
-').trim(),
+        lines.join('\n').trim(),
         `${tournament?.name || '대회'} 대진표 현황`
       );
       if (res?.method === 'clipboard') {
@@ -3741,8 +3738,7 @@ export function TournamentBracketOverviewScreen({
       }
     } catch (e) {
       console.error('Bracket overview image capture error:', e);
-      showNotice(t('error'), `${t('saveFailed')}
-(${e?.message || t('unknownError')})`);
+      showNotice(t('error'), `${t('saveFailed')}\n(${e?.message || t('unknownError')})`);
     }
   };
 
