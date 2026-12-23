@@ -65,14 +65,14 @@ export default function PrecisionBracketBoard({
   );
 
   const metrics = useMemo(() => {
-    const cardW = Math.round((isTeam ? (hasMemberMeta ? 304 : 202) : 174) * zoom);
-    const cardH = Math.round((hasMemberMeta ? 90 : 70) * zoom);
-    const baseSlotH = Math.round((hasMemberMeta ? 110 : 92) * zoom);
+    const cardW = Math.round((isTeam ? (hasMemberMeta ? 252 : 202) : 174) * zoom);
+    const cardH = Math.round((hasMemberMeta ? 98 : 70) * zoom);
+    const baseSlotH = Math.round((hasMemberMeta ? 118 : 92) * zoom);
     const connW = Math.round(44 * zoom);
     const colStride = cardW + connW;
     const totalBodyH = firstCount * baseSlotH;
     const championGap = championName ? Math.round(30 * zoom) : 0;
-    const championW = championName ? Math.round((hasMemberMeta ? 212 : 156) * zoom) : 0;
+    const championW = championName ? Math.round((hasMemberMeta ? 204 : 156) * zoom) : 0;
     const totalBoardW =
       safeRounds.length * cardW +
       Math.max(0, safeRounds.length - 1) * connW +
@@ -470,30 +470,50 @@ export default function PrecisionBracketBoard({
                         styles.slotRow,
                         {
                           paddingHorizontal: metrics.padH,
-                          paddingVertical: hasMemberMeta ? Math.max(2, Math.round(3 * zoom)) : 0,
+                          paddingVertical: hasMemberMeta ? Math.max(3, Math.round(4 * zoom)) : 0,
                           backgroundColor: isWin ? themeColor : '#FFFFFF',
                         },
                       ]}
                     >
-                      <View
-                        style={[
-                          styles.slotNameWrap,
-                          hasMemberMeta && styles.slotNameWrapMulti,
-                        ]}
-                      >
-                        <Text
-                          numberOfLines={1}
-                          style={[
-                            styles.slotName,
-                            {
-                              fontSize: metrics.fontMain,
-                              color: isWin ? '#FFFFFF' : isMuted ? '#94A3B8' : '#0F172A',
-                              fontWeight: isWin ? '800' : '600',
-                            },
-                          ]}
-                        >
-                          {name}
-                        </Text>
+                      <View style={styles.slotContentCol}>
+                        <View style={styles.slotNameWrap}>
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              styles.slotName,
+                              {
+                                fontSize: metrics.fontMain,
+                                color: isWin ? '#FFFFFF' : isMuted ? '#94A3B8' : '#0F172A',
+                                fontWeight: isWin ? '800' : '600',
+                              },
+                            ]}
+                          >
+                            {name}
+                          </Text>
+                          {Boolean(sub) && (
+                            <View
+                              style={[
+                                styles.originTag,
+                                isWin
+                                  ? { backgroundColor: 'rgba(255,255,255,0.22)' }
+                                  : { backgroundColor: '#F1F5F9' },
+                              ]}
+                            >
+                              <Text
+                                numberOfLines={1}
+                                style={[
+                                  styles.originTagTxt,
+                                  {
+                                    fontSize: metrics.fontSub,
+                                    color: isWin ? '#FFFFFF' : '#64748B',
+                                  },
+                                ]}
+                              >
+                                {sub}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
                         {Boolean(members) && (
                           <Text
                             numberOfLines={1}
@@ -507,29 +527,6 @@ export default function PrecisionBracketBoard({
                           >
                             {members}
                           </Text>
-                        )}
-                        {Boolean(sub) && (
-                          <View
-                            style={[
-                              styles.originTag,
-                              isWin
-                                ? { backgroundColor: 'rgba(255,255,255,0.22)' }
-                                : { backgroundColor: '#F1F5F9' },
-                            ]}
-                          >
-                            <Text
-                              numberOfLines={1}
-                              style={[
-                                styles.originTagTxt,
-                                {
-                                  fontSize: metrics.fontSub,
-                                  color: isWin ? '#FFFFFF' : '#64748B',
-                                },
-                              ]}
-                            >
-                              {sub}
-                            </Text>
-                          </View>
                         )}
                       </View>
                       {showScores && !isMuted && (
@@ -773,18 +770,17 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 6,
   },
-  slotNameWrap: {
+  slotContentCol: {
     flex: 1,
+    minWidth: 0,
+    justifyContent: 'center',
+    gap: 2,
+  },
+  slotNameWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
     minWidth: 0,
-  },
-  slotNameWrapMulti: {
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    columnGap: 4,
-    rowGap: 2,
   },
   slotName: {
     flexShrink: 1,
