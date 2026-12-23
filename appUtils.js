@@ -720,7 +720,7 @@ export function ensurePlayerId(record) {
 
 // 동명이인(동일 성명 + 동일 부수) 자동 구분 표기 맵 생성
 // - 1명이면 그대로 '홍길동(6)'
-// - 2명 이상이면 동호회 약칭 병기 '홍길동(6·청마)', 동호회까지 같으면 '홍길동A(6)' / '홍길동B(6)'
+// - 2명 이상이면 동호회 약칭 병기 '홍길동(6·굿뜨래)', 동호회까지 같으면 '홍길동A(6)' / '홍길동B(6)'
 export function buildHomonymDisplayMap(entries = []) {
   const buckets = {};
   (entries || []).forEach((item, idx) => {
@@ -772,7 +772,7 @@ export function buildHomonymDisplayMap(entries = []) {
   return displayMap;
 }
 
-// 기존 '박상일6', '조영임8+', '1홍길동', '박상일(6)', '홍길동(선수부)' 등 자동 분리
+// 기존 '홍길동6', '홍길동8+', '1홍길동', '홍길동(6)', '홍길동(선수부)' 등 자동 분리
 // - 소수점 부수(예: '홍길동7.2') 포함 시 hasDecimalError: true 플래그 반환하여 입력 오류 차단 지원
 export function splitPlayerNameAndGrade(rawName, explicitGrade = null) {
   const raw = String(rawName || '').trim();
@@ -792,7 +792,7 @@ export function splitPlayerNameAndGrade(rawName, explicitGrade = null) {
     return { realName: raw, grade: null, plusMinus: '', hasDecimalError: true };
   }
 
-  // 1) 괄호 형태: 박상일(6), 박상일(6부), 박상일(5+부), 박상일(5-), 박상일(6·청마), 홍길동(선), 홍길동(선수부)
+  // 1) 괄호 형태: 홍길동(6), 홍길동(6부), 홍길동(5+부), 홍길동(5-), 홍길동(6·굿뜨래), 홍길동(선), 홍길동(선수부)
   const parenMatch = raw.match(/^(.+?)\s*\(\s*(선수부|선|\d{1,2})\s*([+-])?\s*부?\s*([+-])?(?:·[^)]+)?\s*\)$/);
   if (parenMatch) {
     realName = parenMatch[1].trim();
@@ -803,7 +803,7 @@ export function splitPlayerNameAndGrade(rawName, explicitGrade = null) {
     return { realName, grade, plusMinus, hasDecimalError: false };
   }
 
-  // 2) 뒤 숫자 형태: 박상일6, 조영임8+, 김철수10-
+  // 2) 뒤 숫자 형태: 홍길동6, 홍길동8+, 김철수10-
   const suffixMatch = raw.match(/^([^0-9]+?)\s*(\d{1,2})\s*([+-])?$/);
   if (suffixMatch) {
     realName = suffixMatch[1].trim();
@@ -814,7 +814,7 @@ export function splitPlayerNameAndGrade(rawName, explicitGrade = null) {
     return { realName, grade, plusMinus, hasDecimalError: false };
   }
 
-  // 3) 앞 숫자 형태: 1홍길동, 6박상일
+  // 3) 앞 숫자 형태: 1홍길동, 6홍길동
   const prefixMatch = raw.match(/^(\d{1,2})\s*([+-])?\s*([^0-9]+)$/);
   if (prefixMatch) {
     realName = prefixMatch[3].trim();
@@ -828,7 +828,7 @@ export function splitPlayerNameAndGrade(rawName, explicitGrade = null) {
   return { realName, grade, plusMinus, hasDecimalError: false };
 }
 
-// 대진표·리그표용 짧은 표기: 박상일(6), 김태민(5+), 홍길동(선)
+// 대진표·리그표용 짧은 표기: 김철수(6), 이순신(5+), 홍길동(선)
 export function formatPlayerShortName(realName, grade = null, plusMinus = '') {
   const clean = String(realName || '').trim();
   if (!clean) return '';
@@ -840,7 +840,7 @@ export function formatPlayerShortName(realName, grade = null, plusMinus = '') {
   return `${clean}(${gShort})`;
 }
 
-// 선수 관리 DB 목록·미리보기용 풀 표기: 박상일(6부), 김태민(5+부), 홍길동(선수부)
+// 선수 관리 DB 목록·미리보기용 풀 표기: 홍길동(6부), 홍길동(5+부), 홍길동(선수부)
 export function formatPlayerDbLabel(playerOrName) {
   if (!playerOrName) return '';
   if (typeof playerOrName === 'string') {
@@ -2552,7 +2552,7 @@ export const translations = {
     playerLoginTab: '🎯 참가선수 로그인 (PIN)',
     staffLoginTab: '🛡️ 운영자 · 스태프',
     playerLoginDesc: '참가 신청 또는 선수 DB에 등록된 성명과 4자리 PIN 번호로 로그인하여 본인 출전 경기의 점수를 입력할 수 있습니다.',
-    playerLoginNameLabel: '참가선수 성명 (예: 박상일)',
+    playerLoginNameLabel: '참가선수 성명 (예: 홍길동)',
     playerLoginPinLabel: '간편인증 4자리 PIN 번호',
     playerLoginPinPlaceholder: '숫자 4자리 입력',
     playerLoginSubmitBtn: '참가선수 로그인',

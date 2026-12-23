@@ -709,7 +709,7 @@ export function PlayerManagerScreen(props) {
     setPasteModalVisible(true);
   };
 
-  // 기존 선수 수정 창 열기 (기존 '박상일6', '조영임8+' 레코드도 성명 + 부수 + '+'로 자동 분리)
+  // 기존 선수 수정 창 열기 (기존 '홍길동6', '홍길동8+' 레코드도 성명 + 부수 + '+'로 자동 분리)
   const openEditPlayerModal = (player) => {
     if (!canManage) return;
     const parsed = splitPlayerNameAndGrade(player.name || player.realName, player.grade);
@@ -1630,7 +1630,7 @@ export function PlayerManagerScreen(props) {
                       </Text>
                     </View>
 
-                    {/* 이름(부수) 표시 (선수 DB: 박상일(6부) / 대진표: 박상일(6)) */}
+                    {/* 이름(부수) 표시 (선수 DB: 홍길동(6부) / 대진표: 홍길동(6)) */}
                     <Text style={{ fontSize: 15, fontWeight: 'bold', color: '#222' }}>
                       {formatPlayerDbLabel(player)}
                     </Text>
@@ -1785,7 +1785,7 @@ export function PlayerManagerScreen(props) {
                 <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#1A73E8' }}>
                   DB 표기: [{inputClub.trim() || t('defaultClub')}]{' '}
                   {formatPlayerDbLabel({
-                    realName: inputRealName.trim() || '박상일',
+                    realName: inputRealName.trim() || '홍길동',
                     grade: inputGrade,
                     gradePlus: inputGrade !== null && inputGradePlus
                   })}
@@ -1794,7 +1794,7 @@ export function PlayerManagerScreen(props) {
                 <Text style={{ fontSize: 11, color: '#475569', marginTop: 3 }}>
                   대진표 짧은 표기:{' '}
                   {formatPlayerShortName(
-                    inputRealName.trim() || '박상일',
+                    inputRealName.trim() || '홍길동',
                     inputGrade,
                     inputGrade !== null && inputGradePlus ? '+' : ''
                   )}
