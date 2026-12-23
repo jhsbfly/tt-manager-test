@@ -1,6 +1,6 @@
 // src/team/certificateUtils.js
 // v13.4.1 A4(210mm x 297mm) 수상자 상장 렌더링 · 인쇄 · 무의존성 다중페이지 PDF · 고해상도 PNG 저장/공유 · 공용 서식 저장/불러오기 엔진
-// - 외부 npm 패키지 및 CDN 의존성 없음 (pdfDriver.web.js / winnerPosterUtils.js와 동일한 순수 Canvas + PDF 1.4 방식)
+// - 외부 npm 패키지 및 CDN 의존성 없음 (pdfDriver.web.js와 동일한 순수 Canvas + PDF 1.4 방식)
 
 import { Platform } from 'react-native';
 import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
@@ -35,6 +35,7 @@ export const DEFAULT_CERTIFICATE_CONFIG = {
   awardDate: '', // 'YYYY-MM-DD' (비어 있으면 오늘 날짜)
   issuerTitle: '탁구협회장',
   issuerSubtitle: 'Tabletennis Association',
+  issuerAlign: 'justify', // 'justify'(양쪽 배분) | 'center'(가운데) | 'left'(왼쪽)
   issuerName: '홍길동',
   watermarkDataUrl: '', // 중앙 배경 워터마크 이미지 (투명 PNG 권장)
   watermarkOpacity: 0.14,
@@ -610,6 +611,64 @@ function drawFitSerifText(ctx, text, x, y, maxWidth, fontSize, fontFamily, opts 
   return ctx.measureText(out).width;
 }
 
+function measureFittedText(ctx, text, maxWidth, fontSize, fontFamily, weight = '700', minSize = 14) {
+  const raw = String(text ?? '');
+  if (!raw) return { text: '', size: fontSize, width: 0 };
+
+  let size = fontSize;
+  ctx.font = `${weight} ${size}px ${fontFamily}`;
+  while (size > minSize && ctx.measureText(raw).width > maxWidth) {
+    size -= 1;
+    ctx.font = `${weight} ${size}px ${fontFamily}`;
+  }
+
+  let out = raw;
+  if (ctx.measureText(out).width > maxWidth) {
+    while (out.length > 1 && ctx.measureText(`${out}…`).width > maxWidth) {
+      out = out.slice(0, -1);
+    }
+    out = `${out}…`;
+  }
+
+  return { text: out, size, width: ctx.measureText(out).width };
+}
+
+/** 수여기관 한글·영문 상호 정렬 렌더링 (양쪽 배분 / 가운데 / 왼쪽) */
+function drawAlignedIssuerLine(ctx, fitted, xLeft, y, targetW, alignMode, fontFamily, weight, color) {
+  if (!fitted || !fitted.text) return;
+  ctx.font = `${weight} ${fitted.size}px ${fontFamily}`;
+  ctx.fillStyle = color;
+  ctx.textBaseline = 'middle';
+
+  if (alignMode === 'center') {
+    ctx.textAlign = 'center';
+    ctx.fillText(fitted.text, xLeft + targetW / 2, y);
+    return;
+  }
+
+  if (alignMode === 'justify' && fitted.width < targetW - 1) {
+    const chars = Array.from(fitted.text);
+    if (chars.length >= 2) {
+      const charWidths = chars.map((ch) => ctx.measureText(ch).width);
+      const sumCharW = charWidths.reduce((acc, v) => acc + v, 0);
+      const extraGap = Math.max(0, (targetW - sumCharW) / (chars.length - 1));
+      ctx.textAlign = 'left';
+      let cursorX = xLeft;
+      chars.forEach((ch, idx) => {
+        ctx.fillText(ch, cursorX, y);
+        cursorX += charWidths[idx] + extraGap;
+      });
+      return;
+    }
+    ctx.textAlign = 'center';
+    ctx.fillText(fitted.text, xLeft + targetW / 2, y);
+    return;
+  }
+
+  ctx.textAlign = 'left';
+  ctx.fillText(fitted.text, xLeft, y);
+}
+
 /** 샘플 상장 스타일 금박 이중선 + 오목 곡선 코너 리프 장식 테두리 */
 function drawGoldBorderCanvas(ctx, w, h) {
   const padX = w * 0.105;
@@ -932,16 +991,19 @@ export async function renderCertificateToCanvas(awardee, configInput, tournament
   const titleFontSize = Math.round(w * 0.029);
   const subFontSize = Math.round(w * 0.016);
   const signerFontSize = Math.round(w * 0.043);
+  const subFontFamily = '"Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif';
+  const maxLeftW = w * 0.38;
 
   const titleText = String(config.issuerTitle || '').trim();
   const subText = String(config.issuerSubtitle || '').trim();
   const signerText = formatSignerName(config.issuerName || '');
+  const issuerAlign = ['justify', 'center', 'left'].includes(config.issuerAlign)
+    ? config.issuerAlign
+    : 'justify';
 
-  ctx.font = `700 ${titleFontSize}px ${fontFamily}`;
-  const titleW = Math.min(w * 0.36, ctx.measureText(titleText).width);
-  ctx.font = `700 ${subFontSize}px "Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif`;
-  const subW = subText ? Math.min(w * 0.36, ctx.measureText(subText).width) : 0;
-  const leftBlockW = Math.max(titleW, subW);
+  const titleFitted = measureFittedText(ctx, titleText, maxLeftW, titleFontSize, fontFamily, '700', 22);
+  const subFitted = measureFittedText(ctx, subText, maxLeftW, subFontSize, subFontFamily, '700', 14);
+  const leftBlockW = Math.max(titleFitted.width, subFitted.width);
 
   ctx.font = `700 ${signerFontSize}px ${fontFamily}`;
   const signerW = Math.min(w * 0.32, ctx.measureText(signerText).width);
@@ -952,29 +1014,34 @@ export async function renderCertificateToCanvas(awardee, configInput, tournament
   const totalFooterW = leftBlockW + gapBetween + signerW + sealExtraRight;
   const startFooterX = (w - totalFooterW) / 2;
 
+  const hasBothIssuerLines = Boolean(titleText && subText);
+  const effectiveAlign = hasBothIssuerLines ? issuerAlign : 'left';
+
   if (titleText) {
-    drawFitSerifText(
+    drawAlignedIssuerLine(
       ctx,
-      titleText,
+      titleFitted,
       startFooterX,
-      footerY - (subText ? titleFontSize * 0.22 : 0),
-      w * 0.36,
-      titleFontSize,
+      footerY - (subText ? titleFontSize * 0.28 : 0),
+      leftBlockW,
+      effectiveAlign,
       fontFamily,
-      { weight: '700', align: 'left', color: '#1f2328', minSize: 22 }
+      '700',
+      '#1f2328'
     );
   }
 
   if (subText) {
-    drawFitSerifText(
+    drawAlignedIssuerLine(
       ctx,
-      subText,
+      subFitted,
       startFooterX,
-      footerY + titleFontSize * 0.62,
-      w * 0.36,
-      subFontSize,
-      '"Malgun Gothic", "Apple SD Gothic Neo", "Noto Sans KR", sans-serif',
-      { weight: '700', align: 'left', color: '#374151', minSize: 14 }
+      footerY + titleFontSize * 0.68,
+      leftBlockW,
+      effectiveAlign,
+      subFontFamily,
+      '700',
+      '#374151'
     );
   }
 
@@ -1085,6 +1152,7 @@ export async function saveCertificateTemplate(db, templateName, configInput) {
     bodyTemplate: config.bodyTemplate,
     issuerTitle: config.issuerTitle,
     issuerSubtitle: config.issuerSubtitle,
+    issuerAlign: config.issuerAlign || 'justify',
     issuerName: config.issuerName,
     watermarkDataUrl: config.watermarkDataUrl || '',
     watermarkOpacity: config.watermarkOpacity,

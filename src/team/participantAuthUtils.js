@@ -1,0 +1,509 @@
+// src/team/participantAuthUtils.js
+// v13.4.5 참가 선수 4자리 PIN 공용 본인 확인 엔진
+// - App.js (참가선수 로그인 · 셀프 점수 입력) & CertificatePrintModal.js (내 상장 저장 본인 확인) 단일 공용 모듈
+// - 익명 인증(ensureAnonymousAuth) 선행 보장 및 미로드 컬렉션(global/playerDb, group_assignments, entries_*) 지연 1회 조회 지원
+
+import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
+import { db as defaultDb, ensureAnonymousAuth } from '../../firebaseConfig';
+import {
+  extractPhoneLast4,
+  hasDecimalGradeError,
+  normalizeName,
+  normalizePlayerRecord,
+  stripGradeSuffix,
+} from '../../appUtils';
+
+function normalizePinDigits(val) {
+  return String(val ?? '').replace(/[^0-9]/g, '').trim();
+}
+
+function makeNameMatcher(rawInput) {
+  const normInput = normalizeName(rawInput);
+  const pureInput = stripGradeSuffix(rawInput);
+  return (candidateName, candidateReal = '') => {
+    const n1 = normalizeName(candidateName || '');
+    const p1 = stripGradeSuffix(candidateReal || candidateName || '');
+    return Boolean((normInput && n1 && normInput === n1) || (pureInput && p1 && pureInput === p1));
+  };
+}
+
+function makePinMatcher(cleanPin) {
+  return (candidatePins = []) =>
+    (candidatePins || [])
+      .map((v) => normalizePinDigits(v))
+      .some((p) => p.length === 4 && p === cleanPin);
+}
+
+/**
+ * 참가 선수 성명 + 4자리 PIN 통합 검증 함수
+ *
+ * @param {Object} params
+ * @param {string} params.rawName - 사용자 입력 성명
+ * @param {string} params.rawPin - 사용자 입력 4자리 PIN
+ * @param {'scoring'|'certificate'} [params.purpose='scoring'] - 용도 ('scoring': 점수 입력 로그인, 'certificate': 내 상장 본인 확인)
+ * @param {Object} [params.db] - Firestore 인스턴스 (기본값: firebaseConfig.db)
+ * @param {Object|null} [params.activeTournament] - 현재 활성 대회 객체
+ * @param {Array} [params.tournaments] - 전체 대회 목록 (로비 로그인 폴백용)
+ * @param {Array} [params.globalPlayers] - 메모리에 로드된 공용 선수 DB
+ * @param {Array} [params.individualEntries] - 메모리에 로드된 개인전 신청 목록
+ * @param {Array} [params.teamEntries] - 메모리에 로드된 단체전 신청 목록
+ * @param {Object} [params.groupAssignmentsMap] - 메모리에 로드된 조 배정 맵
+ * @param {Array} [params.rawAwardees] - (certificate 전용) 수상자 원천 데이터
+ * @param {boolean} [params.allowLeagueSelfScore=true] - (scoring 전용) 리그 셀프 입력 허용 여부
+ * @param {boolean} [params.allowTourneySelfScore=true] - (scoring 전용) 토너먼트 셀프 입력 허용 여부
+ *
+ * @returns {Promise<{
+ *   ok: boolean,
+ *   reason?: 'decimal_grade'|'invalid_input'|'pending'|'self_score_disabled'|'not_found',
+ *   pendingName?: string,
+ *   identity?: Object,
+ *   loadedGlobalPlayers?: Array|null
+ * }>}
+ */
+export async function verifyParticipantPin({
+  rawName = '',
+  rawPin = '',
+  purpose = 'scoring',
+  db = defaultDb,
+  activeTournament = null,
+  tournaments = [],
+  globalPlayers = [],
+  individualEntries = [],
+  teamEntries = [],
+  groupAssignmentsMap = {},
+  rawAwardees = [],
+  allowLeagueSelfScore = true,
+  allowTourneySelfScore = true,
+} = {}) {
+  const trimmedName = String(rawName || '').trim();
+  if (hasDecimalGradeError(trimmedName)) {
+    return { ok: false, reason: 'decimal_grade', loadedGlobalPlayers: null };
+  }
+
+  const cleanPin = normalizePinDigits(rawPin);
+  if (!trimmedName || cleanPin.length !== 4) {
+    return { ok: false, reason: 'invalid_input', loadedGlobalPlayers: null };
+  }
+
+  // 비로그인 관전자 상태에서도 global/playerDb 읽기 규칙(isSignedIn)이 통과되도록 익명 세션 선행 확보
+  await ensureAnonymousAuth().catch(() => null);
+
+  const matchesPlayerName = makeNameMatcher(trimmedName);
+  const matchesPin = makePinMatcher(cleanPin);
+  const isCertificateMode = purpose === 'certificate';
+  const fallbackPin = activeTournament?.selfScoringPin || '';
+  const isEnhanced = Boolean(
+    activeTournament &&
+      Array.isArray(activeTournament.divisions) &&
+      activeTournament.divisions.length > 0
+  );
+
+  let loadedGlobalPlayers = null;
+  const resolveGlobalPlayers = async () => {
+    if (Array.isArray(globalPlayers) && globalPlayers.length > 0) {
+      return globalPlayers;
+    }
+    if (Array.isArray(loadedGlobalPlayers)) {
+      return loadedGlobalPlayers;
+    }
+    if (!db) return [];
+    try {
+      const snap = await getDoc(doc(db, 'global', 'playerDb'));
+      if (snap.exists() && Array.isArray(snap.data()?.players)) {
+        loadedGlobalPlayers = snap
+          .data()
+          .players.map(normalizePlayerRecord)
+          .filter((p) => p && p.name);
+        return loadedGlobalPlayers;
+      }
+    } catch (_) {}
+    loadedGlobalPlayers = [];
+    return loadedGlobalPlayers;
+  };
+
+  // =========================================================================
+  // 0순위 (상장 전용): 수상자 원천 데이터 내장 PIN 즉시 대조 (추가 읽기 0회)
+  // =========================================================================
+  if (isCertificateMode && Array.isArray(rawAwardees) && rawAwardees.length > 0) {
+    for (const a of rawAwardees) {
+      if (!a) continue;
+      if (!a.isTeam && matchesPlayerName(a.name, a.realName) && matchesPin([a.pin, fallbackPin])) {
+        return {
+          ok: true,
+          loadedGlobalPlayers,
+          identity: {
+            name: a.name || a.realName || trimmedName,
+            realName: a.realName || stripGradeSuffix(a.name || trimmedName),
+            pin: cleanPin,
+            playerId: a.playerId || null,
+            teamId: null,
+            teamName: '',
+            scope: 'own',
+            source: 'awardee',
+            verified: true,
+            tournamentId: activeTournament?.id || null,
+          },
+        };
+      }
+      if (a.isTeam && Array.isArray(a.members)) {
+        const mem = a.members.find(
+          (m) =>
+            matchesPlayerName(m.name, m.realName) &&
+            matchesPin([m.pin, a.captainPin, fallbackPin])
+        );
+        if (mem) {
+          return {
+            ok: true,
+            loadedGlobalPlayers,
+            identity: {
+              name: mem.name || mem.realName || trimmedName,
+              realName: mem.realName || stripGradeSuffix(mem.name || trimmedName),
+              pin: cleanPin,
+              playerId: mem.playerId || null,
+              teamId: a.teamId || null,
+              teamName: a.teamName || '',
+              scope: 'own',
+              source: 'awardee',
+              verified: true,
+              tournamentId: activeTournament?.id || null,
+            },
+          };
+        }
+      }
+    }
+  }
+
+  // 공용 선수 DB 확보 (미로드 시 1회 getDoc 지연 조회)
+  const dbPlayersList = await resolveGlobalPlayers();
+  const matchingDbList = (dbPlayersList || []).filter((p) =>
+    matchesPlayerName(p.name, p.realName)
+  );
+  const dbScorerHit = matchingDbList.find(
+    (p) => p.isScorer && matchesPin([p.scorerPin, p.pin, extractPhoneLast4(p.phone)])
+  );
+  const dbPinHit =
+    dbScorerHit ||
+    matchingDbList.find((p) =>
+      matchesPin([p.pin, p.scorerPin, extractPhoneLast4(p.phone)])
+    ) ||
+    null;
+
+  // =========================================================================
+  // 1순위 (점수 입력): 공용 선수 DB에서 운영자가 지정한 진행자(isScorer === true)
+  // =========================================================================
+  if (!isCertificateMode && dbScorerHit) {
+    const scope = dbScorerHit.scorerScope === 'all' ? 'all' : 'own';
+    return {
+      ok: true,
+      loadedGlobalPlayers,
+      identity: {
+        name: dbScorerHit.name,
+        realName: dbScorerHit.realName || stripGradeSuffix(dbScorerHit.name),
+        pin: cleanPin,
+        playerId: dbScorerHit.playerId || null,
+        teamId: null,
+        teamName: '',
+        scope,
+        source: 'playerDb',
+        verified: true,
+        tournamentId: null,
+      },
+    };
+  }
+
+  // =========================================================================
+  // 1순위 (상장 전용): 공용 선수 DB PIN 일치 시 즉시 통과 (서브컬렉션 조회 생략)
+  // =========================================================================
+  if (isCertificateMode && dbPinHit) {
+    return {
+      ok: true,
+      loadedGlobalPlayers,
+      identity: {
+        name: dbPinHit.name || dbPinHit.realName || trimmedName,
+        realName: dbPinHit.realName || stripGradeSuffix(dbPinHit.name || trimmedName),
+        pin: cleanPin,
+        playerId: dbPinHit.playerId || null,
+        teamId: null,
+        teamName: '',
+        scope: 'own',
+        source: 'playerDbSelf',
+        verified: true,
+        tournamentId: activeTournament?.id || null,
+      },
+    };
+  }
+
+  // =========================================================================
+  // 2순위: 오픈·다중부서 대회 참가신청(entries_individual / entries_team) 및 조배정(group_assignments)
+  // =========================================================================
+  if (activeTournament?.id && isEnhanced) {
+    let indList = Array.isArray(individualEntries) ? individualEntries : [];
+    let teamList = Array.isArray(teamEntries) ? teamEntries : [];
+    let assignMap = groupAssignmentsMap && typeof groupAssignmentsMap === 'object' ? groupAssignmentsMap : {};
+
+    const needFetchInd = indList.length === 0;
+    const needFetchTeam = teamList.length === 0;
+    const needFetchAssign = Object.keys(assignMap).length === 0;
+
+    if (db && (needFetchInd || needFetchTeam || needFetchAssign)) {
+      try {
+        const [iSnap, tSnap, aSnap] = await Promise.all([
+          needFetchInd
+            ? getDocs(collection(db, 'tournaments', activeTournament.id, 'entries_individual')).catch(() => null)
+            : Promise.resolve(null),
+          needFetchTeam
+            ? getDocs(collection(db, 'tournaments', activeTournament.id, 'entries_team')).catch(() => null)
+            : Promise.resolve(null),
+          needFetchAssign
+            ? getDocs(collection(db, 'tournaments', activeTournament.id, 'group_assignments')).catch(() => null)
+            : Promise.resolve(null),
+        ]);
+        if (iSnap) indList = iSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        if (tSnap) teamList = tSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        if (aSnap) {
+          const m = {};
+          aSnap.docs.forEach((d) => {
+            m[d.id] = d.data();
+          });
+          assignMap = m;
+        }
+      } catch (_) {}
+    }
+
+    // 2-A) 개인전 참가신청 원본
+    const indHit = indList.find(
+      (e) =>
+        e &&
+        e.status !== 'rejected' &&
+        matchesPlayerName(e.name, e.realName) &&
+        matchesPin([e.pin, fallbackPin])
+    );
+    if (indHit) {
+      if (!isCertificateMode && indHit.status === 'pending') {
+        return {
+          ok: false,
+          reason: 'pending',
+          pendingName: indHit.name || trimmedName,
+          loadedGlobalPlayers,
+        };
+      }
+      return {
+        ok: true,
+        loadedGlobalPlayers,
+        identity: {
+          name: indHit.name || indHit.realName || trimmedName,
+          realName: indHit.realName || stripGradeSuffix(indHit.name || trimmedName),
+          pin: cleanPin,
+          playerId: indHit.playerId || null,
+          teamId: null,
+          teamName: '',
+          scope: 'own',
+          source: 'registration',
+          verified: true,
+          tournamentId: activeTournament.id,
+        },
+      };
+    }
+
+    // 2-B) 단체전 참가신청 원본 (대표자 + 팀원 전체 대조)
+    const teamHit = teamList.find((te) => {
+      if (!te || te.status === 'rejected') return false;
+      const captainHit =
+        matchesPlayerName(te.captainName, te.captainRealName) &&
+        matchesPin([te.captainPin, te.pin, fallbackPin]);
+      const memberHit = (te.members || []).some(
+        (m) =>
+          matchesPlayerName(m.name, m.realName) &&
+          matchesPin([m.pin, te.captainPin, te.pin, fallbackPin])
+      );
+      return captainHit || memberHit;
+    });
+    if (teamHit) {
+      if (!isCertificateMode && teamHit.status === 'pending') {
+        return {
+          ok: false,
+          reason: 'pending',
+          pendingName: trimmedName,
+          loadedGlobalPlayers,
+        };
+      }
+      const matchedMem = (teamHit.members || []).find(
+        (m) =>
+          matchesPlayerName(m.name, m.realName) &&
+          matchesPin([m.pin, teamHit.captainPin, teamHit.pin, fallbackPin])
+      ) || (teamHit.members || []).find((m) => matchesPlayerName(m.name, m.realName));
+      const resolvedName = matchedMem?.name || teamHit.captainName || trimmedName;
+      return {
+        ok: true,
+        loadedGlobalPlayers,
+        identity: {
+          name: resolvedName,
+          realName:
+            matchedMem?.realName ||
+            teamHit.captainRealName ||
+            stripGradeSuffix(resolvedName),
+          pin: cleanPin,
+          playerId: matchedMem?.playerId || null,
+          teamId: teamHit.id || null,
+          teamName: teamHit.teamName || '',
+          scope: 'own',
+          source: 'registration',
+          verified: true,
+          tournamentId: activeTournament.id,
+        },
+      };
+    }
+
+    // 2-C) 확정 조 배정(group_assignments) 대조
+    let assignedHit = null;
+    Object.values(assignMap || {}).some((assignDoc) =>
+      (assignDoc?.groups || []).some((g) =>
+        (g.entries || []).some((entry) => {
+          if (!entry) return false;
+          if (Array.isArray(entry.members) && entry.members.length > 0) {
+            const capHit =
+              matchesPlayerName(entry.captainName, entry.captainRealName) &&
+              matchesPin([entry.captainPin, entry.pin, fallbackPin]);
+            const mem = entry.members.find(
+              (m) =>
+                matchesPlayerName(m.name, m.realName) &&
+                matchesPin([m.pin, entry.captainPin, entry.pin, fallbackPin])
+            );
+            if (mem || capHit) {
+              const rName = mem?.name || entry.captainName || trimmedName;
+              assignedHit = {
+                name: rName,
+                realName:
+                  mem?.realName ||
+                  entry.captainRealName ||
+                  stripGradeSuffix(rName),
+                pin: cleanPin,
+                playerId: mem?.playerId || null,
+                teamId: entry.id || null,
+                teamName: entry.teamName || '',
+                scope: 'own',
+                source: 'registration',
+                verified: true,
+                tournamentId: activeTournament.id,
+              };
+              return true;
+            }
+          } else if (
+            matchesPlayerName(entry.name, entry.realName) &&
+            matchesPin([entry.pin, fallbackPin])
+          ) {
+            const rName = entry.name || entry.realName || trimmedName;
+            assignedHit = {
+              name: rName,
+              realName: entry.realName || stripGradeSuffix(rName),
+              pin: cleanPin,
+              playerId: entry.playerId || null,
+              teamId: null,
+              teamName: '',
+              scope: 'own',
+              source: 'registration',
+              verified: true,
+              tournamentId: activeTournament.id,
+            };
+            return true;
+          }
+          return false;
+        })
+      )
+    );
+    if (assignedHit) {
+      return { ok: true, loadedGlobalPlayers, identity: assignedHit };
+    }
+  }
+
+  // =========================================================================
+  // 3순위: 구형 대회 registrations 배열 대조
+  // =========================================================================
+  const candidateTournaments = activeTournament
+    ? [activeTournament]
+    : Array.isArray(tournaments)
+    ? tournaments
+    : [];
+  let foundPendingName = null;
+
+  for (const tourney of candidateTournaments) {
+    const regs = Array.isArray(tourney?.registrations) ? tourney.registrations : [];
+    const tFallbackPin = tourney?.selfScoringPin || '';
+    const matched = regs.find(
+      (r) =>
+        r &&
+        r.status !== 'rejected' &&
+        matchesPlayerName(r.name, r.realName) &&
+        matchesPin([r.pin, extractPhoneLast4(r.phone), tFallbackPin])
+    );
+    if (!matched) continue;
+
+    if (!isCertificateMode && matched.status !== 'approved') {
+      foundPendingName = matched.name || trimmedName;
+      continue;
+    }
+
+    if (!isCertificateMode) {
+      const tLeagueAllow =
+        tourney.details?.allowLeagueSelfScore ?? (tourney.details?.allowPlayerSelfScore !== false);
+      const tTourneyAllow =
+        tourney.details?.allowTourneySelfScore ?? (tourney.details?.allowPlayerSelfScore !== false);
+      if (!tLeagueAllow && !tTourneyAllow) {
+        return { ok: false, reason: 'self_score_disabled', loadedGlobalPlayers };
+      }
+    }
+
+    return {
+      ok: true,
+      loadedGlobalPlayers,
+      identity: {
+        name: matched.name || matched.realName || trimmedName,
+        realName: matched.realName || stripGradeSuffix(matched.name || trimmedName),
+        pin: cleanPin,
+        playerId: matched.playerId || null,
+        teamId: null,
+        teamName: '',
+        scope: 'own',
+        source: 'registration',
+        verified: true,
+        tournamentId: tourney.id,
+      },
+    };
+  }
+
+  if (foundPendingName) {
+    return {
+      ok: false,
+      reason: 'pending',
+      pendingName: foundPendingName,
+      loadedGlobalPlayers,
+    };
+  }
+
+  // =========================================================================
+  // 4순위 (점수 입력): 공용 선수 DB 일반 선수 PIN / 휴대폰 뒷 4자리 대조
+  // =========================================================================
+  if (!isCertificateMode && dbPinHit) {
+    if (activeTournament && !allowLeagueSelfScore && !allowTourneySelfScore) {
+      return { ok: false, reason: 'self_score_disabled', loadedGlobalPlayers };
+    }
+    return {
+      ok: true,
+      loadedGlobalPlayers,
+      identity: {
+        name: dbPinHit.name || dbPinHit.realName || trimmedName,
+        realName: dbPinHit.realName || stripGradeSuffix(dbPinHit.name || trimmedName),
+        pin: cleanPin,
+        playerId: dbPinHit.playerId || null,
+        teamId: null,
+        teamName: '',
+        scope: 'own',
+        source: 'playerDbSelf',
+        verified: true,
+        tournamentId: null,
+      },
+    };
+  }
+
+  return { ok: false, reason: 'not_found', loadedGlobalPlayers };
+}

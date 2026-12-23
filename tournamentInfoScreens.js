@@ -59,7 +59,6 @@ import {
 import { formatTeamWithMembers, extractTeamBracketDocsForStructure } from './src/team/teamDivisionUtils';
 import { calculateStandingsWithExceptions } from './src/team/dayOfExceptionUtils';
 import { extractLeagueMatches } from './src/team/firestoreOptimizedUtils';
-import { exportWinnerPosterPng } from './src/team/winnerPosterUtils';
 import CertificatePrintModal from './src/team/CertificatePrintModal';
 
 // =========================================================
@@ -3117,6 +3116,7 @@ export function TournamentBracketOverviewScreen({
   const [selectedDivisionId, setSelectedDivisionId] = useState(null);
   const [legacyStageTab, setLegacyStageTab] = useState('league');
   const overviewScrollRef = useRef(null);
+  const overviewCaptureRef = useRef(null);
 
   useEffect(() => {
     setSelectedDivisionId(null);
@@ -3625,6 +3625,127 @@ export function TournamentBracketOverviewScreen({
     overviewScrollRef.current?.scrollTo?.({ y: 0, animated: false });
   };
 
+  // 대진표 현황 텍스트 공유 / 클립보드 복사 (현재 선택된 부서 또는 전체)
+  const handleShareBracketOverview = async () => {
+    const details = tournament?.details || {};
+    const lines = [t('bracketOvShareTitle', { name: tournament?.name || '' })];
+    if (details.eventDate) lines.push(`📅 ${details.eventDate}`);
+    if (details.venue) lines.push(`📍 ${details.venue}`);
+    lines.push('');
+
+    if (isEnhanced) {
+      const targetItems = visibleEnhancedItems.length > 0 ? visibleEnhancedItems : enhancedOverviewItems;
+      if (targetItems.length === 0) {
+        showNotice(t('notice'), t('bracketOvNoLeague'));
+        return;
+      }
+      targetItems.forEach(({ str, isTeam, leagueGroups, knockouts }) => {
+        lines.push(`📌 [${isTeam ? '단체전' : '개인전'}] ${str.name}`);
+        if (leagueGroups.length > 0) {
+          leagueGroups.forEach((g) => {
+            const progressTxt = g.hasMatches ? ` (${g.done}/${g.total}경기)` : '';
+            if (isTeam) {
+              lines.push(`  ■ ${g.name} (${g.count}${g.unit})${progressTxt}`);
+              String(g.text || '')
+                .split('
+')
+                .filter(Boolean)
+                .forEach((teamLine) => lines.push(`    - ${teamLine}`));
+            } else {
+              lines.push(`  - ${g.name}(${g.count}${g.unit}): ${g.text || '-'}${progressTxt}`);
+            }
+          });
+        }
+        if (knockouts.length > 0) {
+          knockouts.forEach((ko) => {
+            const winSuffix = ko.winner ? ` · 우승: ${ko.winner}` : '';
+            const koProgress = ko.total > 0 ? ` (${ko.done}/${ko.total}경기)` : '';
+            lines.push(`  🏆 ${ko.name} (${ko.size}강 · 참가 ${ko.count}${ko.unit})${winSuffix}${koProgress}`);
+            if (ko.text) {
+              if (isTeam) {
+                String(ko.text)
+                  .split('
+')
+                  .filter(Boolean)
+                  .forEach((teamLine) => lines.push(`    · ${teamLine}`));
+              } else {
+                lines.push(`    ${ko.text}`);
+              }
+            }
+          });
+        }
+        if (leagueGroups.length === 0 && knockouts.length === 0) {
+          lines.push('  - 대진표 미편성');
+        }
+        lines.push('');
+      });
+    } else {
+      if (leagueSessions.length > 0) {
+        lines.push(`🔄 ${t('bracketOvLeagueTitle')}`);
+        leagueSessions.forEach((group, idx) => {
+          const pList = Array.isArray(group.players) ? group.players : [];
+          const gName = group.name || t('bracketOvGroupFallback', { num: idx + 1 });
+          lines.push(`  - ${gName}(${pList.length}명): ${pList.length > 0 ? pList.join(', ') : '-'}`);
+        });
+        lines.push('');
+      }
+      const activeTourneys = tourneySessions.filter((ts) => {
+        const roundsArr = deserializeRoundsFromFirestore(ts.rounds, ts.roundsMap);
+        return ts.isActive && roundsArr.length > 0;
+      });
+      if (activeTourneys.length > 0) {
+        lines.push(`🏆 ${t('bracketOvTourneyTitle')}`);
+        activeTourneys.forEach((ts) => {
+          const entries = Array.isArray(ts.entryList)
+            ? ts.entryList.filter((n) => n && n !== 'BYE' && n !== 'WAITING')
+            : [];
+          lines.push(`  - ${ts.name} (${ts.size}강 · 참가 ${entries.length}명): ${entries.join(', ')}`);
+        });
+        lines.push('');
+      }
+    }
+
+    try {
+      const res = await shareTextSafe(
+        lines.join('
+').trim(),
+        `${tournament?.name || '대회'} 대진표 현황`
+      );
+      if (res?.method === 'clipboard') {
+        showNotice(t('notice'), t('bracketOvCopied'));
+      }
+    } catch (e) {
+      showNotice(t('error'), t('shareErrMsg'));
+    }
+  };
+
+  // 대진표 현황 이미지 저장
+  const handleSaveBracketOverviewImage = async () => {
+    try {
+      if (!overviewCaptureRef?.current) {
+        showNotice(t('error'), t('captureNotReady'));
+        return;
+      }
+      Keyboard.dismiss();
+      const localUri = await captureViewToImage(overviewCaptureRef, { format: 'png', quality: 0.9 });
+      if (Platform.OS === 'web') {
+        downloadImageOnWeb(localUri, `대진표현황_${tournament?.name || '현황'}_${Date.now()}.png`);
+      } else {
+        const { status } = await MediaLibrary.requestPermissionsAsync(true);
+        if (status !== 'granted') {
+          Alert.alert(t('needPermission'), t('permissionDesc'));
+          return;
+        }
+        await MediaLibrary.saveToLibraryAsync(localUri);
+        Alert.alert(t('saveSuccess'), t('saveImageSuccess'));
+      }
+    } catch (e) {
+      console.error('Bracket overview image capture error:', e);
+      showNotice(t('error'), `${t('saveFailed')}
+(${e?.message || t('unknownError')})`);
+    }
+  };
+
   const renderLeagueStatusBadge = (status) => {
     if (status === 'finalized') {
       return (
@@ -3676,6 +3797,11 @@ export function TournamentBracketOverviewScreen({
       />
 
       <ScrollView ref={overviewScrollRef} style={{ flex: 1 }} contentContainerStyle={styles.pageContentWrap}>
+        <View
+          ref={overviewCaptureRef}
+          collapsable={false}
+          style={{ backgroundColor: '#F1F5F9', padding: 2 }}
+        >
         {/* 상단 요약 헤더 */}
         <View style={styles.infoSectionCard}>
           <Text style={{ fontSize: 18, fontWeight: 'bold', color: '#222', marginBottom: 4 }}>
@@ -4102,9 +4228,45 @@ export function TournamentBracketOverviewScreen({
         </>
         )}
 
+        </View>
+
+        {/* 하단 대진표 현황 공유 · 이미지 저장 바 */}
+        <View style={{ flexDirection: 'row', gap: 8, marginTop: 6, marginBottom: 10 }}>
+          <TouchableOpacity
+            style={[
+              styles.actionBtn3,
+              {
+                backgroundColor: '#FFFFFF',
+                borderWidth: 1,
+                borderColor: '#CBD5E1',
+                paddingVertical: 13
+              }
+            ]}
+            onPress={handleShareBracketOverview}
+          >
+            <Text style={[styles.actionBtn3Text, { color: '#0F172A', fontSize: 14 }]}>
+              {t('bracketOvShareBtn')}
+            </Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            style={[
+              styles.actionBtn3,
+              {
+                backgroundColor: '#0F766E',
+                paddingVertical: 13
+              }
+            ]}
+            onPress={handleSaveBracketOverviewImage}
+          >
+            <Text style={[styles.actionBtn3Text, { color: '#FFFFFF', fontSize: 14 }]}>
+              {t('bracketOvSaveImgBtn')}
+            </Text>
+          </TouchableOpacity>
+        </View>
+
         {/* 하단 대회보기 바로가기 버튼 */}
         <TouchableOpacity
-          style={[styles.genBtn, { marginTop: 6 }]}
+          style={[styles.genBtn, { marginTop: 0 }]}
           onPress={() => onSelectTab('play')}
         >
           <Text style={styles.genBtnText}>{t('bracketOvGoPlayBtn')}</Text>
@@ -5116,34 +5278,13 @@ export function TournamentResultsScreen({
           )}
         </View>
 
-        {/* 결과 공유 · 입상 포스터(PNG) · 이미지 저장 · 인쇄 바 */}
+        {/* 결과 공유 · 상장 출력 · 이미지 저장 · 인쇄 바 */}
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4, marginBottom: 18 }}>
           <TouchableOpacity
-            style={[styles.actionBtn3, { minWidth: 110, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1' }]}
+            style={[styles.actionBtn3, { minWidth: 120, backgroundColor: '#FFFFFF', borderWidth: 1, borderColor: '#CBD5E1' }]}
             onPress={handleShareAllResults}
           >
             <Text style={[styles.actionBtn3Text, { color: '#0F172A' }]}>{t('shareResultBtn')}</Text>
-          </TouchableOpacity>
-          <TouchableOpacity
-            style={[styles.actionBtn3, { minWidth: 130, backgroundColor: '#0F172A' }]}
-            onPress={async () => {
-              try {
-                const res = await exportWinnerPosterPng({
-                  tournamentName: tournament?.name || '탁구대회',
-                  eventDate: details.eventDate || '',
-                  venue: details.venue || '',
-                  organizer: details.organizer || details.host || '',
-                  divisions: divisionResults
-                });
-                if (res?.method === 'download') {
-                  showNotice(t('saveSuccess'), '시상 포스터(PNG)가 저장되었습니다. 밴드·단톡방에 바로 공유해 보세요.');
-                }
-              } catch (e) {
-                showNotice(t('error'), e?.message || t('saveFailed'));
-              }
-            }}
-          >
-            <Text style={[styles.actionBtn3Text, { color: '#FDE047' }]}>{t('winnerPosterBtn')}</Text>
           </TouchableOpacity>
           <TouchableOpacity
             style={[styles.actionBtn3, { minWidth: 130, backgroundColor: '#B45309' }]}

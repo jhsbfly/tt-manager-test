@@ -15,16 +15,15 @@ import {
   ActivityIndicator,
   useWindowDimensions,
 } from 'react-native';
-import { collection, doc, getDoc, getDocs, setDoc } from 'firebase/firestore';
-import { db } from '../../firebaseConfig';
+import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { db, ensureAnonymousAuth } from '../../firebaseConfig';
 import {
   confirmAction,
-  extractPhoneLast4,
-  hasDecimalGradeError,
-  normalizeName,
+  normalizePlayerRecord,
   showNotice,
   stripGradeSuffix,
 } from '../../appUtils';
+import { verifyParticipantPin } from './participantAuthUtils';
 import {
   DEFAULT_CERTIFICATE_CONFIG,
   normalizeCertificateConfig,
@@ -101,6 +100,29 @@ export default function CertificatePrintModal({
   const [verifyNameInput, setVerifyNameInput] = useState('');
   const [verifyPinInput, setVerifyPinInput] = useState('');
   const [verifying, setVerifying] = useState(false);
+  const [fallbackDbPlayers, setFallbackDbPlayers] = useState([]);
+
+  // 일반 관전자 상태로 결과 탭에서 바로 '내 상장 저장' 진입 시 globalPlayers가 미로드 상태일 수 있으므로 1회 안전 조회
+  useEffect(() => {
+    if (!visible || isAdmin) return;
+    if (Array.isArray(globalPlayers) && globalPlayers.length > 0) return;
+    let cancelled = false;
+    (async () => {
+      try {
+        await ensureAnonymousAuth().catch(() => null);
+        const snap = await getDoc(doc(db, 'global', 'playerDb'));
+        if (!cancelled && snap.exists() && Array.isArray(snap.data()?.players)) {
+          const normalized = snap.data().players
+            .map(normalizePlayerRecord)
+            .filter((p) => p && p.name);
+          setFallbackDbPlayers(normalized);
+        }
+      } catch (_) {}
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [visible, isAdmin, globalPlayers]);
 
   // 모달 열릴 때 Firestore(tournaments/{id}/assets/certificate) -> localStorage 순으로 서식 로드 + 공용 서식 목록 로드
   useEffect(() => {
@@ -460,194 +482,50 @@ export default function CertificatePrintModal({
     };
   }, [visible, activeAwardee, config, tournamentName]);
 
-  // 참가 선수 본인 확인 (성명 + 4자리 PIN 대조 — 대회 종료 후에도 동작)
+  // 참가 선수 본인 확인 (공용 verifyParticipantPin 사용 — 상단 간편로그인과 100% 동일 기준)
   const handleVerifyParticipant = async () => {
-    const rawName = verifyNameInput.trim();
-    const cleanPin = verifyPinInput.replace(/[^0-9]/g, '').trim();
-    if (hasDecimalGradeError(rawName)) {
-      showNotice('입력 확인', '성명에는 소수점 부수를 빼고 이름만 입력해 주세요.');
-      return;
-    }
-    if (!rawName || cleanPin.length !== 4) {
-      showNotice('입력 확인', '성명과 4자리 숫자 PIN 번호를 정확히 입력해 주세요.');
-      return;
-    }
-
     setVerifying(true);
     try {
-      const normIn = normalizeName(rawName);
-      const pureIn = stripGradeSuffix(rawName);
-      const nameHit = (cName, cReal = '') => {
-        const n1 = normalizeName(cName || '');
-        const p1 = stripGradeSuffix(cReal || cName || '');
-        return (normIn && n1 && normIn === n1) || (pureIn && p1 && pureIn === p1);
-      };
-      const pinHit = (candidatePins = []) =>
-        candidatePins
-          .map((v) => String(v || '').replace(/[^0-9]/g, ''))
-          .some((p) => p.length === 4 && p === cleanPin);
+      const effectiveGlobalPlayers =
+        Array.isArray(globalPlayers) && globalPlayers.length > 0
+          ? globalPlayers
+          : fallbackDbPlayers;
 
-      const fallbackPin = tournament?.selfScoringPin || '';
-      let matchedIdentity = null;
+      const res = await verifyParticipantPin({
+        rawName: verifyNameInput,
+        rawPin: verifyPinInput,
+        purpose: 'certificate',
+        db,
+        activeTournament: tournament,
+        globalPlayers: effectiveGlobalPlayers,
+        groupAssignmentsMap,
+        rawAwardees,
+      });
 
-      // 1) 수상자 원천 데이터 내장 PIN 대조
-      for (const a of rawAwardees || []) {
-        if (!a.isTeam && nameHit(a.name, a.realName) && pinHit([a.pin, fallbackPin])) {
-          matchedIdentity = {
-            name: a.name || a.realName || rawName,
-            realName: a.realName || stripGradeSuffix(a.name || rawName),
-            playerId: a.playerId || null,
-            teamId: null,
-          };
-          break;
-        }
-        if (a.isTeam && Array.isArray(a.members)) {
-          const m = a.members.find(
-            (mem) =>
-              nameHit(mem.name, mem.realName) &&
-              pinHit([mem.pin, a.captainPin, fallbackPin])
+      if (Array.isArray(res.loadedGlobalPlayers) && res.loadedGlobalPlayers.length > 0) {
+        setFallbackDbPlayers(res.loadedGlobalPlayers);
+      }
+
+      if (!res.ok) {
+        if (res.reason === 'decimal_grade') {
+          showNotice('입력 확인', '성명에는 소수점 부수를 빼고 이름만 입력해 주세요.');
+        } else if (res.reason === 'invalid_input') {
+          showNotice('입력 확인', '성명과 4자리 숫자 PIN 번호를 정확히 입력해 주세요.');
+        } else {
+          showNotice(
+            '본인 확인 실패',
+            '성명 또는 4자리 PIN 번호가 일치하지 않습니다.\n참가 신청 또는 선수 DB에 등록된 성명과 4자리 PIN을 확인해 주세요.'
           );
-          if (m) {
-            matchedIdentity = {
-              name: m.name || m.realName || rawName,
-              realName: m.realName || stripGradeSuffix(m.name || rawName),
-              playerId: m.playerId || null,
-              teamId: a.teamId || null,
-            };
-            break;
-          }
         }
-      }
-
-      // 2) 공용 선수 DB 대조
-      if (!matchedIdentity) {
-        const dbHit = (globalPlayers || []).find(
-          (p) =>
-            nameHit(p.name, p.realName) &&
-            pinHit([p.pin, p.scorerPin, extractPhoneLast4(p.phone)])
-        );
-        if (dbHit) {
-          matchedIdentity = {
-            name: dbHit.name || dbHit.realName || rawName,
-            realName: dbHit.realName || stripGradeSuffix(dbHit.name || rawName),
-            playerId: dbHit.playerId || null,
-            teamId: null,
-          };
-        }
-      }
-
-      // 3) 구형 registrations 대조
-      if (!matchedIdentity) {
-        const regHit = (tournament?.registrations || []).find(
-          (r) =>
-            r.status !== 'rejected' &&
-            nameHit(r.name, r.realName) &&
-            pinHit([r.pin, extractPhoneLast4(r.phone), fallbackPin])
-        );
-        if (regHit) {
-          matchedIdentity = {
-            name: regHit.name || regHit.realName || rawName,
-            realName: regHit.realName || stripGradeSuffix(regHit.name || rawName),
-            playerId: regHit.playerId || null,
-            teamId: null,
-          };
-        }
-      }
-
-      // 4) groupAssignmentsMap 전체 조 대조
-      if (!matchedIdentity) {
-        Object.values(groupAssignmentsMap || {}).some((assignDoc) =>
-          (assignDoc?.groups || []).some((g) =>
-            (g.entries || []).some((entry) => {
-              if (Array.isArray(entry.members)) {
-                const mem = entry.members.find(
-                  (m) =>
-                    nameHit(m.name, m.realName) &&
-                    pinHit([m.pin, entry.captainPin, fallbackPin])
-                );
-                if (mem) {
-                  matchedIdentity = {
-                    name: mem.name || mem.realName || rawName,
-                    realName: mem.realName || stripGradeSuffix(mem.name || rawName),
-                    playerId: mem.playerId || null,
-                    teamId: entry.id || null,
-                  };
-                  return true;
-                }
-              } else if (
-                nameHit(entry.name, entry.realName) &&
-                pinHit([entry.pin, fallbackPin])
-              ) {
-                matchedIdentity = {
-                  name: entry.name || entry.realName || rawName,
-                  realName: entry.realName || stripGradeSuffix(entry.name || rawName),
-                  playerId: entry.playerId || null,
-                  teamId: null,
-                };
-                return true;
-              }
-              return false;
-            })
-          )
-        );
-      }
-
-      // 5) 오픈·단체전 참가신청 원본 서브컬렉션 지연 조회
-      if (!matchedIdentity && tournament?.id) {
-        const [iSnap, tSnap] = await Promise.all([
-          getDocs(collection(db, 'tournaments', tournament.id, 'entries_individual')).catch(() => null),
-          getDocs(collection(db, 'tournaments', tournament.id, 'entries_team')).catch(() => null),
-        ]);
-        if (iSnap) {
-          const hit = iSnap.docs
-            .map((d) => ({ id: d.id, ...d.data() }))
-            .find((e) => e.status !== 'rejected' && nameHit(e.name, e.realName) && pinHit([e.pin, fallbackPin]));
-          if (hit) {
-            matchedIdentity = {
-              name: hit.name || hit.realName || rawName,
-              realName: hit.realName || stripGradeSuffix(hit.name || rawName),
-              playerId: hit.playerId || null,
-              teamId: null,
-            };
-          }
-        }
-        if (!matchedIdentity && tSnap) {
-          const teams = tSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-          for (const team of teams) {
-            if (team.status === 'rejected') continue;
-            const mem = (team.members || []).find(
-              (m) =>
-                nameHit(m.name, m.realName) &&
-                pinHit([m.pin, team.captainPin, team.pin, fallbackPin])
-            );
-            if (mem) {
-              matchedIdentity = {
-                name: mem.name || mem.realName || rawName,
-                realName: mem.realName || stripGradeSuffix(mem.name || rawName),
-                playerId: mem.playerId || null,
-                teamId: team.id || null,
-              };
-              break;
-            }
-          }
-        }
-      }
-
-      if (!matchedIdentity) {
-        showNotice(
-          '본인 확인 실패',
-          '성명 또는 4자리 PIN 번호가 일치하지 않습니다.\n참가 신청 또는 선수 DB에 등록된 성명과 4자리 PIN을 확인해 주세요.'
-        );
         return;
       }
 
-      setVerifiedPlayer(matchedIdentity);
+      setVerifiedPlayer(res.identity);
       setVerifyPinInput('');
     } finally {
       setVerifying(false);
     }
   };
-
   const updateAwardeeById = (id, patch) => {
     if (!id) return;
     setAwardees((prev) => prev.map((item) => (item.id === id ? { ...item, ...patch } : item)));
@@ -1308,6 +1186,34 @@ export default function CertificatePrintModal({
                         value={config.autoSealText}
                         onChangeText={(v) => updateConfig({ autoSealText: v })}
                       />
+                    </View>
+                  </View>
+
+                  <View style={{ marginTop: 10 }}>
+                    <Text style={styles.label}>수여기관 한글 · 영문 위치 정렬</Text>
+                    <View style={{ flexDirection: 'row', gap: 6 }}>
+                      {[
+                        { k: 'justify', l: '양쪽 배분 (시작·끝 맞춤)' },
+                        { k: 'center', l: '가운데 정렬' },
+                        { k: 'left', l: '왼쪽 정렬' },
+                      ].map((opt) => {
+                        const active = (config.issuerAlign || 'justify') === opt.k;
+                        return (
+                          <TouchableOpacity
+                            key={opt.k}
+                            onPress={() => updateConfig({ issuerAlign: opt.k })}
+                            style={[
+                              styles.fontBtn,
+                              { flex: 1, alignItems: 'center' },
+                              active && styles.fontBtnActive,
+                            ]}
+                          >
+                            <Text style={{ fontSize: 12, fontWeight: '700', color: active ? '#fff' : '#334155' }}>
+                              {opt.l}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })}
                     </View>
                   </View>
 

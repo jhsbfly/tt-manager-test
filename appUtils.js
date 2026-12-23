@@ -2706,7 +2706,10 @@ export const translations = {
     gradeCorrectionTab: '부수 정정',
     nextRoundStartedBlockMsg: '이미 다음 라운드 경기가 진행되어 이전 라운드 결과를 변경할 수 없습니다.',
     tieBreakerReasonBtn: '산출 근거 ?',
-    winnerPosterBtn: '🖼️ 입상 포스터(PNG)'
+    bracketOvShareBtn: '📤 현황표 공유',
+    bracketOvShareTitle: '📊 [{name}] 전체 대진표 현황',
+    bracketOvCopied: '대진표 현황이 클립보드에 복사되었습니다.',
+    bracketOvSaveImgBtn: '🖼️ 이미지 저장'
   },
   en: {
     appName: 'Table Tennis Live Manager',
@@ -3508,7 +3511,10 @@ export const translations = {
     gradeCorrectionTab: 'Fix Division',
     nextRoundStartedBlockMsg: 'Cannot modify this match because the next round has already started.',
     tieBreakerReasonBtn: 'Tie-break ?',
-    winnerPosterBtn: '🖼️ Podium Card (PNG)'
+    bracketOvShareBtn: '📤 Share Draws',
+    bracketOvShareTitle: '📊 [{name}] Tournament Draws Overview',
+    bracketOvCopied: 'Tournament draws overview copied to clipboard.',
+    bracketOvSaveImgBtn: '🖼️ Save Image'
   }
 };
 

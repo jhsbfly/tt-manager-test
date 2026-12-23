@@ -98,6 +98,7 @@ import MatchKnockoutSetupScreen from './src/team/MatchKnockoutSetupScreen';
 import DivisionPlayRouter from './src/team/DivisionPlayRouter';
 import TableBoardScreen from './src/team/TableBoardScreen';
 import { syncPlayerGradeCorrectionAcrossTournament } from './src/team/gradeCorrectionUtils';
+import { verifyParticipantPin } from './src/team/participantAuthUtils';
 import {
   notifyTableBoardMatchFinished,
   makeLegacyIndLeagueMatchKey,
@@ -1807,270 +1808,52 @@ export default function App() {
   };
 
   const handlePlayerScorerLogin = async () => {
-    const rawName = playerLoginName.trim();
-    if (hasDecimalGradeError(rawName)) {
-      showNotice(t('inputCheckTitle'), t('gradeDecimalErr'));
-      return;
-    }
-    const pin = playerLoginPin.replace(/[^0-9]/g, '').trim();
-    if (!rawName || pin.length !== 4) {
-      showNotice(t('inputCheckTitle'), t('playerLoginEnterBoth'));
-      return;
-    }
-
-    const normInput = normalizeName(rawName);
-    const pureInput = stripGradeSuffix(rawName);
-    const matchesPlayerName = (candidateName, candidateReal = '') => {
-      const n1 = normalizeName(candidateName);
-      const n2 = stripGradeSuffix(candidateReal || candidateName);
-      return (normInput && n1 === normInput) || (pureInput && n2 === pureInput);
-    };
-
-    // 동명이인 대응: 이름+PIN이 모두 일치하는 공용 DB 선수를 전수 탐색
-    const matchingDbList = (globalPlayers || []).filter((p) => matchesPlayerName(p.name, p.realName));
-    const dbScorerHit = matchingDbList.find((p) => {
-      if (!p.isScorer) return false;
-      const dbPin = p.scorerPin || p.pin || extractPhoneLast4(p.phone);
-      return Boolean(dbPin && dbPin === pin);
+    const res = await verifyParticipantPin({
+      rawName: playerLoginName,
+      rawPin: playerLoginPin,
+      purpose: 'scoring',
+      db,
+      activeTournament,
+      tournaments,
+      globalPlayers,
+      individualEntries,
+      teamEntries,
+      groupAssignmentsMap,
+      allowLeagueSelfScore,
+      allowTourneySelfScore
     });
-    const dbPlayer =
-      dbScorerHit ||
-      matchingDbList.find((p) => {
-        const dbPin = p.pin || p.scorerPin || extractPhoneLast4(p.phone);
-        return Boolean(dbPin && dbPin === pin);
-      }) ||
-      matchingDbList[0];
 
-    // 1순위: 공용 선수 DB에서 운영자가 지정한 진행자(isScorer === true)
-    if (dbScorerHit) {
-      const dbPin = dbScorerHit.scorerPin || dbScorerHit.pin || extractPhoneLast4(dbScorerHit.phone);
-      if (dbPin && dbPin === pin) {
-        const scope = dbPlayer.scorerScope === 'all' ? 'all' : 'own';
-        setPlayerScorer({
-          name: dbPlayer.name,
-          scope,
-          source: 'playerDb',
-          tournamentId: null
-        });
-        setLoginModalVisible(false);
-        setPlayerLoginName('');
-        setPlayerLoginPin('');
-        showNotice(
-          t('playerLoginSuccessTitle'),
-          scope === 'all'
-            ? t('playerLoginSuccessAll', { name: dbPlayer.name })
-            : t('playerLoginSuccessOwn', { name: dbPlayer.name })
-        );
-        return;
-      }
+    if (Array.isArray(res.loadedGlobalPlayers) && res.loadedGlobalPlayers.length > 0 && globalPlayers.length === 0) {
+      setGlobalPlayersState(sortPlayers(res.loadedGlobalPlayers));
     }
 
-    // 2순위: 대회 참가 신청(registrations + entries_individual/team + group_assignments) 4자리 PIN 대조
-    if (activeTournament && isEnhancedTournament) {
-      let indList = individualEntries || [];
-      let teamList = teamEntries || [];
-      let assignMap = groupAssignmentsMap || {};
-
-      // 대회 메인(overview) 탭 등 미구독 상태에서도 PIN 로그인이 바로 동작하도록 1회 폴백 조회
-      if (indList.length === 0 && teamList.length === 0 && Object.keys(assignMap).length === 0) {
-        try {
-          const [iSnap, tSnap, aSnap] = await Promise.all([
-            getDocs(collection(db, 'tournaments', activeTournament.id, 'entries_individual')).catch(() => null),
-            getDocs(collection(db, 'tournaments', activeTournament.id, 'entries_team')).catch(() => null),
-            getDocs(collection(db, 'tournaments', activeTournament.id, 'group_assignments')).catch(() => null),
-          ]);
-          if (iSnap) indList = iSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-          if (tSnap) teamList = tSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-          if (aSnap) {
-            const m = {};
-            aSnap.docs.forEach((d) => { m[d.id] = d.data(); });
-            assignMap = m;
-          }
-        } catch (_) {}
-      }
-
-      const indHit = indList.find(
-        (e) => e.status !== 'rejected' && matchesPlayerName(e.name, e.realName) && String(e.pin || '') === pin
-      );
-      if (indHit) {
-        if (indHit.status === 'pending') {
-          showNotice(t('notice'), t('playerLoginPendingMsg', { name: indHit.name }));
-          return;
-        }
-        setPlayerScorer({
-          name: indHit.name,
-          pin,
-          scope: 'own',
-          source: 'registration',
-          verified: true,
-          tournamentId: activeTournament.id
-        });
-        setLoginModalVisible(false);
-        setPlayerLoginName('');
-        setPlayerLoginPin('');
-        showNotice(t('playerLoginSuccessTitle'), t('playerLoginSuccessOwn', { name: indHit.name }));
-        return;
-      }
-
-      const teamHit = teamList.find((te) => {
-        if (te.status === 'rejected') return false;
-        const captainHit = matchesPlayerName(te.captainName, te.captainRealName) && String(te.captainPin || '') === pin;
-        const memberHit = (te.members || []).some(
-          (m) => matchesPlayerName(m.name, m.realName) && String(m.pin || te.captainPin || '') === pin
-        );
-        return captainHit || memberHit;
-      });
-      if (teamHit) {
-        if (teamHit.status === 'pending') {
-          showNotice(t('notice'), t('playerLoginPendingMsg', { name: rawName }));
-          return;
-        }
-        const matchedMem = (teamHit.members || []).find((m) => matchesPlayerName(m.name, m.realName));
-        const resolvedName = matchedMem?.name || teamHit.captainName || rawName;
-        setPlayerScorer({
-          name: resolvedName,
-          pin,
-          playerId: matchedMem?.playerId || null,
-          teamId: teamHit.id || null,
-          teamName: teamHit.teamName || '',
-          scope: 'own',
-          source: 'registration',
-          verified: true,
-          tournamentId: activeTournament.id
-        });
-        setLoginModalVisible(false);
-        setPlayerLoginName('');
-        setPlayerLoginPin('');
-        showNotice(t('playerLoginSuccessTitle'), t('playerLoginSuccessOwn', { name: resolvedName }));
-        return;
-      }
-
-      // 대회보기 탭 등에서 entries_team 미구독 상태여도 확정 조 배정(groupAssignmentsMap) 기준 PIN 인증 지원
-      let assignedResolvedName = null;
-      Object.values(assignMap || {}).forEach((assignDoc) => {
-        if (assignedResolvedName) return;
-        (assignDoc?.groups || []).forEach((g) => {
-          if (assignedResolvedName) return;
-          (g.entries || []).forEach((entry) => {
-            if (assignedResolvedName) return;
-            const fallbackPin = activeTournament?.selfScoringPin || '';
-            if (Array.isArray(entry.members) && entry.members.length > 0) {
-              const capHit =
-                matchesPlayerName(entry.captainName, entry.captainRealName) &&
-                (String(entry.captainPin || '') === pin || (fallbackPin && String(fallbackPin) === pin));
-              const mem = entry.members.find(
-                (m) =>
-                  matchesPlayerName(m.name, m.realName) &&
-                  (String(m.pin || entry.captainPin || '') === pin || (fallbackPin && String(fallbackPin) === pin))
-              );
-              if (mem || capHit) {
-                assignedResolvedName = mem?.name || entry.captainName || rawName;
-              }
-            } else if (
-              matchesPlayerName(entry.name, entry.realName) &&
-              (String(entry.pin || '') === pin || (fallbackPin && String(fallbackPin) === pin))
-            ) {
-              assignedResolvedName = entry.name || rawName;
-            }
-          });
-        });
-      });
-
-      if (assignedResolvedName) {
-        setPlayerScorer({
-          name: assignedResolvedName,
-          pin,
-          scope: 'own',
-          source: 'registration',
-          verified: true,
-          tournamentId: activeTournament.id
-        });
-        setLoginModalVisible(false);
-        setPlayerLoginName('');
-        setPlayerLoginPin('');
-        showNotice(t('playerLoginSuccessTitle'), t('playerLoginSuccessOwn', { name: assignedResolvedName }));
-        return;
-      }
-    }
-
-    const candidateTournaments = activeTournament ? [activeTournament] : tournaments;
-    let foundPendingName = null;
-
-    for (const tourney of candidateTournaments) {
-      const regs = Array.isArray(tourney.registrations) ? tourney.registrations : [];
-      const matched = regs.find((r) => {
-        if (r.status === 'rejected') return false;
-        if (!matchesPlayerName(r.name, r.realName)) return false;
-        const phoneLast4 = extractPhoneLast4(r.phone);
-        return r.pin === pin || (phoneLast4 && phoneLast4 === pin);
-      });
-      if (!matched) continue;
-
-      if (matched.status !== 'approved') {
-        foundPendingName = matched.name;
-        continue;
-      }
-      const tLeagueAllow =
-        tourney.details?.allowLeagueSelfScore ?? (tourney.details?.allowPlayerSelfScore !== false);
-      const tTourneyAllow =
-        tourney.details?.allowTourneySelfScore ?? (tourney.details?.allowPlayerSelfScore !== false);
-      if (!tLeagueAllow && !tTourneyAllow) {
+    if (!res.ok) {
+      if (res.reason === 'decimal_grade') {
+        showNotice(t('inputCheckTitle'), t('gradeDecimalErr'));
+      } else if (res.reason === 'invalid_input') {
+        showNotice(t('inputCheckTitle'), t('playerLoginEnterBoth'));
+      } else if (res.reason === 'pending') {
+        showNotice(t('notice'), t('playerLoginPendingMsg', { name: res.pendingName || playerLoginName.trim() }));
+      } else if (res.reason === 'self_score_disabled') {
         showNotice(t('notice'), t('playerLoginDisabledMsg'));
-        return;
+      } else {
+        showNotice(t('loginFailTitle'), t('playerLoginNotFoundMsg'));
       }
-
-      setPlayerScorer({
-        name: matched.name,
-        scope: 'own',
-        source: 'registration',
-        tournamentId: tourney.id
-      });
-      setLoginModalVisible(false);
-      setPlayerLoginName('');
-      setPlayerLoginPin('');
-      showNotice(
-        t('playerLoginSuccessTitle'),
-        t('playerLoginSuccessOwn', { name: matched.name })
-      );
       return;
     }
 
-    if (foundPendingName) {
-      showNotice(t('notice'), t('playerLoginPendingMsg', { name: foundPendingName }));
-      return;
-    }
-
-    // 3순위: 공용 선수 DB에 PIN 또는 휴대폰 번호가 등록된 선수 (본인 출전 경기만 입력)
-    if (dbPlayer) {
-      const phoneLast4 = extractPhoneLast4(dbPlayer.phone);
-      const pinMatches =
-        (dbPlayer.scorerPin && dbPlayer.scorerPin === pin) ||
-        (phoneLast4 && phoneLast4 === pin);
-      if (pinMatches) {
-        if (activeTournament && !allowLeagueSelfScore && !allowTourneySelfScore) {
-          showNotice(t('notice'), t('playerLoginDisabledMsg'));
-          return;
-        }
-        setPlayerScorer({
-          name: dbPlayer.name,
-          scope: 'own',
-          source: 'playerDbSelf',
-          tournamentId: null
-        });
-        setLoginModalVisible(false);
-        setPlayerLoginName('');
-        setPlayerLoginPin('');
-        showNotice(
-          t('playerLoginSuccessTitle'),
-          t('playerLoginSuccessOwn', { name: dbPlayer.name })
-        );
-        return;
-      }
-    }
-
-    showNotice(t('loginFailTitle'), t('playerLoginNotFoundMsg'));
+    const identity = res.identity;
+    setPlayerScorer(identity);
+    setLoginModalVisible(false);
+    setPlayerLoginName('');
+    setPlayerLoginPin('');
+    showNotice(
+      t('playerLoginSuccessTitle'),
+      identity.scope === 'all'
+        ? t('playerLoginSuccessAll', { name: identity.name })
+        : t('playerLoginSuccessOwn', { name: identity.name })
+    );
   };
-
   const handlePlayerScorerLogout = useCallback(() => {
     setPlayerScorer(null);
   }, []);
