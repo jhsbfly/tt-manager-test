@@ -1,7 +1,7 @@
 // src/team/TournamentRegistrationScreen.js
 // v10-2 통합 참가 신청·조회·수정·운영자 승인 화면
 // - 공용 선수 DB(playerDB) 양방향 연동 (신청자 및 단체전 팀원 검색 자동완성 + 승인 시 DB 자동 등록)
-// - 성명 / 부수(선수부~15부 선택 또는 직접 입력) 분리, DB 표기 박상일(6부) / 대진표 짧은 표기 박상일(6)
+// - 성명 / 부수(선수부~15부 선택 또는 직접 입력) 분리, DB 표기 홍길동(6부) / 대진표 짧은 표기 홍길동(6)
 // - 전화번호 입력 제거 -> 4자리 PIN 단일화
 
 import React, { useState, useMemo, useEffect } from 'react';
@@ -520,7 +520,7 @@ export default function TournamentRegistrationScreen({
           divisionName: indDiv.name,
           playerId: applicantPlayerId,
           createdByUid: currentAuthUid,
-          name: shortDisplayName, // 대진표 짧은 표기: 박상일(6)
+          name: shortDisplayName, // 대진표 짧은 표기: 홍길동(6)
           realName: cleanRealName,
           clubName: clubName.trim(),
           pin: cleanPin,
@@ -1194,7 +1194,7 @@ export default function TournamentRegistrationScreen({
 
                 <TextInput
                   style={[styles.input, { marginTop: 10 }]}
-                  placeholder="팀명 (예: 규암탁구 A팀)"
+                  placeholder="팀명 (예: 해오름탁구 A팀)"
                   value={teamName}
                   onChangeText={setTeamName}
                 />

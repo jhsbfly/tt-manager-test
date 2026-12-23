@@ -32,18 +32,18 @@ export const getShortGradeText = (value) => {
   return num === 0 ? '선' : String(num);
 };
 
-// 대진표·매칭용 짧은 선수 표기: 박상일(6), 김태민(5+), 이영희(7-), 홍길동(선)
+// 대진표·매칭용 짧은 선수 표기: 홍길동(6), 김철수(5+), 이영희(7-), 이순신(선)
 export const formatShortPlayerName = (name, grade, plusMinus = '') => {
   const clean = String(name || '').trim();
   if (!clean) return '';
-  // 이미 '(6)', '(5+)', '(7-)', '(선)', '(6·청마)' 형태가 붙어 있으면 그대로 유지
+  // 이미 '(6)', '(5+)', '(7-)', '(선)', '(6·해오름)' 형태가 붙어 있으면 그대로 유지
   if (/\((?:선|\d{1,2})[+-]?(?:·[^)]+)?\)$/.test(clean)) return clean;
   const gTxt = getShortGradeText(grade);
   const pm = plusMinus === true ? '+' : (plusMinus === '+' || plusMinus === '-' ? plusMinus : '');
   return gTxt !== '' ? `${clean}(${gTxt}${pm})` : clean;
 };
 
-// 단체전 팀 표기: 팀이름(김태민5+, 박상일6, 신사임당6- · 합17부)
+// 단체전 팀 표기: 팀이름(홍길동5+, 김철수6, 이영희6- · 합17부)
 export const formatTeamWithMembers = (entry) => {
   if (!entry) return '';
   const tName = entry.teamName || entry.name || '팀';

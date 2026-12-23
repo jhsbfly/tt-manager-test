@@ -165,7 +165,32 @@ const calcGroupConflictPairs = (entries, isTeam, playerLookup) => {
   return { pairs, conflicts };
 };
 
-// 스네이크 균등 + 동급 랜덤 + 동일 동호회 분산 자동 조 편성 알고리즘
+// 개인전 여성 여부(0/1) 및 단체전 팀 내 여성 선수 수 계산
+const getEntryFemaleCount = (entry, isTeam, playerLookup) => {
+  if (!entry) return 0;
+  if (isTeam) {
+    const members = Array.isArray(entry.members) ? entry.members : [];
+    let cnt = 0;
+    members.forEach((m) => {
+      if (m?.gender === 'female') {
+        cnt += 1;
+        return;
+      }
+      const rec =
+        playerLookup[normalizeName(m?.name)] ||
+        playerLookup[normalizeName(m?.realName)];
+      if (rec?.gender === 'female') cnt += 1;
+    });
+    return cnt;
+  }
+  if (entry.gender === 'female') return 1;
+  const dbRec =
+    playerLookup[normalizeName(entry.name)] ||
+    playerLookup[normalizeName(entry.realName)];
+  return dbRec?.gender === 'female' ? 1 : 0;
+};
+
+// 스네이크 균등 + 동급 랜덤 + 동일 동호회 분산 + 여성 균등 분산 자동 조 편성 알고리즘
 const runWizardAlgorithm = ({
   selectedEntries,
   sizes,
@@ -174,6 +199,7 @@ const runWizardAlgorithm = ({
   balanceSkill,
   useDetailRating,
   avoidSameClub,
+  balanceFemale = false,
   namingStyle,
 }) => {
   const k = sizes.length;
@@ -181,24 +207,52 @@ const runWizardAlgorithm = ({
     ...e,
     _skill: getEntrySkillScore(e, isTeam, playerLookup, useDetailRating),
     _club: getEntryClubKey(e, isTeam, playerLookup),
+    _femaleCount: getEntryFemaleCount(e, isTeam, playerLookup),
   }));
 
-  let ordered;
-  if (balanceSkill) {
+  const sortBucketed = (arr) => {
+    if (!balanceSkill) return shuffleArray(arr);
     const buckets = {};
-    enriched.forEach((item) => {
+    arr.forEach((item) => {
       const key = item._skill.toFixed(2);
       if (!buckets[key]) buckets[key] = [];
       buckets[key].push(item);
     });
-    ordered = [];
+    const out = [];
     Object.keys(buckets)
       .sort((a, b) => parseFloat(a) - parseFloat(b))
       .forEach((key) => {
-        ordered.push(...shuffleArray(buckets[key]));
+        out.push(...shuffleArray(buckets[key]));
       });
+    return out;
+  };
+
+  let ordered;
+  if (balanceFemale) {
+    if (isTeam) {
+      const withFemales = enriched.filter((e) => e._femaleCount > 0);
+      const withoutFemales = enriched.filter((e) => e._femaleCount === 0);
+      const byFCount = {};
+      withFemales.forEach((item) => {
+        const fk = String(item._femaleCount);
+        if (!byFCount[fk]) byFCount[fk] = [];
+        byFCount[fk].push(item);
+      });
+      const orderedFemaleTeams = [];
+      Object.keys(byFCount)
+        .map(Number)
+        .sort((a, b) => b - a)
+        .forEach((fk) => {
+          orderedFemaleTeams.push(...sortBucketed(byFCount[String(fk)]));
+        });
+      ordered = [...orderedFemaleTeams, ...sortBucketed(withoutFemales)];
+    } else {
+      const females = enriched.filter((e) => e._femaleCount > 0);
+      const males = enriched.filter((e) => e._femaleCount === 0);
+      ordered = [...sortBucketed(females), ...sortBucketed(males)];
+    }
   } else {
-    ordered = shuffleArray(enriched);
+    ordered = sortBucketed(enriched);
   }
 
   // 스네이크(지그재그) 배정
@@ -219,7 +273,7 @@ const runWizardAlgorithm = ({
     pot += 1;
   }
 
-  // 동일 동호회 분산 최적화 (실력 편차 허용 범위 내 최적 맞교환)
+  // 동일 동호회 분산 최적화 (실력 편차 허용 범위 내 · 여성 균등 분산 ON 시 여성 수 보존)
   if (avoidSameClub && k > 1) {
     const maxAllowedDiff = balanceSkill ? (isTeam ? 4.0 : 1.5) : 99999;
     for (let iter = 0; iter < 250; iter += 1) {
@@ -240,6 +294,7 @@ const runWizardAlgorithm = ({
             for (let i2 = 0; i2 < groups[g2].length; i2 += 1) {
               const p2 = groups[g2][i2];
               if (p1._club === p2._club) continue;
+              if (balanceFemale && p1._femaleCount !== p2._femaleCount) continue;
               const diff = Math.abs(p1._skill - p2._skill);
               if (diff > maxAllowedDiff) continue;
 
@@ -287,7 +342,7 @@ const runWizardAlgorithm = ({
   return groups.map((g, gIdx) => {
     const cleaned = g
       .sort((a, b) => a._skill - b._skill)
-      .map(({ _skill, _club, ...rest }) => rest);
+      .map(({ _skill, _club, _femaleCount, ...rest }) => rest);
     return {
       groupId: `G${gIdx + 1}`,
       groupName: labelFor(gIdx),
@@ -318,6 +373,7 @@ export default function TeamAutoGroupWizardModal({
   const [balanceSkill, setBalanceSkill] = useState(true);
   const [useDetailRating, setUseDetailRating] = useState(true);
   const [avoidSameClub, setAvoidSameClub] = useState(true);
+  const [balanceFemale, setBalanceFemale] = useState(false);
   const [namingStyle, setNamingStyle] = useState('number'); // 'number' | 'alpha'
 
   const [previewGroups, setPreviewGroups] = useState([]);
@@ -398,6 +454,7 @@ export default function TeamAutoGroupWizardModal({
       balanceSkill,
       useDetailRating,
       avoidSameClub,
+      balanceFemale,
       namingStyle,
     });
     setPreviewGroups(generated);
@@ -445,7 +502,11 @@ export default function TeamAutoGroupWizardModal({
           .filter((v) => v < 900);
         const avg = scores.length > 0 ? (scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(2) : null;
         const { pairs, conflicts } = calcGroupConflictPairs(g.entries || [], isTeam, playerLookup);
-        return { avg, pairs, conflicts };
+        const femaleCount = (g.entries || []).reduce(
+          (acc, e) => acc + getEntryFemaleCount(e, isTeam, playerLookup),
+          0
+        );
+        return { avg, pairs, conflicts, femaleCount };
       }),
     [previewGroups, isTeam, playerLookup, useDetailRating]
   );
@@ -749,6 +810,25 @@ export default function TeamAutoGroupWizardModal({
                 </Text>
               </TouchableOpacity>
 
+              <TouchableOpacity
+                style={[styles.optCard, balanceFemale && styles.optCardPink]}
+                onPress={() => setBalanceFemale((v) => !v)}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={[styles.optTitle, { color: '#BE185D' }]}>
+                    👩 여성 균등 분산 배치
+                  </Text>
+                  <Text style={styles.optDesc}>
+                    {isTeam
+                      ? '여성 선수가 포함된 팀이 특정 조에 몰리지 않고 각 조에 고르게 배치됩니다.'
+                      : '여성 선수가 특정 조에 편중되지 않도록 각 조에 균등하게 분산 배치됩니다.'}
+                  </Text>
+                </View>
+                <Text style={[styles.optState, balanceFemale && { color: '#BE185D' }]}>
+                  {balanceFemale ? 'ON' : 'OFF'}
+                </Text>
+              </TouchableOpacity>
+
               <Text style={styles.label}>3. 조 이름 형식</Text>
               <View style={styles.segRow}>
                 <TouchableOpacity
@@ -827,7 +907,10 @@ export default function TeamAutoGroupWizardModal({
                         <Text style={styles.previewGroupTitle}>
                           📌 {g.groupName} ({g.entries.length}{unit})
                         </Text>
-                        <View style={{ flexDirection: 'row', gap: 5 }}>
+                        <View style={{ flexDirection: 'row', gap: 5, flexWrap: 'wrap' }}>
+                          {(st.femaleCount || 0) > 0 && (
+                            <Text style={styles.femaleBadge}>여 {st.femaleCount}명</Text>
+                          )}
                           {st.avg !== null && (
                             <Text style={styles.avgBadge}>
                               {isTeam ? `평균 합 ${st.avg}부` : `평균 ${st.avg}`}
@@ -936,6 +1019,8 @@ const styles = StyleSheet.create({
   optCardBlue: { borderColor: '#93C5FD', backgroundColor: '#EFF6FF' },
   optCardAmber: { borderColor: '#FCD34D', backgroundColor: '#FFFBEB' },
   optCardGreen: { borderColor: '#86EFAC', backgroundColor: '#F0FDF4' },
+  optCardPink: { borderColor: '#F9A8D4', backgroundColor: '#FDF2F8' },
+  femaleBadge: { backgroundColor: '#FCE7F3', borderWidth: 1, borderColor: '#FBCFE8', color: '#BE185D', fontSize: 10.5, fontWeight: '700', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 10, overflow: 'hidden' },
   optTitle: { fontSize: 13, fontWeight: '700', color: '#0F172A' },
   optDesc: { fontSize: 11, color: '#64748B', marginTop: 2 },
   optState: { fontSize: 12.5, fontWeight: '800', color: '#94A3B8' },

@@ -2668,7 +2668,7 @@ export function PlayerManagerScreen(props) {
                 style={[styles.textAreaInput, { minHeight: 130, marginBottom: 10, fontSize: 13 }]}
                 multiline
                 placeholder={
-                  'CSV 예시:\n이름,부수,동호회,팀,성별\n김민준,3부,백제탁구동호회,번개스매시,남\n이서연,5+부,백제탁구동호회,번개스매시,여\n\n또는 간편 입력:\n홍길동6, 2이순신 3강감찬'
+                  'CSV 예시:\n이름,부수,동호회,팀,성별\n홍길동,3부,해오름탁구동호회,스매시팀,남\n이영희,5+부,해오름탁구동호회,스매시팀,여\n\n또는 간편 입력:\n홍길동6, 2이순신 3강감찬'
                 }
                 placeholderTextColor="#94A3B8"
                 value={pasteText}
@@ -5973,6 +5973,7 @@ function AutoGroupWizardModal({
   const [balanceSkill, setBalanceSkill] = useState(true);
   const [useDetailRating, setUseDetailRating] = useState(true);
   const [avoidSameClub, setAvoidSameClub] = useState(true);
+  const [balanceFemale, setBalanceFemale] = useState(false);
   const [namingStyle, setNamingStyle] = useState('number'); // 'number' | 'alpha'
   const [applyMode, setApplyMode] = useState('replaceUnlocked'); // 'replaceUnlocked' | 'append'
 
@@ -6177,6 +6178,7 @@ function AutoGroupWizardModal({
       useDetailRating: balanceSkill && useDetailRating,
       avoidSameClub,
       balanceSkill,
+      balanceFemale,
       namingStyle,
       startNumber,
       existingNames,
@@ -6863,6 +6865,32 @@ function AutoGroupWizardModal({
                     {avoidSameClub ? 'ON' : 'OFF'}
                   </Text>
                 </TouchableOpacity>
+
+                <TouchableOpacity
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: 11,
+                    borderRadius: 8,
+                    borderWidth: 1,
+                    borderColor: balanceFemale ? '#EC4899' : '#ddd',
+                    backgroundColor: balanceFemale ? '#FDF2F8' : '#fff'
+                  }}
+                  onPress={() => setBalanceFemale((v) => !v)}
+                >
+                  <View style={{ flex: 1, paddingRight: 8 }}>
+                    <Text style={{ fontSize: 13, fontWeight: 'bold', color: '#BE185D' }}>
+                      {t('wizFemaleTitle')}
+                    </Text>
+                    <Text style={{ fontSize: 11, color: '#555', marginTop: 2 }}>
+                      {t('wizFemaleDesc')}
+                    </Text>
+                  </View>
+                  <Text style={{ fontSize: 13, fontWeight: 'bold', color: balanceFemale ? '#BE185D' : '#999' }}>
+                    {balanceFemale ? 'ON' : 'OFF'}
+                  </Text>
+                </TouchableOpacity>
               </View>
 
               {/* 4. 조 이름 형식 및 반영 방식 */}
@@ -7012,7 +7040,23 @@ function AutoGroupWizardModal({
                         📌 {g.name} ({t('personUnit', { count: g.players.length })})
                       </Text>
 
-                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                        {(g.stats.femaleCount || 0) > 0 && (
+                          <View
+                            style={{
+                              backgroundColor: '#FCE7F3',
+                              paddingHorizontal: 7,
+                              paddingVertical: 2,
+                              borderRadius: 10,
+                              borderWidth: 1,
+                              borderColor: '#FBCFE8'
+                            }}
+                          >
+                            <Text style={{ fontSize: 10, fontWeight: 'bold', color: '#BE185D' }}>
+                              {t('wizFemaleBadge', { count: g.stats.femaleCount })}
+                            </Text>
+                          </View>
+                        )}
                         {g.stats.avgRating !== null && (
                           <View
                             style={{

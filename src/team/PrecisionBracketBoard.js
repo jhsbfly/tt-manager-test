@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 
 // 단체전 팀명에서 예선 순위 출처 "(5조 1위)" 등을 분리해 깔끔한 보조 태그로 축약
-// 개인전 부수 표기 "김민준(3)" 등은 건드리지 않음
+// 개인전 부수 표기 "홍길동(3)" 등은 건드리지 않음
 export function splitTeamOriginTag(rawName) {
   const s = String(rawName || '').trim();
   if (!s) return { main: '', sub: '' };

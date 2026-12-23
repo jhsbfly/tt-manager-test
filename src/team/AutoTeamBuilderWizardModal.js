@@ -145,14 +145,31 @@ const calcTeamGradeSum = (members, calcMode = 'top3') => {
   return target.reduce((acc, v) => acc + v, 0);
 };
 
-// 스네이크 배정 + 2-opt 부수 합산 균등화 알고리즘
+// 팀 내 같은 동호회 쌍 수 계산 (동호회 묶기 점수용 · 기본동호회/미입력 제외)
+const calcTeamSameClubPairs = (members) => {
+  const counts = {};
+  for (let i = 0; i < members.length; i += 1) {
+    const c = members[i]._club;
+    if (!c) continue;
+    counts[c] = (counts[c] || 0) + 1;
+  }
+  let pairs = 0;
+  Object.values(counts).forEach((cnt) => {
+    if (cnt > 1) pairs += (cnt * (cnt - 1)) / 2;
+  });
+  return pairs;
+};
+
+// 스네이크 배정 + 다중 목표(실력 균등 · 같은 동호회 묶기 · 여성 균등 분산) 고속 2-opt 알고리즘
 const runAutoTeamBuilder = ({
   players,
   sizes,
   calcMode = 'top3',
   balanceSkill = true,
   useDetailRating = true,
-  groupStrategy = 'mixed', // 'mixed' | 'sameClub' | 'balanceFemale'
+  mixBySkill = true,
+  groupSameClub = false,
+  balanceFemale = false,
   namingStyle = 'number',  // 'number' | 'alpha' | 'custom'
   customPrefix = '',
   existingTeamNames = [],
@@ -167,9 +184,11 @@ const runAutoTeamBuilder = ({
     _female: p.resolvedGender === 'female',
   }));
 
+  const shouldOrderBySkill = Boolean(balanceSkill || mixBySkill);
+
   // 티어 내 동급 랜덤 셔플 후 정렬
   const sortWithRandomTies = (arr) => {
-    if (!balanceSkill) return shuffleArray(arr);
+    if (!shouldOrderBySkill) return shuffleArray(arr);
     const buckets = {};
     arr.forEach((p) => {
       const key = p._skill.toFixed(2);
@@ -183,33 +202,91 @@ const runAutoTeamBuilder = ({
     return out;
   };
 
-  let ordered;
-  if (groupStrategy === 'sameClub') {
-    // 같은 동호회끼리 먼저 묶고 각 동호회 내부에서 실력순 정렬
+  const sortGroupedByClub = (arr) => {
     const byClub = {};
-    enriched.forEach((p) => {
+    arr.forEach((p) => {
       const ck = p._club || '__NONE__';
       if (!byClub[ck]) byClub[ck] = [];
       byClub[ck].push(p);
     });
-    ordered = [];
+    const out = [];
     Object.keys(byClub)
-      .sort((a, b) => byClub[b].length - byClub[a].length)
-      .forEach((ck) => ordered.push(...sortWithRandomTies(byClub[ck])));
-  } else if (groupStrategy === 'balanceFemale') {
-    // 여성 선수를 앞 포트로 먼저 분산 배치한 뒤 나머지 남성 선수 스네이크 배정
-    const females = sortWithRandomTies(enriched.filter((p) => p._female));
-    const males = sortWithRandomTies(enriched.filter((p) => !p._female));
-    ordered = [...females, ...males];
-  } else {
-    ordered = sortWithRandomTies(enriched);
-  }
+      .sort((a, b) => {
+        if (a === '__NONE__') return 1;
+        if (b === '__NONE__') return -1;
+        return byClub[b].length - byClub[a].length;
+      })
+      .forEach((ck) => out.push(...sortWithRandomTies(byClub[ck])));
+    return out;
+  };
 
-  const pickedPool = ordered.slice(0, totalSlots);
   const teams = Array.from({ length: k }, () => []);
 
-  if (groupStrategy === 'sameClub') {
-    // 동호회 우선 묶기: 순차 채우기
+  const snakePlaceIntoTeams = (list) => {
+    let cursor = 0;
+    let pot = 0;
+    while (cursor < list.length) {
+      const active = [];
+      for (let t = 0; t < k; t += 1) {
+        if (teams[t].length < sizes[t]) active.push(t);
+      }
+      if (active.length === 0) break;
+      if (pot % 2 === 1) active.reverse();
+      for (let i = 0; i < active.length && cursor < list.length; i += 1) {
+        teams[active[i]].push(list[cursor]);
+        cursor += 1;
+      }
+      pot += 1;
+    }
+  };
+
+  // 1단계: 조합 옵션에 따른 초기 배치
+  if (balanceFemale) {
+    const females = enriched.filter((p) => p._female);
+    const males = enriched.filter((p) => !p._female);
+    const orderedFemales = groupSameClub ? sortGroupedByClub(females) : sortWithRandomTies(females);
+    const orderedMales = groupSameClub ? sortGroupedByClub(males) : sortWithRandomTies(males);
+
+    const selectedFemales = orderedFemales.slice(0, totalSlots);
+    const selectedMales = orderedMales.slice(0, Math.max(0, totalSlots - selectedFemales.length));
+
+    // 여성 선수를 모든 팀에 1명씩 스네이크 균등 분산
+    snakePlaceIntoTeams(selectedFemales);
+
+    if (groupSameClub) {
+      // 같은 동호회 묶기 병행 시: 이미 팀에 배정된 여성/팀원과 같은 동호회 팀에 남성 우선 배치
+      const leftovers = [];
+      selectedMales.forEach((m) => {
+        if (m._club) {
+          let bestT = -1;
+          let bestScore = -1;
+          for (let t = 0; t < k; t += 1) {
+            if (teams[t].length >= sizes[t]) continue;
+            const sameCnt = teams[t].filter((x) => x._club === m._club).length;
+            if (sameCnt > 0 && sameCnt > bestScore) {
+              bestScore = sameCnt;
+              bestT = t;
+            }
+          }
+          if (bestT >= 0) {
+            teams[bestT].push(m);
+            return;
+          }
+        }
+        leftovers.push(m);
+      });
+      let cursor = 0;
+      for (let t = 0; t < k; t += 1) {
+        while (teams[t].length < sizes[t] && cursor < leftovers.length) {
+          teams[t].push(leftovers[cursor]);
+          cursor += 1;
+        }
+      }
+    } else {
+      snakePlaceIntoTeams(selectedMales);
+    }
+  } else if (groupSameClub) {
+    const pickedPool = sortGroupedByClub(enriched).slice(0, totalSlots);
     let cursor = 0;
     for (let t = 0; t < k; t += 1) {
       while (teams[t].length < sizes[t] && cursor < pickedPool.length) {
@@ -218,64 +295,67 @@ const runAutoTeamBuilder = ({
       }
     }
   } else {
-    // 지그재그 스네이크 배정
-    let cursor = 0;
-    let pot = 0;
-    while (cursor < pickedPool.length) {
-      const active = [];
-      for (let t = 0; t < k; t += 1) {
-        if (teams[t].length < sizes[t]) active.push(t);
-      }
-      if (active.length === 0) break;
-      if (pot % 2 === 1) active.reverse();
-      for (let i = 0; i < active.length && cursor < pickedPool.length; i += 1) {
-        teams[active[i]].push(pickedPool[cursor]);
-        cursor += 1;
-      }
-      pot += 1;
-    }
+    const pickedPool = sortWithRandomTies(enriched).slice(0, totalSlots);
+    snakePlaceIntoTeams(pickedPool);
   }
 
-  // 2단계: 고속 2-opt 맞교환으로 팀 간 부수 합산 분산(Spread) 최소화
-  // (대규모 대회 40~100팀에서도 수 밀리초 내 완료되도록 팀별 합계 캐싱 + 증분 비용 계산 적용)
-  if (balanceSkill && groupStrategy !== 'sameClub' && k > 1) {
+  // 2단계: 고속 다중 목표 2-opt 최적화 (실력 균등 + 같은 동호회 묶기 + 여성 균등 유지)
+  const wSkill =
+    mixBySkill || (balanceSkill && !groupSameClub)
+      ? 1.0
+      : balanceSkill && groupSameClub
+      ? 0.08
+      : 0;
+  const wClub = groupSameClub ? (mixBySkill ? 6.0 : 50.0) : 0;
+
+  if ((wSkill > 0 || wClub > 0) && k > 1) {
     const teamSums = teams.map((t) => calcTeamSkillSum(t, calcMode));
+    const teamClubPairs = teams.map((t) => calcTeamSameClubPairs(t));
     let totalSum = teamSums.reduce((a, b) => a + b, 0);
     let sumSq = teamSums.reduce((a, b) => a + b * b, 0);
+    let totalClubPairs = teamClubPairs.reduce((a, b) => a + b, 0);
 
-    const calcStateCost = (sumsArr, tSum, sSq) => {
-      let minV = sumsArr[0];
-      let maxV = sumsArr[0];
-      for (let i = 1; i < k; i += 1) {
-        if (sumsArr[i] < minV) minV = sumsArr[i];
-        if (sumsArr[i] > maxV) maxV = sumsArr[i];
+    const calcStateCost = (sumsArr, tSum, sSq, clubPairsSum) => {
+      let skillPart = 0;
+      if (wSkill > 0) {
+        let minV = sumsArr[0];
+        let maxV = sumsArr[0];
+        for (let i = 1; i < k; i += 1) {
+          if (sumsArr[i] < minV) minV = sumsArr[i];
+          if (sumsArr[i] > maxV) maxV = sumsArr[i];
+        }
+        const variance = Math.max(0, sSq - (tSum * tSum) / k);
+        skillPart = wSkill * ((maxV - minV) * 10 + variance);
       }
-      const variance = Math.max(0, sSq - (tSum * tSum) / k);
-      return (maxV - minV) * 10 + variance;
+      return skillPart - wClub * clubPairsSum;
     };
 
     const maxIters = k > 25 ? 80 : 180;
     for (let iter = 0; iter < maxIters; iter += 1) {
-      const curCost = calcStateCost(teamSums, totalSum, sumSq);
+      const curCost = calcStateCost(teamSums, totalSum, sumSq, totalClubPairs);
       let bestSwap = null;
       let bestCost = curCost - 0.001;
 
       for (let t1 = 0; t1 < k; t1 += 1) {
         const oldS1 = teamSums[t1];
+        const oldC1 = teamClubPairs[t1];
         for (let t2 = t1 + 1; t2 < k; t2 += 1) {
           const oldS2 = teamSums[t2];
+          const oldC2 = teamClubPairs[t2];
           for (let i1 = 0; i1 < teams[t1].length; i1 += 1) {
             const p1 = teams[t1][i1];
             for (let i2 = 0; i2 < teams[t2].length; i2 += 1) {
               const p2 = teams[t2][i2];
-              if (p1._skill === p2._skill) continue;
-              // 여성 분산 모드일 때는 성별이 다른 선수끼리 교환하지 않음
-              if (groupStrategy === 'balanceFemale' && p1._female !== p2._female) continue;
+              if (balanceFemale && p1._female !== p2._female) continue;
+              if (wClub === 0 && p1._skill === p2._skill) continue;
+              if (wSkill === 0 && p1._club === p2._club) continue;
 
               teams[t1][i1] = p2;
               teams[t2][i2] = p1;
-              const newS1 = calcTeamSkillSum(teams[t1], calcMode);
-              const newS2 = calcTeamSkillSum(teams[t2], calcMode);
+              const newS1 = wSkill > 0 ? calcTeamSkillSum(teams[t1], calcMode) : oldS1;
+              const newS2 = wSkill > 0 ? calcTeamSkillSum(teams[t2], calcMode) : oldS2;
+              const newC1 = wClub > 0 ? calcTeamSameClubPairs(teams[t1]) : oldC1;
+              const newC2 = wClub > 0 ? calcTeamSameClubPairs(teams[t2]) : oldC2;
               teams[t1][i1] = p1;
               teams[t2][i2] = p2;
 
@@ -283,13 +363,14 @@ const runAutoTeamBuilder = ({
               teamSums[t2] = newS2;
               const nextTotal = totalSum - oldS1 - oldS2 + newS1 + newS2;
               const nextSumSq = sumSq - oldS1 * oldS1 - oldS2 * oldS2 + newS1 * newS1 + newS2 * newS2;
-              const nextCost = calcStateCost(teamSums, nextTotal, nextSumSq);
+              const nextClubPairs = totalClubPairs - oldC1 - oldC2 + newC1 + newC2;
+              const nextCost = calcStateCost(teamSums, nextTotal, nextSumSq, nextClubPairs);
               teamSums[t1] = oldS1;
               teamSums[t2] = oldS2;
 
               if (nextCost < bestCost) {
                 bestCost = nextCost;
-                bestSwap = { t1, i1, t2, i2, newS1, newS2 };
+                bestSwap = { t1, i1, t2, i2, newS1, newS2, newC1, newC2 };
               }
             }
           }
@@ -297,7 +378,7 @@ const runAutoTeamBuilder = ({
       }
 
       if (!bestSwap) break;
-      const { t1, i1, t2, i2, newS1, newS2 } = bestSwap;
+      const { t1, i1, t2, i2, newS1, newS2, newC1, newC2 } = bestSwap;
       const tmp = teams[t1][i1];
       teams[t1][i1] = teams[t2][i2];
       teams[t2][i2] = tmp;
@@ -308,8 +389,11 @@ const runAutoTeamBuilder = ({
         teamSums[t2] * teamSums[t2] +
         newS1 * newS1 +
         newS2 * newS2;
+      totalClubPairs = totalClubPairs - teamClubPairs[t1] - teamClubPairs[t2] + newC1 + newC2;
       teamSums[t1] = newS1;
       teamSums[t2] = newS2;
+      teamClubPairs[t1] = newC1;
+      teamClubPairs[t2] = newC2;
     }
   }
 
@@ -357,6 +441,8 @@ const runAutoTeamBuilder = ({
       members: sortedMembers,
       gradeSum: calcTeamGradeSum(sortedMembers, calcMode),
       skillSum: Number(calcTeamSkillSum(sortedMembers, calcMode).toFixed(1)),
+      femaleCount: sortedMembers.filter((m) => m._female).length,
+      sameClubPairs: calcTeamSameClubPairs(sortedMembers),
     };
   });
 };
@@ -368,6 +454,7 @@ export default function AutoTeamBuilderWizardModal({
   structure,
   playerDB = [],
   existingTeams = [],
+  individualPlayers = [],
   individualEntriesCount = 0,
   onTeamsCreated,
   onClose,
@@ -384,14 +471,16 @@ export default function AutoTeamBuilderWizardModal({
   const [hideAssigned, setHideAssigned] = useState(true);
   const [pickedNames, setPickedNames] = useState([]);
 
-  // 2단계 옵션 상태
+  // 2단계 옵션 상태 (동호회 · 성별 조합 3종 독립 복수 선택 가능)
   const [splitMode, setSplitMode] = useState('byTeamSize'); // 'byTeamSize' | 'byTeamCount'
   const [teamSizeInput, setTeamSizeInput] = useState('3');
   const [teamCountInput, setTeamCountInput] = useState('4');
   const [remainderMode, setRemainderMode] = useState('expand'); // 'expand' | 'exclude'
   const [balanceSkill, setBalanceSkill] = useState(true);
   const [useDetailRating, setUseDetailRating] = useState(true);
-  const [groupStrategy, setGroupStrategy] = useState('mixed'); // 'mixed' | 'sameClub' | 'balanceFemale'
+  const [mixBySkill, setMixBySkill] = useState(true);
+  const [groupSameClub, setGroupSameClub] = useState(false);
+  const [balanceFemale, setBalanceFemale] = useState(false);
   const [namingStyle, setNamingStyle] = useState('number');    // 'number' | 'alpha' | 'custom'
   const [customPrefix, setCustomPrefix] = useState('');
 
@@ -402,26 +491,60 @@ export default function AutoTeamBuilderWizardModal({
 
   const calcMode = structure?.teamConfig?.gradeSumLimit?.calcMode || 'top3';
 
-  const normalizedDb = useMemo(
-    () =>
-      (playerDB || [])
-        .map(normalizePlayerRecord)
-        .filter((p) => p.name)
-        .map((p) => {
-          const parsed = splitPlayerNameAndGrade(p.name || p.realName, p.grade);
-          const g = p.grade !== null && p.grade !== undefined ? Number(p.grade) : parsed.grade ?? 6;
-          const isPlus = Boolean(p.gradePlus || p.plusMinus === '+' || parsed.plusMinus === '+');
-          return {
-            ...p,
-            realName: p.realName || parsed.realName || p.name,
-            resolvedGrade: g,
-            gradePlus: isPlus,
-            plusMinus: isPlus ? '+' : p.plusMinus || '',
-            resolvedGender: p.gender === 'female' ? 'female' : 'male',
-          };
+  const normalizedDb = useMemo(() => {
+    const baseList = (playerDB || [])
+      .map(normalizePlayerRecord)
+      .filter((p) => p.name)
+      .map((p) => {
+        const parsed = splitPlayerNameAndGrade(p.name || p.realName, p.grade);
+        const g = p.grade !== null && p.grade !== undefined ? Number(p.grade) : parsed.grade ?? 6;
+        const isPlus = Boolean(p.gradePlus || p.plusMinus === '+' || parsed.plusMinus === '+');
+        return {
+          ...p,
+          realName: p.realName || parsed.realName || p.name,
+          resolvedGrade: g,
+          gradePlus: isPlus,
+          plusMinus: isPlus ? '+' : p.plusMinus || '',
+          resolvedGender: p.gender === 'female' ? 'female' : 'male',
+        };
+      });
+
+    // 공용 DB에 아직 없는 개인전 신청/편성 선수도 누락 없이 선택 가능하도록 병합
+    const seenKeys = new Set(baseList.map((p) => normKey(p.realName || p.name)));
+    const extras = [];
+    (individualPlayers || []).forEach((ind) => {
+      if (!ind || ind.status === 'rejected') return;
+      const k = normKey(ind.realName || ind.name);
+      if (!k || seenKeys.has(k)) return;
+      seenKeys.add(k);
+      const parsed = splitPlayerNameAndGrade(ind.name || ind.realName, ind.grade);
+      const g =
+        ind.grade !== null && ind.grade !== undefined && ind.grade !== ''
+          ? Number(ind.grade)
+          : parsed.grade ?? 6;
+      const isPlus = Boolean(ind.gradePlus || ind.plusMinus === '+' || parsed.plusMinus === '+');
+      const rName = ind.realName || parsed.realName || ind.name || '';
+      extras.push({
+        ...normalizePlayerRecord({
+          name: formatShortPlayerName(rName, g, isPlus ? '+' : ''),
+          realName: rName,
+          grade: g,
+          gradePlus: isPlus,
+          plusMinus: isPlus ? '+' : ind.plusMinus || '',
+          gender: ind.gender === 'female' ? 'female' : 'male',
+          club: ind.clubName || ind.club || DEFAULT_CLUB_KEY,
+          pin: ind.pin || '',
         }),
-    [playerDB]
-  );
+        realName: rName,
+        resolvedGrade: g,
+        gradePlus: isPlus,
+        plusMinus: isPlus ? '+' : ind.plusMinus || '',
+        resolvedGender: ind.gender === 'female' ? 'female' : 'male',
+      });
+    });
+
+    return [...baseList, ...extras];
+  }, [playerDB, individualPlayers]);
 
   // 이미 기존 팀에 편성된 선수 맵
   const assignedTeamMap = useMemo(() => {
@@ -554,6 +677,49 @@ export default function AutoTeamBuilderWizardModal({
     }
   };
 
+  // 개인전에서 선택(등록·조편성)된 선수 중 아직 팀 미배정 선수 목록
+  const individualKeySet = useMemo(() => {
+    const s = new Set();
+    (individualPlayers || []).forEach((ind) => {
+      if (!ind || ind.status === 'rejected') return;
+      const k = normKey(ind.realName || ind.name);
+      if (k) s.add(k);
+    });
+    return s;
+  }, [individualPlayers]);
+
+  const selectableIndividualPlayers = useMemo(
+    () =>
+      normalizedDb.filter((p) => {
+        if (getAssignedTeam(p)) return false;
+        const k = normKey(p.realName || p.name);
+        return Boolean(k && individualKeySet.has(k));
+      }),
+    [normalizedDb, individualKeySet, assignedTeamMap]
+  );
+
+  const isAllIndividualPicked = useMemo(
+    () =>
+      selectableIndividualPlayers.length > 0 &&
+      selectableIndividualPlayers.every((p) => pickedNames.includes(p.name)),
+    [selectableIndividualPlayers, pickedNames]
+  );
+
+  const handleImportIndividualPlayers = () => {
+    if (selectableIndividualPlayers.length === 0) return;
+    const keys = selectableIndividualPlayers.map((p) => p.name);
+    if (isAllIndividualPicked) {
+      const rem = new Set(keys);
+      setPickedNames((prev) => prev.filter((n) => !rem.has(n)));
+    } else {
+      const visibleBaseSet = new Set(baseCandidates.map((p) => p.name));
+      if (keys.some((k) => !visibleBaseSet.has(k))) {
+        setFilterStrict(false);
+      }
+      setPickedNames((prev) => Array.from(new Set([...prev, ...keys])));
+    }
+  };
+
   const selectedPlayers = useMemo(
     () => normalizedDb.filter((p) => pickedNames.includes(p.name) && !getAssignedTeam(p)),
     [normalizedDb, pickedNames, assignedTeamMap]
@@ -588,7 +754,9 @@ export default function AutoTeamBuilderWizardModal({
       calcMode,
       balanceSkill,
       useDetailRating,
-      groupStrategy,
+      mixBySkill,
+      groupSameClub,
+      balanceFemale,
       namingStyle,
       customPrefix,
       existingTeamNames: existingNames,
@@ -631,6 +799,8 @@ export default function AutoTeamBuilderWizardModal({
           members: nextMembers,
           gradeSum: calcTeamGradeSum(nextMembers, calcMode),
           skillSum: Number(calcTeamSkillSum(nextMembers, calcMode).toFixed(1)),
+          femaleCount: nextMembers.filter((m) => m._female).length,
+          sameClubPairs: calcTeamSameClubPairs(nextMembers),
         };
       })
     );
@@ -921,6 +1091,29 @@ export default function AutoTeamBuilderWizardModal({
                       </TouchableOpacity>
                     ))}
                   </View>
+                  <TouchableOpacity
+                    disabled={selectableIndividualPlayers.length === 0}
+                    style={[
+                      styles.importIndBtn,
+                      isAllIndividualPicked && styles.importIndBtnOn,
+                      selectableIndividualPlayers.length === 0 && styles.importIndBtnDisabled,
+                    ]}
+                    onPress={handleImportIndividualPlayers}
+                  >
+                    <Text
+                      style={[
+                        styles.importIndTxt,
+                        isAllIndividualPicked && { color: '#FFFFFF' },
+                        selectableIndividualPlayers.length === 0 && styles.importIndTxtDisabled,
+                      ]}
+                    >
+                      {selectableIndividualPlayers.length === 0
+                        ? '🏓 개인전 선수 불러오기'
+                        : isAllIndividualPicked
+                        ? `✓ 개인전 ${selectableIndividualPlayers.length}명 불러옴`
+                        : `🏓 개인전 선수 불러오기 (${selectableIndividualPlayers.length}명)`}
+                    </Text>
+                  </TouchableOpacity>
                   {Object.keys(assignedTeamMap).length > 0 && (
                     <TouchableOpacity
                       style={[styles.gMini, hideAssigned && styles.gMiniOn]}
@@ -1142,24 +1335,51 @@ export default function AutoTeamBuilderWizardModal({
                 </TouchableOpacity>
               )}
 
-              <Text style={styles.label}>3. 동호회 · 성별 조합 방식</Text>
+              <Text style={styles.label}>3. 동호회 · 성별 조합 방식 (복수 선택 가능)</Text>
               <View style={styles.segRow}>
                 {[
-                  { id: 'mixed', l: '실력 균등 혼합' },
-                  { id: 'sameClub', l: '같은 동호회 묶기' },
-                  { id: 'balanceFemale', l: '여성 균등 분산' },
+                  {
+                    id: 'mixBySkill',
+                    l: '실력 균등 혼합',
+                    active: mixBySkill,
+                    toggle: () => setMixBySkill((v) => !v),
+                  },
+                  {
+                    id: 'groupSameClub',
+                    l: '같은 동호회 묶기',
+                    active: groupSameClub,
+                    toggle: () => setGroupSameClub((v) => !v),
+                  },
+                  {
+                    id: 'balanceFemale',
+                    l: '여성 균등 분산',
+                    active: balanceFemale,
+                    toggle: () => setBalanceFemale((v) => !v),
+                  },
                 ].map((opt) => (
                   <TouchableOpacity
                     key={opt.id}
-                    style={[styles.segBtn, groupStrategy === opt.id && styles.segBtnOn]}
-                    onPress={() => setGroupStrategy(opt.id)}
+                    style={[styles.segBtn, opt.active && styles.segBtnOn]}
+                    onPress={opt.toggle}
                   >
-                    <Text style={[styles.segTxt, groupStrategy === opt.id && styles.segTxtOn]}>
-                      {opt.l}
+                    <Text style={[styles.segTxt, opt.active && styles.segTxtOn]}>
+                      {opt.active ? `✓ ${opt.l}` : opt.l}
                     </Text>
                   </TouchableOpacity>
                 ))}
               </View>
+              <Text style={styles.comboHint}>
+                {(() => {
+                  const chosen = [
+                    mixBySkill ? '실력 균등 혼합' : '',
+                    groupSameClub ? '같은 동호회 묶기' : '',
+                    balanceFemale ? '여성 균등 분산' : '',
+                  ].filter(Boolean);
+                  return chosen.length > 0
+                    ? `적용 조합: ${chosen.join(' + ')}`
+                    : '선택된 조합 없음 (기본 배정 적용)';
+                })()}
+              </Text>
 
               <Text style={styles.label}>4. 자동 팀명 형식</Text>
               <View style={styles.segRow}>
@@ -1182,7 +1402,7 @@ export default function AutoTeamBuilderWizardModal({
               {namingStyle === 'custom' && (
                 <TextInput
                   style={styles.input}
-                  placeholder="접두사 입력 (예: 충남 → 충남1팀, 충남2팀)"
+                  placeholder="접두사 입력 (예: 한빛 → 한빛1팀, 한빛2팀)"
                   value={customPrefix}
                   onChangeText={setCustomPrefix}
                 />
@@ -1235,7 +1455,10 @@ export default function AutoTeamBuilderWizardModal({
                       <Text style={styles.previewTeamTitle}>
                         🤝 {team.teamName} ({team.members.length}명)
                       </Text>
-                      <View style={{ flexDirection: 'row', gap: 5 }}>
+                      <View style={{ flexDirection: 'row', gap: 5, flexWrap: 'wrap' }}>
+                        {(team.femaleCount || 0) > 0 && (
+                          <Text style={styles.femaleBadge}>여 {team.femaleCount}명</Text>
+                        )}
                         <Text style={styles.sumBadge}>합 {team.gradeSum}부</Text>
                         <Text style={styles.skillBadge}>세부합 {team.skillSum}</Text>
                       </View>
@@ -1319,6 +1542,27 @@ const styles = StyleSheet.create({
   gMini: { paddingHorizontal: 8, paddingVertical: 5, borderRadius: 6, backgroundColor: '#FFF', borderWidth: 1, borderColor: '#CBD5E1' },
   gMiniOn: { backgroundColor: '#334155', borderColor: '#334155' },
   gMiniTxt: { fontSize: 11, fontWeight: '700', color: '#475569' },
+  importIndBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 6,
+    backgroundColor: '#F0FDFA',
+    borderWidth: 1,
+    borderColor: '#0D9488',
+  },
+  importIndBtnOn: {
+    backgroundColor: '#0D9488',
+    borderColor: '#0D9488',
+  },
+  importIndBtnDisabled: {
+    backgroundColor: '#E2E8F0',
+    borderColor: '#CBD5E1',
+    opacity: 0.65,
+  },
+  importIndTxt: { fontSize: 11.5, fontWeight: '700', color: '#0F766E' },
+  importIndTxtDisabled: { color: '#94A3B8' },
+  comboHint: { fontSize: 11, color: '#0F766E', fontWeight: '600', marginBottom: 6, marginTop: -2 },
+  femaleBadge: { backgroundColor: '#FCE7F3', color: '#BE185D', fontSize: 11, fontWeight: '800', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 10, overflow: 'hidden' },
   emptyTxt: { textAlign: 'center', color: '#64748B', fontSize: 13, paddingVertical: 20 },
   playerChip: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 8, borderWidth: 1, borderColor: '#CBD5E1', backgroundColor: '#F1F5F9' },
   playerChipOn: { backgroundColor: '#0D9488', borderColor: '#0D9488' },

@@ -235,6 +235,29 @@ export default function MatchAssignmentScreen({
     return set;
   }, [currentStructure?.eventType, currentPool]);
 
+  // 개인전에서 선택(등록·조편성)된 전체 선수 목록 (단체전 자동 팀편성 불러오기용)
+  const individualSelectedPlayers = useMemo(() => {
+    const byKey = new Map();
+    const pushInd = (entry) => {
+      if (!entry || entry.status === 'rejected' || Array.isArray(entry.members)) return;
+      const k = normKey(entry.realName || entry.name);
+      if (!k || byKey.has(k)) return;
+      byKey.set(k, entry);
+    };
+    (individualEntries || []).forEach(pushInd);
+    (effectiveStructures || [])
+      .filter((s) => s && s.eventType === 'individual')
+      .forEach((s) => {
+        (groupsByStructure?.[s.structureId] || []).forEach((g) => {
+          (g.entries || []).forEach(pushInd);
+        });
+        (existingAssignmentsMap?.[s.structureId]?.groups || []).forEach((g) => {
+          (g.entries || []).forEach(pushInd);
+        });
+      });
+    return Array.from(byKey.values());
+  }, [individualEntries, effectiveStructures, groupsByStructure, existingAssignmentsMap]);
+
   // 현재 부서(단체전)에서 이미 다른 팀에 편성된 선수 -> 소속 팀명 맵 (수정 중인 본인 팀 제외)
   const assignedTeamMap = useMemo(() => {
     const map = {};
@@ -941,7 +964,7 @@ export default function MatchAssignmentScreen({
     await persistAssignment();
   };
 
-  // 대진표·매칭 슬롯용 표기: 개인전 '박상일(6)', 단체전 '단체1팀(김태민5, 박상일6, 신사임당6 · 합17부)'
+  // 대진표·매칭 슬롯용 표기: 개인전 '홍길동(6)', 단체전 '단체1팀(홍길동5, 김철수6, 이영희6 · 합17부)'
   const renderEntryLabel = (entry) => {
     if (currentStructure?.eventType === 'team') {
       return formatTeamWithMembers(entry);
@@ -1193,6 +1216,7 @@ export default function MatchAssignmentScreen({
           structure={currentStructure}
           playerDB={playerDB}
           existingTeams={currentPool}
+          individualPlayers={individualSelectedPlayers}
           individualEntriesCount={(individualEntries || []).filter((e) => e.status !== 'rejected').length}
           onTeamsCreated={() => setPicked(null)}
           onClose={() => setAutoTeamWizardVisible(false)}

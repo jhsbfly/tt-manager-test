@@ -3529,7 +3529,7 @@ export default function TableBoardScreen({
               <View style={{ flexDirection: 'row', gap: 8, marginBottom: 14 }}>
                 <TextInput
                   style={[styles.textInput, { flex: 1 }]}
-                  placeholder="예: 부여군 규암탁구장 (16대)"
+                  placeholder="예: 해오름 탁구장 (16대)"
                   value={newPresetName}
                   onChangeText={setNewPresetName}
                 />
@@ -4192,13 +4192,13 @@ export default function TableBoardScreen({
                         tableLabel: '1번',
                         phase: 'ind_league',
                         groupName: '4조',
-                        sideA: '오유진(7)',
-                        sideB: '송유정(8)',
+                        sideA: '홍길동(7)',
+                        sideB: '이영희(8)',
                       },
                       settings: voiceSettings,
                       hasTwoFloors,
-                      clubA: '가온탁구장',
-                      clubB: '미르탁구클럽',
+                      clubA: '해오름탁구장',
+                      clubB: '푸른탁구동호회',
                     })}
                   </Text>
                 </View>
@@ -4307,15 +4307,15 @@ export default function TableBoardScreen({
                         tableLabel: '4번',
                         phase: 'ind_league',
                         groupName: '4조',
-                        sideA: '오유진(7)',
-                        sideB: '송유정(8)',
+                        sideA: '홍길동(7)',
+                        sideB: '이영희(8)',
                       };
                       const txt = buildVoiceAnnouncementText({
                         call: sampleCall,
                         settings: voiceSettings,
                         hasTwoFloors,
-                        clubA: '가온탁구장',
-                        clubB: '미르탁구클럽',
+                        clubA: '해오름탁구장',
+                        clubB: '푸른탁구동호회',
                       });
                       voiceQueue.clear();
                       voiceQueue.enqueue({
@@ -4325,8 +4325,8 @@ export default function TableBoardScreen({
                         banner: {
                           tableLabel: `${hasTwoFloors ? `${sampleCall.floorName} ` : ''}4번`,
                           stageText: '개인 예선 · 4조 (테스트)',
-                          sideAText: voiceSettings.includeClub !== false ? '[가온탁구장] 오유진' : '오유진',
-                          sideBText: voiceSettings.includeClub !== false ? '[미르탁구클럽] 송유정' : '송유정',
+                          sideAText: voiceSettings.includeClub !== false ? '[해오름탁구장] 홍길동' : '홍길동',
+                          sideBText: voiceSettings.includeClub !== false ? '[푸른탁구동호회] 이영희' : '이영희',
                           spokenText: txt,
                           isRecall: false,
                           callDestination: voiceSettings.callDestination || 'table',
@@ -4354,8 +4354,8 @@ export default function TableBoardScreen({
                         call: sampleCall,
                         settings: voiceSettings,
                         hasTwoFloors,
-                        membersA: ['김태민', '박상일', '신사임당'],
-                        membersB: ['이영희', '최민수', '정하늘'],
+                        membersA: ['홍길동', '김철수', '신사임당'],
+                        membersB: ['이영희', '이순신', '강감찬'],
                       });
                       voiceQueue.clear();
                       voiceQueue.enqueue({
@@ -4365,8 +4365,8 @@ export default function TableBoardScreen({
                         banner: {
                           tableLabel: `${hasTwoFloors ? `${sampleCall.floorName} ` : ''}7·8번`,
                           stageText: '단체 예선 · 2조 (테스트)',
-                          sideAText: '단체1팀 (김태민·박상일·신사임당)',
-                          sideBText: '단체9팀 (이영희·최민수·정하늘)',
+                          sideAText: '단체1팀 (홍길동·김철수·신사임당)',
+                          sideBText: '단체9팀 (이영희·이순신·강감찬)',
                           spokenText: txt,
                           isRecall: false,
                           callDestination: voiceSettings.callDestination || 'table',

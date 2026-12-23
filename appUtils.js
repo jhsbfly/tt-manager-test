@@ -720,7 +720,7 @@ export function ensurePlayerId(record) {
 
 // 동명이인(동일 성명 + 동일 부수) 자동 구분 표기 맵 생성
 // - 1명이면 그대로 '홍길동(6)'
-// - 2명 이상이면 동호회 약칭 병기 '홍길동(6·굿뜨래)', 동호회까지 같으면 '홍길동A(6)' / '홍길동B(6)'
+// - 2명 이상이면 동호회 약칭 병기 '홍길동(6·해오름)', 동호회까지 같으면 '홍길동A(6)' / '홍길동B(6)'
 export function buildHomonymDisplayMap(entries = []) {
   const buckets = {};
   (entries || []).forEach((item, idx) => {
@@ -792,7 +792,7 @@ export function splitPlayerNameAndGrade(rawName, explicitGrade = null) {
     return { realName: raw, grade: null, plusMinus: '', hasDecimalError: true };
   }
 
-  // 1) 괄호 형태: 홍길동(6), 홍길동(6부), 홍길동(5+부), 홍길동(5-), 홍길동(6·굿뜨래), 홍길동(선), 홍길동(선수부)
+  // 1) 괄호 형태: 홍길동(6), 홍길동(6부), 홍길동(5+부), 홍길동(5-), 홍길동(6·해오름), 홍길동(선), 홍길동(선수부)
   const parenMatch = raw.match(/^(.+?)\s*\(\s*(선수부|선|\d{1,2})\s*([+-])?\s*부?\s*([+-])?(?:·[^)]+)?\s*\)$/);
   if (parenMatch) {
     realName = parenMatch[1].trim();
@@ -1198,10 +1198,12 @@ export function computeGroupPreviewStats(playerNames, playerLookupMap, useDetail
   const names = Array.isArray(playerNames) ? playerNames : [];
   let sum = 0;
   let ratedCount = 0;
+  let femaleCount = 0;
   const clubCounts = {};
 
   names.forEach((name) => {
     const rec = playerLookupMap?.[normalizeName(name)] || { name, club: DEFAULT_CLUB_KEY, detailRating: '' };
+    if (rec.gender === 'female') femaleCount += 1;
     const r = getEffectiveSkillRating(rec, useDetailRating);
     if (r < 9000) {
       sum += r;
@@ -1223,6 +1225,7 @@ export function computeGroupPreviewStats(playerNames, playerLookupMap, useDetail
   return {
     avgRating: ratedCount > 0 ? (sum / ratedCount).toFixed(2) : null,
     ratedCount,
+    femaleCount,
     clubConflicts,
     conflictPairCount
   };
@@ -1236,6 +1239,7 @@ export function autoGenerateLeagueGroups(selectedPlayerRecords, options = {}) {
     useDetailRating = true,
     avoidSameClub = true,
     balanceSkill = true,
+    balanceFemale = false,
     namingStyle = 'number', // 'number' (1조, 2조...) | 'alpha' (A조, B조...)
     groupPrefix = '',
     startNumber = 1,
@@ -1259,27 +1263,33 @@ export function autoGenerateLeagueGroups(selectedPlayerRecords, options = {}) {
 
   const enriched = normalized.map((p) => ({
     ...p,
-    _rating: getEffectiveSkillRating(p, useDetailRating)
+    _rating: getEffectiveSkillRating(p, useDetailRating),
+    _female: p.gender === 'female'
   }));
 
-  let ordered;
-  if (balanceSkill) {
-    // 동일 실력 점수끼리 무작위 셔플 후 상위 실력(낮은 숫자)부터 정렬
+  const sortBySkillOrShuffle = (arr) => {
+    if (!balanceSkill) return shuffleArray(arr);
     const buckets = {};
-    enriched.forEach((p) => {
+    arr.forEach((p) => {
       const key = p._rating.toFixed(2);
       if (!buckets[key]) buckets[key] = [];
       buckets[key].push(p);
     });
-    ordered = [];
+    const out = [];
     Object.keys(buckets)
       .sort((a, b) => parseFloat(a) - parseFloat(b))
       .forEach((key) => {
-        ordered.push(...shuffleArray(buckets[key]));
+        out.push(...shuffleArray(buckets[key]));
       });
-  } else {
-    ordered = shuffleArray(enriched);
-  }
+    return out;
+  };
+
+  const ordered = balanceFemale
+    ? [
+        ...sortBySkillOrShuffle(enriched.filter((p) => p._female)),
+        ...sortBySkillOrShuffle(enriched.filter((p) => !p._female))
+      ]
+    : sortBySkillOrShuffle(enriched);
 
   // 스네이크(지그재그) 배정
   const groups = Array.from({ length: k }, () => []);
@@ -1338,6 +1348,7 @@ export function autoGenerateLeagueGroups(selectedPlayerRecords, options = {}) {
             for (let i2 = 0; i2 < groups[g2].length; i2++) {
               const p2 = groups[g2][i2];
               if (p1.club === p2.club) continue;
+              if (balanceFemale && p1._female !== p2._female) continue;
               const diff = Math.abs(p1._rating - p2._rating);
               if (diff > maxAllowedDiff) continue;
 
@@ -1472,8 +1483,8 @@ export function createDefaultTourneyDetails() {
     summary: '',                     // 간략 요약 (목록 표시용)
     eventDate: '',                   // 대회일자 (YYYY-MM-DD 권장)
     regPeriod: '',                   // 접수일자
-    venue: '부여군 규암탁구장',       // 기본 장소
-    address: '충청남도 부여군',       // 기본 주소
+    venue: '',                       // 기본 장소
+    address: '',                     // 기본 주소
     host: '',            // 주최
     organizer: '',       // 주관
     sponsor: '',         // 후원
@@ -1943,7 +1954,7 @@ export const translations = {
     playerClubLabel: '소속 동호회',
     playerClubPlaceholder: '미입력 시 기본동호회로 저장',
     playerTeamLabel: '팀명 (단체전 구분)',
-    playerTeamPlaceholder: '예: 부여 (개인전 전용이면 비워둠)',
+    playerTeamPlaceholder: '예: 한빛A팀 (개인전 전용이면 비워둠)',
     playerDetailRatingLabel: '세부 부수 조정 (부수.0 ~ 부수.9 · 운영자 전용 열람)',
     playerDetailRatingPlaceholder: '예: 7.2 (숫자가 낮을수록 상위 실력)',
     playerDetailRatingGuide: '※ 숫자가 낮을수록 상위 실력입니다. (.0 최상위 · .5 보통 · .9 하위 / 예: 7.2부가 7.7부보다 실력이 높으며, "+" 표기(예: 5+)는 해당 부수 최상위 .0(5.0)으로 자동 반영됩니다.)',
@@ -1954,7 +1965,7 @@ export const translations = {
     exportSelectTitle: '내보낼 대상 선택',
     exportAllPlayers: '전체 선수 명단',
     newClubTitle: '새 동호회 추가',
-    clubNamePlaceholder: '동호회 이름 입력 (예: 굿뜨래)',
+    clubNamePlaceholder: '동호회 이름 입력 (예: 해오름)',
     notice: '알림',
     enterName: '이름을 입력해주세요.',
     alreadyRegistered: '이미 등록된 선수입니다.',
@@ -2221,7 +2232,7 @@ export const translations = {
     staffApplyPasswordConfirmPlaceholder: '비밀번호 한 번 더 입력',
     staffApplyRoleLabel: '희망 권한 등급 *',
     staffApplyNoteLabel: '소속 / 신청 메모 (선택)',
-    staffApplyNotePlaceholder: '예: 부여군탁구협회 경기이사, 동호회 총무 등',
+    staffApplyNotePlaceholder: '예: 한빛탁구협회 경기이사, 동호회 총무 등',
     staffApplySubmitBtn: '운영자·스태프 권한 신청하기',
     staffApplyingBtn: '신청 처리 중...',
     staffApplySwitchHint: '아직 운영자·스태프 계정이 없으신가요? ',
@@ -2270,32 +2281,32 @@ export const translations = {
     formCreateTitle: '🏆 새 대회 개설 및 현황 등록',
     formSec1: '📌 1. 대회 기본 개요',
     formNameLabel: '대회명 *',
-    formNamePlaceholder: '예: 제15회 부여군수배 오픈 탁구대회',
+    formNamePlaceholder: '예: 제15회 한빛배 오픈 탁구대회',
     formSummaryLabel: '간략 요약 (대회 목록 화면에 표시)',
-    formSummaryPlaceholder: '예: 충청남도 부여군 규암탁구장에서 열리는 개인단식·단체전 오픈 탁구대회입니다.',
+    formSummaryPlaceholder: '예: 해오름 탁구장에서 열리는 개인단식·단체전 오픈 탁구대회입니다.',
     formSec2: '📅 2. 일시 및 장소',
     formEventDateLabel: '대회일자 (최신순 정렬 기준, 예: 2026-05-16)',
     formEventDatePlaceholder: '예: 2026-05-16 (토) 09:00 ~ 18:00',
     formRegPeriodLabel: '접수일자',
     formRegPeriodPlaceholder: '예: 2026-04-20 ~ 2026-05-10 18:00 마감',
     formVenueLabel: '장소',
-    formVenuePlaceholder: '예: 부여군 규암탁구장',
+    formVenuePlaceholder: '예: 해오름 탁구장',
     formAddressLabel: '주소',
-    formAddressPlaceholder: '예: 충청남도 부여군',
+    formAddressPlaceholder: '예: OO시 OO구 탁구로 123',
     formSec3: '🏢 3. 주최 · 주관 · 후원 · 협찬',
     formHostLabel: '주최',
-    formHostPlaceholder: '예: 부여군체육회',
+    formHostPlaceholder: '예: 한빛시체육회',
     formOrganizerLabel: '주관',
-    formOrganizerPlaceholder: '예: 부여군탁구협회 · 부여굿뜨래탁구동호회',
+    formOrganizerPlaceholder: '예: 한빛탁구협회 · 해오름탁구동호회',
     formSponsorLabel: '후원',
-    formSponsorPlaceholder: '예: 부여군',
+    formSponsorPlaceholder: '예: 한빛시',
     formSupporterLabel: '협찬',
-    formSupporterPlaceholder: '예: 굿뜨래, 지역 탁구용품점 등',
+    formSupporterPlaceholder: '예: 푸른스포츠, 지역 탁구용품점 등',
     formSec4: '💳 4. 참가비 · 입금계좌 · 담당자',
     formEntryFeeLabel: '참가비',
     formEntryFeePlaceholder: '예: 개인전 20,000원 / 단체전 팀당 40,000원',
     formBankLabel: '계좌번호',
-    formBankPlaceholder: '예: 농협 351-XXXX-XXXX-XX (예금주: 부여군탁구협회)',
+    formBankPlaceholder: '예: OO은행 123-XXXX-XXXX-XX (예금주: 한빛탁구협회)',
     formContactLabel: '담당자 정보',
     formContactPlaceholder: '예: 경기이사 홍길동 (010-XXXX-XXXX)',
     formSec5: '🏓 5. 경기종목 · 방식 · 참가자격 · 시상',
@@ -2357,9 +2368,9 @@ export const translations = {
     regNameFieldLabel: '이름과 부수 * (예: 홍길동6 또는 1홍길동)',
     regNamePlaceholder: '예: 홍길동',
     regClubFieldLabel: '소속 동호회 (미입력 시 기본동호회)',
-    regClubPlaceholder: '예: 굿뜨래',
+    regClubPlaceholder: '예: 해오름',
     regTeamFieldLabel: '팀명 (단체전 출전 시 입력)',
-    regTeamPlaceholder: '예: 부여',
+    regTeamPlaceholder: '예: 한빛A팀',
     regDivisionLabel: '참가 종목 / 부서',
     regDivisionPlaceholder: '예: 개인단식 5~7부, 단체전',
     regPhoneLabel: '연락처 (운영진 확인용)',
@@ -2524,6 +2535,9 @@ export const translations = {
     wizDetailDesc: '세부 부수(예: 7.2 > 7.7) 우선, 미입력 시 부수(\'+\'는 .0 최상위 / 일반 .5) 적용',
     wizClubTitle: '🏢 같은 동호회 분산 배치 (기본동호회 제외)',
     wizClubDesc: '같은 소속 동호회 선수가 가급적 서로 다른 조에 배치되도록 자동 조정',
+    wizFemaleTitle: '👩 여성 균등 분산 배치',
+    wizFemaleDesc: '여성 선수가 특정 조에 몰리지 않고 각 조에 고르게 분산되도록 자동 배정',
+    wizFemaleBadge: '여 {count}명',
     wizNamingSecTitle: '3. 조 이름 형식 및 반영 방식',
     wizNamingNum: '숫자형 (1조, 2조...)',
     wizNamingAlpha: '알파벳형 (A조, B조...)',
@@ -2748,7 +2762,7 @@ export const translations = {
     playerClubLabel: 'Club',
     playerClubPlaceholder: 'Leave blank for Default Club',
     playerTeamLabel: 'Team Name (For Team Events)',
-    playerTeamPlaceholder: 'e.g., Buyeo (Optional)',
+    playerTeamPlaceholder: 'e.g., Hanbit Team A (Optional)',
     playerDetailRatingLabel: 'Detail Rating (0.0 ~ 9.9 · Admin Only)',
     playerDetailRatingPlaceholder: 'e.g., 7.2 (Lower number = higher skill)',
     playerDetailRatingGuide: '※ Lower number means higher skill (.0 top · .5 average · .9 lower / e.g., 7.2 is stronger than 7.7; "+" marks the top .0 of that division, e.g., 5+ = 5.0).',
@@ -2759,7 +2773,7 @@ export const translations = {
     exportSelectTitle: 'Select Export Target',
     exportAllPlayers: 'All Players',
     newClubTitle: 'Add New Club',
-    clubNamePlaceholder: 'Enter club name (e.g., Goodtrae)',
+    clubNamePlaceholder: 'Enter club name (e.g., Haeoreum)',
     notice: 'Notice',
     enterName: 'Please enter a name.',
     alreadyRegistered: 'Player already registered.',
@@ -3075,32 +3089,32 @@ export const translations = {
     formCreateTitle: '🏆 Create New Tournament',
     formSec1: '📌 1. Basic Overview',
     formNameLabel: 'Tournament Name *',
-    formNamePlaceholder: 'e.g., 15th Buyeo Open Table Tennis Championship',
+    formNamePlaceholder: 'e.g., 15th Hanbit Open Table Tennis Championship',
     formSummaryLabel: 'Short Summary (Shown on Tournament List)',
-    formSummaryPlaceholder: 'e.g., Singles & Team Open Table Tennis Tournament at Gyuam TT Hall, Buyeo-gun.',
+    formSummaryPlaceholder: 'e.g., Singles & Team Open Table Tennis Tournament at Haeoreum TT Hall.',
     formSec2: '📅 2. Date & Venue',
     formEventDateLabel: 'Event Date (Sorted by latest, e.g., 2026-05-16)',
     formEventDatePlaceholder: 'e.g., 2026-05-16 (Sat) 09:00 ~ 18:00',
     formRegPeriodLabel: 'Registration Period',
     formRegPeriodPlaceholder: 'e.g., 2026-04-20 ~ 2026-05-10 18:00',
     formVenueLabel: 'Venue',
-    formVenuePlaceholder: 'e.g., Gyuam Table Tennis Hall, Buyeo-gun',
+    formVenuePlaceholder: 'e.g., Haeoreum Table Tennis Hall',
     formAddressLabel: 'Address',
-    formAddressPlaceholder: 'e.g., Buyeo-gun, Chungcheongnam-do',
+    formAddressPlaceholder: 'e.g., 123 Sports Ave, Hanbit City',
     formSec3: '🏢 3. Host · Organizer · Sponsor · Supporter',
     formHostLabel: 'Host',
-    formHostPlaceholder: 'e.g., Buyeo Sports Council',
+    formHostPlaceholder: 'e.g., Hanbit Sports Council',
     formOrganizerLabel: 'Organizer',
-    formOrganizerPlaceholder: 'e.g., Buyeo TT Assoc. · Buyeo Goodtrae TT Club',
+    formOrganizerPlaceholder: 'e.g., Hanbit TT Assoc. · Haeoreum TT Club',
     formSponsorLabel: 'Sponsor',
-    formSponsorPlaceholder: 'e.g., Buyeo-gun',
+    formSponsorPlaceholder: 'e.g., Hanbit City',
     formSupporterLabel: 'Supporter',
-    formSupporterPlaceholder: 'e.g., Goodtrae, local TT shops',
+    formSupporterPlaceholder: 'e.g., Blue Sports, local TT shops',
     formSec4: '💳 4. Entry Fee · Bank Account · Contact',
     formEntryFeeLabel: 'Entry Fee',
     formEntryFeePlaceholder: 'e.g., Singles 20,000 KRW / Team 40,000 KRW',
     formBankLabel: 'Bank Account',
-    formBankPlaceholder: 'e.g., NH 351-XXXX-XXXX-XX (Buyeo TT Assoc.)',
+    formBankPlaceholder: 'e.g., Bank 123-XXXX-XXXX-XX (Hanbit TT Assoc.)',
     formContactLabel: 'Contact Info',
     formContactPlaceholder: 'e.g., Director Hong (010-XXXX-XXXX)',
     formSec5: '🏓 5. Events · Match Format · Eligibility · Awards',
@@ -3162,9 +3176,9 @@ export const translations = {
     regNameFieldLabel: 'Name & Division * (e.g., Hong6 or 1John)',
     regNamePlaceholder: 'e.g., Hong',
     regClubFieldLabel: 'Club (Leave blank for Default Club)',
-    regClubPlaceholder: 'e.g., Goodtrae',
+    regClubPlaceholder: 'e.g., Haeoreum',
     regTeamFieldLabel: 'Team Name (For Team Events)',
-    regTeamPlaceholder: 'e.g., Buyeo',
+    regTeamPlaceholder: 'e.g., Hanbit Team A',
     regDivisionLabel: 'Event / Division',
     regDivisionPlaceholder: 'e.g., Singles Div 5-7, Team Event',
     regPhoneLabel: 'Phone (For Operators Only)',
@@ -3329,6 +3343,9 @@ export const translations = {
     wizDetailDesc: 'Uses detail rating (e.g., 7.2 > 7.7) first; falls back to name division (\'+\'=.0 top, normal=.5)',
     wizClubTitle: '🏢 Separate Same Club (Excludes Default Club)',
     wizClubDesc: 'Automatically minimizes teammates from the same club in the same group',
+    wizFemaleTitle: '👩 Distribute Female Players Evenly',
+    wizFemaleDesc: 'Spreads female players evenly across all groups without clustering',
+    wizFemaleBadge: '{count}F',
     wizNamingSecTitle: '3. Group Naming & Apply Mode',
     wizNamingNum: 'Numbers (Group 1, 2...)',
     wizNamingAlpha: 'Letters (Group A, B...)',

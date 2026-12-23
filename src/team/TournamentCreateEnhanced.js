@@ -141,8 +141,8 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
   const [preset, setPreset] = useState('quick_individual'); // 'quick_individual' | 'quick_team' | 'open_multi'
   const [title, setTitle] = useState('');
   const [date, setDate] = useState('');
-  const [venue, setVenue] = useState(defaultDetails.venue || '부여군 규암탁구장');
-  const [address, setAddress] = useState(defaultDetails.address || '충청남도 부여군');
+  const [venue, setVenue] = useState(defaultDetails.venue || '');
+  const [address, setAddress] = useState(defaultDetails.address || '');
 
   // 2. 종목·권한·잠금 설정
   const [enableIndividual, setEnableIndividual] = useState(true);
@@ -558,8 +558,8 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
             preset === 'quick_individual'
               ? '예: 제45회 금요리그 / 불꽃리그전'
               : preset === 'quick_team'
-              ? '예: 부여굿뜨래 동호회 단체전'
-              : '예: 제1회 부여군수배 오픈 탁구대회'
+              ? '예: 해오름 탁구동호회 단체전'
+              : '예: 제1회 한빛배 오픈 탁구대회'
           }
           value={title}
           onChangeText={setTitle}
@@ -579,7 +579,7 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
             <Text style={styles.smallLabel}>장소</Text>
             <TextInput
               style={styles.input}
-              placeholder="예: 부여군 규암탁구장"
+              placeholder="예: 해오름 탁구장"
               value={venue}
               onChangeText={setVenue}
             />
@@ -1037,7 +1037,7 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
             <TextInput
               style={styles.textArea}
               multiline
-              placeholder="예: 부여군 규암탁구장에서 열리는 동호인 탁구대회입니다."
+              placeholder="예: 해오름 탁구장에서 열리는 동호인 탁구대회입니다."
               value={summary}
               onChangeText={setSummary}
             />
@@ -1046,27 +1046,27 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
             <TextInput style={styles.input} placeholder="예: 2027-03-01 ~ 03-10" value={regPeriod} onChangeText={setRegPeriod} />
 
             <Text style={styles.smallLabel}>상세 주소</Text>
-            <TextInput style={styles.input} placeholder="예: 충청남도 부여군" value={address} onChangeText={setAddress} />
+            <TextInput style={styles.input} placeholder="예: OO시 OO구 탁구로 123" value={address} onChangeText={setAddress} />
 
             <View style={styles.rangeRow}>
               <View style={{ flex: 1, marginRight: 6 }}>
                 <Text style={styles.smallLabel}>주최</Text>
-                <TextInput style={styles.input} placeholder="예: 부여군체육회" value={host} onChangeText={setHost} />
+                <TextInput style={styles.input} placeholder="예: 한빛시체육회" value={host} onChangeText={setHost} />
               </View>
               <View style={{ flex: 1, marginLeft: 6 }}>
                 <Text style={styles.smallLabel}>주관</Text>
-                <TextInput style={styles.input} placeholder="예: 부여굿뜨래탁구동호회" value={organizer} onChangeText={setOrganizer} />
+                <TextInput style={styles.input} placeholder="예: 해오름탁구동호회" value={organizer} onChangeText={setOrganizer} />
               </View>
             </View>
 
             <View style={styles.rangeRow}>
               <View style={{ flex: 1, marginRight: 6 }}>
                 <Text style={styles.smallLabel}>후원</Text>
-                <TextInput style={styles.input} placeholder="예: 부여군" value={sponsor} onChangeText={setSponsor} />
+                <TextInput style={styles.input} placeholder="예: 한빛시" value={sponsor} onChangeText={setSponsor} />
               </View>
               <View style={{ flex: 1, marginLeft: 6 }}>
                 <Text style={styles.smallLabel}>협찬</Text>
-                <TextInput style={styles.input} placeholder="예: 굿뜨래" value={supporter} onChangeText={setSupporter} />
+                <TextInput style={styles.input} placeholder="예: 푸른스포츠" value={supporter} onChangeText={setSupporter} />
               </View>
             </View>
 

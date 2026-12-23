@@ -336,7 +336,7 @@ export default function CertificatePrintModal({
     if (!isAdmin || templateBusy) return;
     const trimmed = templateNameInput.trim();
     if (!trimmed) {
-      showNotice('입력 확인', '저장할 서식 이름을 입력해 주세요. (예: 부여군탁구협회 기본 상장)');
+      showNotice('입력 확인', '저장할 서식 이름을 입력해 주세요. (예: 한빛탁구협회 기본 상장)');
       return;
     }
     setTemplateBusy(true);
@@ -958,7 +958,7 @@ export default function CertificatePrintModal({
                       <View style={{ flexDirection: 'row', gap: 6, marginTop: 8, marginBottom: 10 }}>
                         <TextInput
                           style={[styles.input, { flex: 1 }]}
-                          placeholder="서식 이름 입력 (예: 부여군탁구협회 기본 상장)"
+                          placeholder="서식 이름 입력 (예: 한빛탁구협회 기본 상장)"
                           value={templateNameInput}
                           onChangeText={setTemplateNameInput}
                         />
