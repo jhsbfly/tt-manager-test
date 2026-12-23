@@ -44,6 +44,7 @@ export default function PrecisionBracketBoard({
   eventLabel = '',
   bracketTitle = '',
   championName = '',
+  championMembers = '',
   captureRef = null,
 }) {
   const [zoom, setZoom] = useState(1);
@@ -52,15 +53,26 @@ export default function PrecisionBracketBoard({
   const safeRounds = Array.isArray(rounds) ? rounds : [];
   const firstCount = Math.max(1, safeRounds[0]?.matches?.length || 1);
 
+  const hasMemberMeta = useMemo(
+    () =>
+      Boolean(
+        isTeam &&
+          safeRounds.some((r) =>
+            (r?.matches || []).some((m) => Boolean(m?.p1Members || m?.p2Members))
+          )
+      ),
+    [isTeam, safeRounds]
+  );
+
   const metrics = useMemo(() => {
-    const cardW = Math.round((isTeam ? 202 : 174) * zoom);
-    const cardH = Math.round(70 * zoom);
-    const baseSlotH = Math.round(92 * zoom);
+    const cardW = Math.round((isTeam ? (hasMemberMeta ? 284 : 202) : 174) * zoom);
+    const cardH = Math.round((hasMemberMeta ? 88 : 70) * zoom);
+    const baseSlotH = Math.round((hasMemberMeta ? 108 : 92) * zoom);
     const connW = Math.round(44 * zoom);
     const colStride = cardW + connW;
     const totalBodyH = firstCount * baseSlotH;
     const championGap = championName ? Math.round(30 * zoom) : 0;
-    const championW = championName ? Math.round(156 * zoom) : 0;
+    const championW = championName ? Math.round((hasMemberMeta ? 192 : 156) * zoom) : 0;
     const totalBoardW =
       safeRounds.length * cardW +
       Math.max(0, safeRounds.length - 1) * connW +
@@ -78,13 +90,14 @@ export default function PrecisionBracketBoard({
       championW,
       totalBoardW,
       fontMain: Math.max(10, Math.round(12.5 * zoom)),
+      fontMembers: Math.max(9, Math.round(10.5 * zoom)),
       fontSub: Math.max(8.5, Math.round(9.5 * zoom)),
       fontScore: Math.max(10, Math.round(12 * zoom)),
       fontLock: Math.max(8, Math.round(8.5 * zoom)),
       padH: Math.max(6, Math.round(9 * zoom)),
       radius: Math.max(7, Math.round(10 * zoom)),
     };
-  }, [isTeam, zoom, firstCount, safeRounds.length, championName]);
+  }, [isTeam, hasMemberMeta, zoom, firstCount, safeRounds.length, championName]);
 
   const handleJumpToRound = (rIdx) => {
     const targetX = Math.max(0, rIdx * metrics.colStride - 12);
@@ -408,6 +421,19 @@ export default function PrecisionBracketBoard({
                     >
                       {splitTeamOriginTag(championName).main}
                     </Text>
+                    {Boolean(championMembers) && (
+                      <Text
+                        numberOfLines={1}
+                        style={{
+                          fontSize: Math.max(9, Math.round(10.5 * zoom)),
+                          fontWeight: '600',
+                          color: '#92400E',
+                          marginTop: 2,
+                        }}
+                      >
+                        {championMembers}
+                      </Text>
+                    )}
                   </View>
                 </>
               )}
@@ -437,17 +463,23 @@ export default function PrecisionBracketBoard({
                     ? '🔒'
                     : '';
 
-                  const renderSlot = (name, sub, score, isWin, isMuted) => (
+                  const renderSlot = (name, members, sub, score, isWin, isMuted) => (
                     <View
                       style={[
                         styles.slotRow,
                         {
                           paddingHorizontal: metrics.padH,
+                          paddingVertical: hasMemberMeta ? Math.max(2, Math.round(3 * zoom)) : 0,
                           backgroundColor: isWin ? themeColor : '#FFFFFF',
                         },
                       ]}
                     >
-                      <View style={styles.slotNameWrap}>
+                      <View
+                        style={[
+                          styles.slotNameWrap,
+                          hasMemberMeta && styles.slotNameWrapMulti,
+                        ]}
+                      >
                         <Text
                           numberOfLines={1}
                           style={[
@@ -461,6 +493,20 @@ export default function PrecisionBracketBoard({
                         >
                           {name}
                         </Text>
+                        {Boolean(members) && (
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              styles.slotMembers,
+                              {
+                                fontSize: metrics.fontMembers,
+                                color: isWin ? 'rgba(255,255,255,0.92)' : '#475569',
+                              },
+                            ]}
+                          >
+                            {members}
+                          </Text>
+                        )}
                         {Boolean(sub) && (
                           <View
                             style={[
@@ -596,9 +642,9 @@ export default function PrecisionBracketBoard({
                         </View>
                       )}
 
-                      {renderSlot(m.p1Name, m.p1Sub, m.s1, p1Win, m.p1Muted)}
+                      {renderSlot(m.p1Name, m.p1Members, m.p1Sub, m.s1, p1Win, m.p1Muted)}
                       <View style={styles.slotDivider} />
-                      {renderSlot(m.p2Name, m.p2Sub, m.s2, p2Win, m.p2Muted)}
+                      {renderSlot(m.p2Name, m.p2Members, m.p2Sub, m.s2, p2Win, m.p2Muted)}
                     </TouchableOpacity>
                   );
                 });
@@ -733,8 +779,18 @@ const styles = StyleSheet.create({
     gap: 5,
     minWidth: 0,
   },
+  slotNameWrapMulti: {
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    columnGap: 4,
+    rowGap: 2,
+  },
   slotName: {
     flexShrink: 1,
+  },
+  slotMembers: {
+    fontWeight: '500',
+    maxWidth: '100%',
   },
   originTag: {
     paddingHorizontal: 5,
