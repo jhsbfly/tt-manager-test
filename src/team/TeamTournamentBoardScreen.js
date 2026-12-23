@@ -26,9 +26,11 @@ import {
   showNotice,
   confirmAction,
   getServerNowMs,
+  splitPlayerNameAndGrade,
 } from '../../appUtils';
 import {
   TEAM_MATCH_FORMATS,
+  getShortGradeText,
   generateTeamLeagueMatches,
   generateTeamKnockoutBracket,
   isNextKnockoutRoundStarted,
@@ -328,18 +330,35 @@ export default function TeamTournamentBoardScreen({
     return map;
   }, [groups]);
 
-  // 팀 소속 선수 이름 목록 반환: "(선수이름, 선수이름, 선수이름)"
+  // 팀 소속 선수 이름+부수 목록 반환: "(홍길동5+, 김철수6, 이영희7)"
   const getTeamMembersParen = useCallback(
     (teamId, rawTeamName = '') => {
       const baseName = splitTeamOriginTag(rawTeamName).main;
       const team = (teamId && teamMap[teamId]) || (baseName && teamMapByName[baseName]) || null;
       if (!team || !Array.isArray(team.members) || team.members.length === 0) return '';
       const names = team.members
-        .map((m) =>
-          String(m?.realName || m?.name || '')
+        .map((m) => {
+          const rawName = String(m?.name || '');
+          const parsed = splitPlayerNameAndGrade(m?.realName || rawName, m?.grade);
+          const pure = String(m?.realName || parsed.realName || rawName)
             .replace(/\((?:선수부|선|\d{1,2})[+-]?부?[+-]?(?:·[^)]+)?\)\s*$/g, '')
-            .trim()
-        )
+            .trim();
+          if (!pure) return '';
+          const resolvedGrade =
+            m?.grade !== null && m?.grade !== undefined && m?.grade !== ''
+              ? m.grade
+              : parsed.grade;
+          const gTxt = getShortGradeText(resolvedGrade);
+          const pm =
+            m?.plusMinus === '+' || m?.plusMinus === '-'
+              ? m.plusMinus
+              : m?.gradePlus === true || rawName.includes('+') || parsed.plusMinus === '+'
+              ? '+'
+              : rawName.includes('-') || parsed.plusMinus === '-'
+              ? '-'
+              : '';
+          return `${pure}${gTxt}${pm}`;
+        })
         .filter(Boolean);
       return names.length > 0 ? `(${names.join(', ')})` : '';
     },

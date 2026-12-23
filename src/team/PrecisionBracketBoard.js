@@ -65,14 +65,14 @@ export default function PrecisionBracketBoard({
   );
 
   const metrics = useMemo(() => {
-    const cardW = Math.round((isTeam ? (hasMemberMeta ? 284 : 202) : 174) * zoom);
-    const cardH = Math.round((hasMemberMeta ? 88 : 70) * zoom);
-    const baseSlotH = Math.round((hasMemberMeta ? 108 : 92) * zoom);
+    const cardW = Math.round((isTeam ? (hasMemberMeta ? 304 : 202) : 174) * zoom);
+    const cardH = Math.round((hasMemberMeta ? 90 : 70) * zoom);
+    const baseSlotH = Math.round((hasMemberMeta ? 110 : 92) * zoom);
     const connW = Math.round(44 * zoom);
     const colStride = cardW + connW;
     const totalBodyH = firstCount * baseSlotH;
     const championGap = championName ? Math.round(30 * zoom) : 0;
-    const championW = championName ? Math.round((hasMemberMeta ? 192 : 156) * zoom) : 0;
+    const championW = championName ? Math.round((hasMemberMeta ? 212 : 156) * zoom) : 0;
     const totalBoardW =
       safeRounds.length * cardW +
       Math.max(0, safeRounds.length - 1) * connW +
@@ -423,11 +423,12 @@ export default function PrecisionBracketBoard({
                     </Text>
                     {Boolean(championMembers) && (
                       <Text
-                        numberOfLines={1}
+                        numberOfLines={2}
                         style={{
                           fontSize: Math.max(9, Math.round(10.5 * zoom)),
                           fontWeight: '600',
                           color: '#92400E',
+                          textAlign: 'center',
                           marginTop: 2,
                         }}
                       >
