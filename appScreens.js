@@ -10,7 +10,8 @@ import {
   Modal,
   Alert,
   Platform,
-  Keyboard
+  Keyboard,
+  ActivityIndicator
 } from 'react-native';
 import * as MediaLibrary from 'expo-media-library';
 import { db } from './firebaseConfig';
@@ -376,64 +377,280 @@ export function ManualScreen({ setScreen, onBack, goBack }) {
   const { t, lang, locale } = useContext(TranslationContext);
   const currentLocale = (locale || lang) === 'en' ? 'en' : 'ko';
   const sections = MANUAL_SECTIONS_DATA[currentLocale] || MANUAL_SECTIONS_DATA.ko;
+  const isWeb = Platform.OS === 'web';
+
+  // A안 하이브리드: 웹(한국어) 기본 진입은 공식 그림 설명서(Ch.1~11), 영문/네이티브는 간단 요약
+  const [activeTab, setActiveTab] = useState(() =>
+    isWeb && currentLocale === 'ko' ? 'guide' : 'summary'
+  );
+  const [iframeLoaded, setIframeLoaded] = useState(false);
+
+  const handleOpenManualNewTab = useCallback(() => {
+    if (!isWeb || typeof window === 'undefined') return;
+    try {
+      const opened = window.open('/manual.html', '_blank', 'noopener,noreferrer');
+      if (!opened) {
+        window.location.href = '/manual.html';
+      }
+    } catch (_) {
+      window.location.href = '/manual.html';
+    }
+  }, [isWeb]);
 
   return (
     <View style={styles.screenContainer}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={handleBack}>
+        <TouchableOpacity onPress={handleBack} style={{ minWidth: 64 }}>
           <Text style={styles.backBtn}>{t('backToMain')}</Text>
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>{t('manualTitle')}</Text>
-        <View style={{ width: 50 }} />
+        <Text style={styles.headerTitle} numberOfLines={1}>
+          {t('manualTitle')}
+        </Text>
+        {isWeb ? (
+          <TouchableOpacity
+            onPress={handleOpenManualNewTab}
+            style={{
+              backgroundColor: '#115E59',
+              paddingVertical: 6,
+              paddingHorizontal: 10,
+              borderRadius: 8
+            }}
+          >
+            <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' }}>
+              {t('manualOpenNewTab')}
+            </Text>
+          </TouchableOpacity>
+        ) : (
+          <View style={{ width: 64 }} />
+        )}
       </View>
 
-      <ScrollView contentContainerStyle={styles.manualContent} showsVerticalScrollIndicator={false}>
-        {sections.map((sec) => (
-          <View key={sec.id} style={styles.manualSection}>
+      {/* 하이브리드 탭 전환 바 (공식 그림 설명서 | 간단 요약) */}
+      {isWeb && (
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            backgroundColor: '#FFFFFF',
+            borderBottomWidth: 1,
+            borderColor: '#E2E8F0'
+          }}
+        >
+          <TouchableOpacity
+            onPress={() => setActiveTab('guide')}
+            style={{
+              flex: 1,
+              maxWidth: 320,
+              paddingVertical: 8,
+              paddingHorizontal: 12,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: activeTab === 'guide' ? '#115E59' : '#CBD5E1',
+              backgroundColor: activeTab === 'guide' ? '#115E59' : '#F8FAFC',
+              alignItems: 'center'
+            }}
+          >
             <Text
-              style={[
-                styles.manualSectionTitle,
-                { color: sec.accent, borderColor: sec.accent }
-              ]}
+              style={{
+                fontSize: 12.5,
+                fontWeight: '800',
+                color: activeTab === 'guide' ? '#FFFFFF' : '#334155'
+              }}
+              numberOfLines={1}
             >
-              {sec.title}
+              {t('manualTabGuide')}
             </Text>
-            <View
-              style={[
-                styles.manualBox,
-                { borderColor: sec.border, backgroundColor: sec.bg }
-              ]}
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => setActiveTab('summary')}
+            style={{
+              flex: 1,
+              maxWidth: 220,
+              paddingVertical: 8,
+              paddingHorizontal: 12,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: activeTab === 'summary' ? '#1E3A8A' : '#CBD5E1',
+              backgroundColor: activeTab === 'summary' ? '#1E3A8A' : '#F8FAFC',
+              alignItems: 'center'
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 12.5,
+                fontWeight: '800',
+                color: activeTab === 'summary' ? '#FFFFFF' : '#334155'
+              }}
+              numberOfLines={1}
             >
-              {sec.items.map((item, idx) => (
-                <Text
-                  key={idx}
-                  style={[
-                    styles.manualText,
-                    idx === sec.items.length - 1 && { marginBottom: 0 }
-                  ]}
+              {t('manualTabSummary')}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {isWeb && activeTab === 'guide' ? (
+        <View style={{ flex: 1, width: '100%', backgroundColor: '#E2E8F0' }}>
+          <View
+            style={{
+              backgroundColor: '#F0FDFA',
+              borderBottomWidth: 1,
+              borderColor: '#99F6E4',
+              paddingVertical: 6,
+              paddingHorizontal: 12,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center'
+            }}
+          >
+            <Text style={{ fontSize: 11.5, color: '#115E59', fontWeight: '600', textAlign: 'center' }}>
+              💡 {t('manualIframeTip')}
+            </Text>
+          </View>
+
+          <View style={{ flex: 1, width: '100%', minHeight: 420, position: 'relative' }}>
+            {!iframeLoaded && (
+              <View
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  zIndex: 10,
+                  backgroundColor: '#F1F5F9',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: 20,
+                  gap: 12
+                }}
+              >
+                <ActivityIndicator size="large" color="#115E59" />
+                <Text style={{ fontSize: 13.5, fontWeight: '700', color: '#334155', textAlign: 'center' }}>
+                  {t('manualLoading')}
+                </Text>
+                <TouchableOpacity
+                  onPress={handleOpenManualNewTab}
+                  style={{
+                    marginTop: 4,
+                    backgroundColor: '#FFFFFF',
+                    borderWidth: 1,
+                    borderColor: '#115E59',
+                    paddingVertical: 8,
+                    paddingHorizontal: 14,
+                    borderRadius: 8
+                  }}
                 >
-                  -{' '}
+                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#115E59' }}>
+                    {t('manualOpenFallbackBtn')}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {React.createElement('iframe', {
+              title: 'TT-Manager Official User Manual',
+              src: '/manual.html?embed=1',
+              onLoad: () => setIframeLoaded(true),
+              style: {
+                width: '100%',
+                height: '100%',
+                border: 'none',
+                display: 'block',
+                backgroundColor: '#E2E8F0'
+              }
+            })}
+          </View>
+        </View>
+      ) : (
+        <ScrollView contentContainerStyle={styles.manualContent} showsVerticalScrollIndicator={false}>
+          {isWeb ? (
+            <TouchableOpacity
+              onPress={() => setActiveTab('guide')}
+              style={{
+                backgroundColor: '#F0FDFA',
+                borderWidth: 1,
+                borderColor: '#14B8A6',
+                borderRadius: 12,
+                paddingVertical: 12,
+                paddingHorizontal: 14,
+                marginBottom: 18,
+                alignItems: 'center'
+              }}
+            >
+              <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#115E59', textAlign: 'center' }}>
+                {t('manualGoVisualBanner')}
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            <View
+              style={{
+                backgroundColor: '#EFF6FF',
+                borderWidth: 1,
+                borderColor: '#BFDBFE',
+                borderRadius: 10,
+                padding: 12,
+                marginBottom: 16
+              }}
+            >
+              <Text style={{ fontSize: 12.5, color: '#1E3A8A', lineHeight: 19 }}>
+                {t('manualNativeNotice')}
+              </Text>
+            </View>
+          )}
+
+          {sections.map((sec) => (
+            <View key={sec.id} style={styles.manualSection}>
+              <Text
+                style={[
+                  styles.manualSectionTitle,
+                  { color: sec.accent, borderColor: sec.accent }
+                ]}
+              >
+                {sec.title}
+              </Text>
+              <View
+                style={[
+                  styles.manualBox,
+                  { borderColor: sec.border, backgroundColor: sec.bg }
+                ]}
+              >
+                {sec.items.map((item, idx) => (
                   <Text
+                    key={idx}
                     style={[
-                      styles.boldText,
-                      item.headColor ? { color: item.headColor } : null
+                      styles.manualText,
+                      idx === sec.items.length - 1 && { marginBottom: 0 }
                     ]}
                   >
-                    {item.head}
-                  </Text>{' '}
-                  {item.body}
-                </Text>
-              ))}
+                    -{' '}
+                    <Text
+                      style={[
+                        styles.boldText,
+                        item.headColor ? { color: item.headColor } : null
+                      ]}
+                    >
+                      {item.head}
+                    </Text>{' '}
+                    {item.body}
+                  </Text>
+                ))}
+              </View>
             </View>
-          </View>
-        ))}
+          ))}
 
-        <View style={{ marginTop: 20, alignItems: 'center', paddingBottom: 20 }}>
-          <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#1A73E8', textAlign: 'center' }}>
-            {t('manualCreator')}
-          </Text>
-        </View>
-      </ScrollView>
+          <View style={{ marginTop: 20, alignItems: 'center', paddingBottom: 20 }}>
+            <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#1A73E8', textAlign: 'center' }}>
+              {t('manualCreator')}
+            </Text>
+          </View>
+        </ScrollView>
+      )}
     </View>
   );
 }
