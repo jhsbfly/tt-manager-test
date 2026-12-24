@@ -96,6 +96,7 @@ import MatchStructureScreen from './src/team/MatchStructureScreen';
 import MatchAssignmentScreen from './src/team/MatchAssignmentScreen';
 import MatchKnockoutSetupScreen from './src/team/MatchKnockoutSetupScreen';
 import DivisionPlayRouter from './src/team/DivisionPlayRouter';
+import ParticipantHomeScreen from './src/team/ParticipantHomeScreen';
 import TableBoardScreen from './src/team/TableBoardScreen';
 import { syncPlayerGradeCorrectionAcrossTournament } from './src/team/gradeCorrectionUtils';
 import { verifyParticipantPin } from './src/team/participantAuthUtils';
@@ -232,6 +233,7 @@ export default function App() {
 
   // '대회보기(play)' 내부 화면: 'hub' | 'teamDivision' | 'league' | 'tournament' | 'playerDb' | 'manual'
   const [playSubView, setPlaySubView] = useState('hub');
+  const [playFocusTarget, setPlayFocusTarget] = useState(null);
   const [playMenuCollapsed, setPlayMenuCollapsed] = useState(false); // 기본: 펼침, 대회보기 원터치 감추기/펼치기
   const [tableMenuCollapsed, setTableMenuCollapsed] = useState(false); // 기본: 펼침, 테이블 현황 원터치 감추기/펼치기
   const [tableBoardScoreboardMode, setTableBoardScoreboardMode] = useState(
@@ -847,6 +849,7 @@ export default function App() {
       return;
     }
     const needsAssign =
+      activeTourneyTab === 'myHome' ||
       activeTourneyTab === 'operation' ||
       activeTourneyTab === 'play' ||
       activeTourneyTab === 'tableBoard' ||
@@ -1847,15 +1850,104 @@ export default function App() {
     setLoginModalVisible(false);
     setPlayerLoginName('');
     setPlayerLoginPin('');
-    showNotice(
-      t('playerLoginSuccessTitle'),
+
+    // 참가선수 로그인 시 대회 목록을 거치지 않고 본인 참여 진행 중 대회의 [🎯 내 경기 홈]으로 즉시 이동
+    let targetTourneyId = activeTournament?.id || identity.tournamentId || null;
+    if (!targetTourneyId) {
+      const openList = (tournaments || []).filter((item) => item && !item.isClosed);
+      const idPure = stripGradeSuffix(identity.realName || identity.name || '');
+      const idNorm = normalizeName(identity.name || '');
+      const matchesIdentityName = (cName, cReal = '') => {
+        const p1 = stripGradeSuffix(cReal || cName || '');
+        const n1 = normalizeName(cName || '');
+        return Boolean((idPure && p1 && idPure === p1) || (idNorm && n1 && idNorm === n1));
+      };
+
+      // 1) 메모리 내 구형 신청/리그/토너먼트에서 본인 참여 대회 즉시 탐색 (추가 읽기 0회)
+      const memHit = openList.find((item) => {
+        if ((item.registrations || []).some((r) => r && r.status !== 'rejected' && matchesIdentityName(r.name, r.realName))) {
+          return true;
+        }
+        if ((item.leagueSessions || []).some((g) => (g.players || []).some((p) => matchesIdentityName(p)))) {
+          return true;
+        }
+        return (item.tourneySessions || []).some((ts) => (ts.entryList || []).some((p) => matchesIdentityName(p)));
+      });
+
+      if (memHit) {
+        targetTourneyId = memHit.id;
+      } else {
+        // 2) 진행 중인 오픈·다중부서 대회(최대 5개)에서 본인 참여 여부 병렬 확인
+        const enhancedOpen = openList
+          .filter((item) => Array.isArray(item.divisions) && item.divisions.length > 0)
+          .slice(0, 5);
+        for (const cand of enhancedOpen) {
+          try {
+            const [aSnap, iSnap, tSnap] = await Promise.all([
+              getDocs(collection(db, 'tournaments', cand.id, 'group_assignments')).catch(() => null),
+              getDocs(collection(db, 'tournaments', cand.id, 'entries_individual')).catch(() => null),
+              getDocs(collection(db, 'tournaments', cand.id, 'entries_team')).catch(() => null),
+            ]);
+            const hitInAssign =
+              aSnap &&
+              aSnap.docs.some((d) =>
+                (d.data()?.groups || []).some((g) =>
+                  (g.entries || []).some((e) => {
+                    if (Array.isArray(e.members)) {
+                      return (
+                        matchesIdentityName(e.captainName, e.captainRealName) ||
+                        e.members.some((m) => matchesIdentityName(m.name, m.realName))
+                      );
+                    }
+                    return matchesIdentityName(e.name, e.realName);
+                  })
+                )
+              );
+            const hitInInd =
+              iSnap &&
+              iSnap.docs.some((d) => {
+                const e = d.data();
+                return e && e.status !== 'rejected' && matchesIdentityName(e.name, e.realName);
+              });
+            const hitInTeam =
+              tSnap &&
+              tSnap.docs.some((d) => {
+                const te = d.data();
+                if (!te || te.status === 'rejected') return false;
+                return (
+                  matchesIdentityName(te.captainName, te.captainRealName) ||
+                  (te.members || []).some((m) => matchesIdentityName(m.name, m.realName))
+                );
+              });
+            if (hitInAssign || hitInInd || hitInTeam) {
+              targetTourneyId = cand.id;
+              break;
+            }
+          } catch (_) {}
+        }
+        // 3) 아직 특정 대회에 신청 전이라도 진행 중 대회가 있으면 최신 진행 대회 현황으로 안내
+        if (!targetTourneyId && openList.length > 0) {
+          targetTourneyId = openList[0].id;
+        }
+      }
+    }
+
+    if (targetTourneyId) {
+      setSelectedTournamentId(targetTourneyId);
+      setActiveTourneyTab('myHome');
+      setPlaySubView('hub');
+      setPlayFocusTarget(null);
+    }
+
+    showSaveToast(
       identity.scope === 'all'
-        ? t('playerLoginSuccessAll', { name: identity.name })
-        : t('playerLoginSuccessOwn', { name: identity.name })
+        ? `✍️ ${identity.name} 님 — 지정 진행자 모드로 연결되었습니다.`
+        : `🎯 ${identity.name} 님 — 내 경기 현황으로 이동했습니다.`
     );
   };
   const handlePlayerScorerLogout = useCallback(() => {
     setPlayerScorer(null);
+    setActiveTourneyTab((prev) => (prev === 'myHome' ? 'overview' : prev));
   }, []);
 
   const handleLogout = async () => {
@@ -2682,8 +2774,11 @@ export default function App() {
                       style={{ flex: 1, padding: isClosedItem ? 15 : 18 }}
                       onPress={() => {
                         setSelectedTournamentId(item.id);
-                        setActiveTourneyTab(isClosedItem ? 'results' : 'overview');
+                        setActiveTourneyTab(
+                          isClosedItem ? 'results' : isPlayerScorer ? 'myHome' : 'overview'
+                        );
                         setPlaySubView('hub');
+                        setPlayFocusTarget(null);
                       }}
                     >
                       {/* 1행: 상태 배지 + 종목 배지 + D-Day 배지 */}
@@ -3539,6 +3634,58 @@ export default function App() {
         (teamEntries || []).filter((e) => e.status === 'pending').length
       : (activeTournament.registrations || []).filter((r) => r.status === 'pending').length;
 
+    // 내 경기 홈에서 특정 경기·조·토너먼트 카드 클릭 시 해당 점수 입력 화면으로 즉시 딥링크 이동
+    const handleOpenMatchPlay = (focusTarget) => {
+      if (!focusTarget) {
+        handleSelectTopTab('play');
+        return;
+      }
+      setPlayFocusTarget({ ...focusTarget, ts: Date.now() });
+      setActiveTourneyTab('play');
+      setPlayMenuCollapsed(false);
+      if (isEnhancedTournament) {
+        setPlaySubView('teamDivision');
+      } else {
+        setPlaySubView(
+          focusTarget.stage === 'tournament' || focusTarget.stage === 'knockout'
+            ? 'tournament'
+            : 'league'
+        );
+      }
+    };
+
+    // 메뉴 0 (참가선수 PIN 로그인 전용): 🎯 내 경기 홈 (대회 현황 · 내 조 · 내 경기 바로가기)
+    if (activeTourneyTab === 'myHome' && isPlayerScorer) {
+      const openTournamentsList = (tournaments || []).filter((item) => item && !item.isClosed);
+      return (
+        <ParticipantHomeScreen
+          db={db}
+          tournament={activeTournament}
+          allActiveTournaments={openTournamentsList}
+          onSwitchTournament={(nextId) => {
+            setSelectedTournamentId(nextId);
+            setActiveTourneyTab('myHome');
+            setPlayFocusTarget(null);
+          }}
+          playerScorer={playerScorer}
+          isEnhancedTournament={isEnhancedTournament}
+          groupAssignmentsMap={groupAssignmentsMap}
+          individualEntries={individualEntries}
+          teamEntries={teamEntries}
+          tableLookupMap={tableLookupMap}
+          tableBoardHasTwoFloors={tableBoardHasTwoFloors}
+          shouldUseLiveSync={shouldUseLiveSync}
+          lastTourneySyncAt={lastTourneySyncAt}
+          allowLeagueSelfScore={allowLeagueSelfScore}
+          allowTourneySelfScore={allowTourneySelfScore}
+          pendingCount={0}
+          onSelectTab={handleSelectTopTab}
+          onOpenMatchPlay={handleOpenMatchPlay}
+          onBackToList={handleBackToTournamentList}
+        />
+      );
+    }
+
     // 메뉴 1: 메인 (대회 현황 페이지)
     if (activeTourneyTab === 'overview') {
       return (
@@ -3813,6 +3960,7 @@ export default function App() {
             LegacyIndividualBracketScreen={TournamentScreen}
             menuCollapsed={playMenuCollapsed}
             onToggleMenuCollapsed={() => setPlayMenuCollapsed((v) => !v)}
+            initialFocus={playFocusTarget}
             onBackToHub={() => setPlaySubView('hub')}
             onGoToMatching={() => {
               setPlayMenuCollapsed(false);
@@ -3836,7 +3984,7 @@ export default function App() {
               pendingCount={isAdmin ? pendingCount : 0}
             />
           )}
-          <LeagueScreen onBack={() => setPlaySubView('hub')} />
+          <LeagueScreen initialFocus={playFocusTarget} onBack={() => setPlaySubView('hub')} />
         </View>
       );
     }
@@ -3853,7 +4001,7 @@ export default function App() {
               pendingCount={isAdmin ? pendingCount : 0}
             />
           )}
-          <TournamentScreen onBack={() => setPlaySubView('hub')} />
+          <TournamentScreen initialFocus={playFocusTarget} onBack={() => setPlaySubView('hub')} />
         </View>
       );
     }

@@ -101,6 +101,9 @@ export function TournamentTopNavBar({
 
   const isEn = lang === 'en';
   const tabs = [
+    ...(authCtx.isPlayerScorer
+      ? [{ key: 'myHome', icon: '🎯', label: isEn ? 'My Matches' : '내 경기 홈', shortLabel: isEn ? 'My Home' : '내 경기', badgeCount: 0 }]
+      : []),
     { key: 'overview', icon: '🏠', label: t('navOverview'), shortLabel: isEn ? 'Home' : '메인', badgeCount: 0 },
     {
       key: 'registration',

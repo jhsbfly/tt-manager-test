@@ -2963,7 +2963,7 @@ const TournamentMatchCard = React.memo(({ m, rIdx, mIdx, isFinal, canScore, isMy
   );
 });
 
-export function TournamentScreen({ setScreen, onBack, goBack }) {
+export function TournamentScreen({ setScreen, onBack, goBack, initialFocus = null }) {
   const handleBack = onBack || goBack || (() => setScreen?.('Home'));
   const { t } = useContext(TranslationContext);
   const {
@@ -3088,6 +3088,15 @@ export function TournamentScreen({ setScreen, onBack, goBack }) {
       setActiveSessionId(myDiv.id);
     }
   }, [isPlayerScorer, playerScorer?.name]);
+
+  // 참가자 '내 경기 홈'에서 특정 본선 부서 클릭 시 즉시 포커스 전환
+  useEffect(() => {
+    if (!initialFocus?.ts || initialFocus.stage !== 'tournament') return;
+    if (initialFocus.sessionId && sessions.some((s) => s.id === initialFocus.sessionId)) {
+      setActiveSessionId(initialFocus.sessionId);
+      setViewMode('bracket');
+    }
+  }, [initialFocus?.ts, initialFocus?.stage, initialFocus?.sessionId, sessions]);
 
   // 관전 화면(getDoc 절감) 및 운영자/참가자 실시간 동기화(onSnapshot)를 위한 부서 서브컬렉션 조회
   useEffect(() => {
@@ -7180,7 +7189,7 @@ function AutoGroupWizardModal({
   );
 }
 
-export function LeagueScreen({ setScreen, onBack, goBack }) {
+export function LeagueScreen({ setScreen, onBack, goBack, initialFocus = null }) {
   const handleBack = onBack || goBack || (() => setScreen?.('Home'));
   const { t } = useContext(TranslationContext);
   const {
@@ -7277,6 +7286,18 @@ export function LeagueScreen({ setScreen, onBack, goBack }) {
       setActiveSessionId(mySession.id);
     }
   }, [isPlayerScorer, playerScorer?.name]);
+
+  // 참가자 '내 경기 홈'에서 특정 예선 조 클릭 시 해당 조·내 경기만 필터로 즉시 이동
+  useEffect(() => {
+    if (!initialFocus?.ts || initialFocus.stage !== 'league') return;
+    if (initialFocus.groupId && sessions.some((s) => s.id === initialFocus.groupId)) {
+      setActiveSessionId(initialFocus.groupId);
+      setViewMode('board');
+    }
+    if (initialFocus.onlyMyMatches && isPlayerScorer) {
+      setOnlyMyMatches(true);
+    }
+  }, [initialFocus?.ts, initialFocus?.stage, initialFocus?.groupId, initialFocus?.onlyMyMatches, sessions, isPlayerScorer]);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) || sessions[0];
   const leaguePlayers = activeSession?.players || [];

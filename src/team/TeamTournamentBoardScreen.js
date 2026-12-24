@@ -150,6 +150,7 @@ export default function TeamTournamentBoardScreen({
   externalLastSyncAt = 0,
   menuCollapsed = false,
   onToggleMenuCollapsed = null,
+  initialFocus = null,
 }) {
   const [activeTab, setActiveTab] = useState(
     structure?.stageMode === 'knockout_only' ? 'knockout' : 'league'
@@ -281,6 +282,29 @@ export default function TeamTournamentBoardScreen({
       setSelectedGroupId(userScope.myGroupIds[0]);
     }
   }, [userScope.role, userScope.myGroupIds]);
+
+  // 참가자 '내 경기 홈'에서 특정 조·본선 브래킷을 클릭해 진입 시 즉시 포커스 전환
+  useEffect(() => {
+    if (!initialFocus?.ts) return;
+    if (initialFocus.structureId && initialFocus.structureId !== structureId) return;
+    if (initialFocus.stage === 'tournament' || initialFocus.stage === 'knockout') {
+      setActiveTab('knockout');
+      setKoViewMode('bracket');
+      if (initialFocus.koPresetId && koPresets.some((p) => p.id === initialFocus.koPresetId)) {
+        setActiveKoId(initialFocus.koPresetId);
+      } else if (initialFocus.bracketDocId) {
+        const hit = koPresets.find(
+          (p, idx) => getTeamBracketDocId(structureId, p.id, idx === 0) === initialFocus.bracketDocId
+        );
+        if (hit) setActiveKoId(hit.id);
+      }
+    } else if (initialFocus.stage === 'league') {
+      setActiveTab('league');
+      if (initialFocus.groupId && groups.some((g) => g.groupId === initialFocus.groupId)) {
+        setSelectedGroupId(initialFocus.groupId);
+      }
+    }
+  }, [initialFocus?.ts, initialFocus?.structureId, initialFocus?.stage, initialFocus?.groupId, initialFocus?.koPresetId, initialFocus?.bracketDocId, structureId, groups, koPresets]);
 
   const activeSelectedGroup = useMemo(() => {
     if (selectedGroupId === 'ALL') return null;
