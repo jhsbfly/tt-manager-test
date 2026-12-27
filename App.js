@@ -652,7 +652,9 @@ export default function App() {
             plusMinus: isPlus ? '+' : '',
             gender: raw.gender || existing?.gender || 'male',
             club: targetClub !== DEFAULT_CLUB_KEY ? targetClub : existing?.club || DEFAULT_CLUB_KEY,
+            playerId: raw.playerId || existing?.playerId || '',
             teamName: String(raw.teamName || '').trim() || existing?.teamName || '',
+            note: String(raw.note || '').trim() || existing?.note || '',
             pin: cleanPin || existing?.pin || existing?.scorerPin || '',
             scorerPin: cleanPin || existing?.scorerPin || existing?.pin || ''
           });
@@ -2635,56 +2637,17 @@ export default function App() {
                 </Text>
               </TouchableOpacity>
             ) : (
-              <>
-                <TouchableOpacity
-                  style={[
-                    styles.headerActionBtn,
-                    { backgroundColor: '#EFF6FF', borderColor: '#93C5FD' }
-                  ]}
-                  onPress={() => {
-                    setSelectedTournamentId(null);
-                    setMemberRegInitialTab('apply');
-                    setLobbyScreen('memberReg');
-                  }}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#1D4ED8' }}>
-                    ✍️ 회원(선수) 신청
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[
-                    styles.headerActionBtn,
-                    { backgroundColor: '#ECFDF5', borderColor: '#6EE7B7' }
-                  ]}
-                  onPress={() => openLoginModal('player')}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#047857' }}>
-                    {t('playerQuickLoginBtn')}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[
-                    styles.headerActionBtn,
-                    { backgroundColor: '#FFFFFF', borderColor: '#CBD5E1' }
-                  ]}
-                  onPress={() => openLoginModal('staff', 'apply')}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#334155' }}>
-                    {t('staffApplyTopBtn')}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[
-                    styles.headerActionBtn,
-                    { backgroundColor: '#0F172A', borderColor: '#0F172A' }
-                  ]}
-                  onPress={() => openLoginModal('staff', 'login')}
-                >
-                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
-                    {t('adminLoginBtn')}
-                  </Text>
-                </TouchableOpacity>
-              </>
+              <TouchableOpacity
+                style={[
+                  styles.headerActionBtn,
+                  { backgroundColor: '#0F172A', borderColor: '#0F172A' }
+                ]}
+                onPress={() => openLoginModal('staff', 'login')}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
+                  {t('adminLoginBtn')}
+                </Text>
+              </TouchableOpacity>
             )}
           </View>
         </View>
@@ -2818,7 +2781,7 @@ export default function App() {
             initialSubTab={memberRegInitialTab}
             globalPlayers={globalPlayers}
             globalClubs={globalClubs}
-            onSyncPlayersToDb={syncPlayersToGlobalDb}
+            onSyncPlayersToDb={syncTeamEntriesToGlobalDb}
             onOpenPlayerLogin={() => {
               setLobbyScreen('lobby');
               openLoginModal('player');
@@ -3444,13 +3407,16 @@ export default function App() {
                           </TouchableOpacity>
                         </View>
                       ) : (
-                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', gap: 8 }}>
                           <TouchableOpacity
                             style={{
                               backgroundColor: '#2563EB',
-                              paddingVertical: 11,
+                              paddingVertical: 10,
                               paddingHorizontal: 16,
                               borderRadius: 12,
+                              justifyContent: 'center',
+                              alignItems: 'center',
+                              minHeight: 48,
                               shadowColor: '#2563EB',
                               shadowOffset: { width: 0, height: 3 },
                               shadowOpacity: 0.35,
@@ -3472,14 +3438,20 @@ export default function App() {
                                 backgroundColor: 'rgba(16, 185, 129, 0.2)',
                                 borderWidth: 1,
                                 borderColor: 'rgba(110, 231, 183, 0.45)',
-                                paddingVertical: 11,
-                                paddingHorizontal: 14,
-                                borderRadius: 12
+                                paddingVertical: 8,
+                                paddingHorizontal: 16,
+                                borderRadius: 12,
+                                justifyContent: 'center',
+                                alignItems: 'center',
+                                minHeight: 48
                               }}
                               onPress={() => openLoginModal('player')}
                             >
-                              <Text style={{ color: '#6EE7B7', fontSize: 13, fontWeight: '800' }}>
+                              <Text style={{ color: '#6EE7B7', fontSize: 13, fontWeight: '800', lineHeight: 17 }}>
                                 🎯 참가선수 로그인
+                              </Text>
+                              <Text style={{ color: '#A7F3D0', fontSize: 10.5, fontWeight: '600', marginTop: 1 }}>
+                                (셀프점수입력)
                               </Text>
                             </TouchableOpacity>
                           )}
