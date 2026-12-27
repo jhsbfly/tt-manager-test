@@ -28,6 +28,7 @@ import {
   buildInitialStructures,
 } from './teamDivisionUtils';
 import { AUTO_LOCK_OPTIONS, DEFAULT_AUTO_LOCK_MINUTES } from './teamLockUtils';
+import { NOTICE_SCOPES } from './tournamentNoticeUtils';
 import {
   AUTO_ASSIGN_MODES,
   createDefaultTableBoardConfig,
@@ -134,7 +135,7 @@ const makeOpenTeamDivisions = () => [
   },
 ];
 
-export default function TournamentCreateEnhanced({ db, authUser = null, onCreated, onCancel = null }) {
+export default function TournamentCreateEnhanced({ db, authUser = null, globalClubs = [], onCreated, onCancel = null }) {
   const defaultDetails = createDefaultTourneyDetails();
 
   // 1. 프리셋 & 기본 정보
@@ -161,6 +162,12 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
   const [tbFloor2Cols, setTbFloor2Cols] = useState(4);
   const [tbFloor2Rows, setTbFloor2Rows] = useState(2);
   const [tbAutoMode, setTbAutoMode] = useState(AUTO_ASSIGN_MODES.FULL_AUTO);
+
+  // 2-C. 신규 대회 개설 알림 범위 & 초대장 공지 문구 (v14.3)
+  const [noticeScope, setNoticeScope] = useState(NOTICE_SCOPES.ALL);
+  const [noticeTargetClubs, setNoticeTargetClubs] = useState([]);
+  const [noticeClubInput, setNoticeClubInput] = useState('');
+  const [noticeMessage, setNoticeMessage] = useState('');
 
   // 3. 부서 목록
   const [individualDivisions, setIndividualDivisions] = useState(makeQuickIndDivisions);
@@ -404,7 +411,8 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
       const cleanDate = date.trim();
       const baseDetails = createDefaultTourneyDetails();
 
-      await setDoc(doc(db, 'tournaments', newId), {
+      const tourneyPayload = {
+        id: newId,
         name: cleanTitle,
         title: cleanTitle,
         date: cleanDate,
@@ -469,11 +477,15 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
         registrationEditDeadline: '',
         registrationDeadlineMs: null,
         registrationEditDeadlineMs: null,
+        noticeScope,
+        noticeTargetClubs: noticeScope === NOTICE_SCOPES.CLUBS ? noticeTargetClubs : [],
+        noticeMessage: noticeMessage.trim(),
         status: 'registration_open',
         createdBy: authUser?.email || authUser?.uid || 'admin',
         createdAt: Date.now(),
         updatedAt: Date.now(),
-      });
+      };
+      await setDoc(doc(db, 'tournaments', newId), tourneyPayload);
 
       // 포스터 이미지는 메인 문서 1MB 한도 보호를 위해 별도 서브컬렉션(assets/poster)에 분리 저장
       if (posterImage) {
@@ -501,13 +513,22 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
       }
 
       const isQuick = resolvedPreset !== 'open_multi';
-      notify(
-        '개설 완료',
-        isQuick
-          ? `[${cleanTitle}] 개설 완료!\n바로 선수·팀 매칭(자동 조 편성 마법사) 화면으로 이동합니다.`
-          : `[${cleanTitle}] 정식 오픈대회가 개설되었습니다.`
-      );
-      if (onCreated) onCreated(newId, { preset: resolvedPreset, isQuick });
+      if (noticeScope === NOTICE_SCOPES.NONE) {
+        notify(
+          '개설 완료',
+          isQuick
+            ? `[${cleanTitle}] 개설 완료!\n바로 선수·팀 매칭(자동 조 편성 마법사) 화면으로 이동합니다.`
+            : `[${cleanTitle}] 정식 오픈대회가 개설되었습니다.`
+        );
+      }
+      if (onCreated) {
+        onCreated(newId, {
+          preset: resolvedPreset,
+          isQuick,
+          createdTournament: tourneyPayload,
+          openInviteModal: noticeScope !== NOTICE_SCOPES.NONE,
+        });
+      }
     } catch (err) {
       notify('저장 오류', err.message);
     } finally {
@@ -622,6 +643,103 @@ export default function TournamentCreateEnhanced({ db, authUser = null, onCreate
             </Text>
           </View>
           <Switch value={enableTableBoard} onValueChange={setEnableTableBoard} />
+        </View>
+
+        {/* 신규 대회 개설 알림 범위 설정 (v14.3) */}
+        <View style={{ marginTop: 12, paddingTop: 12, borderTopWidth: 1, borderColor: '#E2E8F0' }}>
+          <Text style={styles.label}>🔔 새 대회 개설 알림 범위 (앱 알림함 · 초대장)</Text>
+          <Text style={{ fontSize: 11, color: '#64748B', marginBottom: 8 }}>
+            여러 동호회가 공용으로 사용할 때 불필요한 알림을 줄이도록 공개·알림 대상을 지정합니다.
+          </Text>
+          <View style={styles.chipRow}>
+            {[
+              { k: NOTICE_SCOPES.ALL, l: '🌐 전체 지역 회원' },
+              { k: NOTICE_SCOPES.CLUBS, l: '🏢 지정 동호회만' },
+              { k: NOTICE_SCOPES.NONE, l: '🔕 알림 안 보냄' },
+            ].map((opt) => (
+              <TouchableOpacity
+                key={opt.k}
+                style={[styles.chip, noticeScope === opt.k && styles.chipActive]}
+                onPress={() => setNoticeScope(opt.k)}
+              >
+                <Text style={[styles.chipText, noticeScope === opt.k && styles.chipTextActive]}>
+                  {opt.l}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {noticeScope === NOTICE_SCOPES.CLUBS && (
+            <View style={{ marginTop: 6, backgroundColor: '#F8FAFC', borderRadius: 10, padding: 10, borderWidth: 1, borderColor: '#E2E8F0' }}>
+              <Text style={styles.smallLabel}>알림 받을 동호회 선택 (복수 선택 가능)</Text>
+              {Array.isArray(globalClubs) && globalClubs.length > 0 && (
+                <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                  {globalClubs
+                    .filter((c) => c && c !== '__DEFAULT_CLUB__' && c !== '기본동호회' && c !== '기본클럽')
+                    .map((club) => {
+                      const picked = noticeTargetClubs.includes(club);
+                      return (
+                        <TouchableOpacity
+                          key={`nc-${club}`}
+                          style={[
+                            styles.chip,
+                            { flex: 0, paddingHorizontal: 10, paddingVertical: 6 },
+                            picked && styles.chipActive,
+                          ]}
+                          onPress={() =>
+                            setNoticeTargetClubs((prev) =>
+                              prev.includes(club) ? prev.filter((x) => x !== club) : [...prev, club]
+                            )
+                          }
+                        >
+                          <Text style={[styles.chipText, { fontSize: 12 }, picked && styles.chipTextActive]}>
+                            {picked ? `✓ ${club}` : `+ ${club}`}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
+                </View>
+              )}
+              <View style={{ flexDirection: 'row', gap: 6 }}>
+                <TextInput
+                  style={[styles.input, { flex: 1, marginBottom: 0 }]}
+                  placeholder="동호회명 직접 추가 (예: 해오름동호회)"
+                  value={noticeClubInput}
+                  onChangeText={setNoticeClubInput}
+                />
+                <TouchableOpacity
+                  style={{ backgroundColor: '#1D4ED8', paddingHorizontal: 12, borderRadius: 8, justifyContent: 'center' }}
+                  onPress={() => {
+                    const c = noticeClubInput.trim();
+                    if (!c) return;
+                    if (!noticeTargetClubs.includes(c)) {
+                      setNoticeTargetClubs((prev) => [...prev, c]);
+                    }
+                    setNoticeClubInput('');
+                  }}
+                >
+                  <Text style={{ color: '#FFF', fontSize: 12, fontWeight: '700' }}>추가</Text>
+                </TouchableOpacity>
+              </View>
+              {noticeTargetClubs.length > 0 && (
+                <Text style={{ fontSize: 11.5, color: '#0F766E', fontWeight: '700', marginTop: 6 }}>
+                  선택된 대상 동호회: {noticeTargetClubs.join(', ')}
+                </Text>
+              )}
+            </View>
+          )}
+
+          {noticeScope !== NOTICE_SCOPES.NONE && (
+            <View style={{ marginTop: 8 }}>
+              <Text style={styles.smallLabel}>초대장 한 줄 안내 문구 (선택)</Text>
+              <TextInput
+                style={[styles.input, { marginBottom: 0 }]}
+                placeholder="예: 선착순 100명 마감! 많은 참여 부탁드립니다."
+                value={noticeMessage}
+                onChangeText={setNoticeMessage}
+              />
+            </View>
+          )}
         </View>
 
         {enableTableBoard && (

@@ -98,6 +98,8 @@ export default function ParticipantHomeScreen({
   allowLeagueSelfScore = true,
   allowTourneySelfScore = true,
   pendingCount = 0,
+  unreadNoticeCount = 0,
+  onOpenNoticeCenter = null,
   onSelectTab,
   onOpenMatchPlay,
   onBackToList,
@@ -974,6 +976,32 @@ export default function ParticipantHomeScreen({
       />
 
       <ScrollView style={{ flex: 1 }} contentContainerStyle={styles.scrollBody}>
+        {/* 새로 개설된 다른 대회 알림 배너 */}
+        {unreadNoticeCount > 0 && onOpenNoticeCenter && (
+          <TouchableOpacity
+            activeOpacity={0.85}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              backgroundColor: '#FFFBEB',
+              borderWidth: 1.5,
+              borderColor: '#F59E0B',
+              borderRadius: 12,
+              paddingVertical: 10,
+              paddingHorizontal: 14,
+              marginBottom: 10,
+              gap: 8,
+            }}
+            onPress={onOpenNoticeCenter}
+          >
+            <Text style={{ flex: 1, fontSize: 12.5, fontWeight: '800', color: '#92400E' }}>
+              🔔 새로 개설된 대회 알림이 {unreadNoticeCount}건 있습니다!
+            </Text>
+            <Text style={{ fontSize: 12, fontWeight: '800', color: '#B45309' }}>알림함 보기 →</Text>
+          </TouchableOpacity>
+        )}
+
         {/* 복수 진행 중 대회가 있을 때 빠른 대회 전환 바 */}
         {Array.isArray(allActiveTournaments) && allActiveTournaments.length > 1 && onSwitchTournament && (
           <View style={styles.tourneySwitchBar}>

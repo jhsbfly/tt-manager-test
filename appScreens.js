@@ -10,7 +10,8 @@ import {
   Modal,
   Alert,
   Platform,
-  Keyboard
+  Keyboard,
+  ActivityIndicator
 } from 'react-native';
 import * as MediaLibrary from 'expo-media-library';
 import { db } from './firebaseConfig';
@@ -104,6 +105,10 @@ const MANUAL_SECTIONS_DATA = {
         {
           head: '마감 관리:',
           body: '운영자는 참가 신청 마감과 신청 조회·수정 마감을 각각 설정할 수 있습니다.'
+        },
+        {
+          head: '새 대회 알림함 · 원클릭 초대장 공유:',
+          body: '대회 개설 시 알림 범위(전체 지역/지정 동호회/알림 안 보냄)를 지정하고, 참가신청 직행 링크가 포함된 초대장을 단톡방·밴드에 1클릭으로 공유합니다.'
         }
       ]
     },
@@ -117,6 +122,10 @@ const MANUAL_SECTIONS_DATA = {
         {
           head: '전체 대회 공용 사용:',
           body: '한 번 등록한 동호회와 선수는 개설되는 모든 대회에서 공통으로 불러와 사용합니다.'
+        },
+        {
+          head: '사전 회원(선수) 등록 신청:',
+          body: '대회가 개설되기 전에도 메인 화면에서 미리 공용 선수 DB 회원 등록을 신청할 수 있으며, 운영자 승인 후 참가선수 로그인 및 모든 대회 간편 신청에 바로 활용됩니다.'
         },
         {
           head: '부수 자동 정렬:',
@@ -182,8 +191,12 @@ const MANUAL_SECTIONS_DATA = {
           body: '심판 기록지(A4 4분할 PDF), 단체전 오더지·공식 기록지, 대진표를 이미지·PDF·인쇄로 간편하게 출력합니다. (배정 탁구대 번호 자동 표시)'
         },
         {
-          head: '전체 현황 및 입상 결과:',
-          body: '전체 조 편성 현황과 부서별 1위·2위·공동 3위 최종 결과를 한눈에 확인하고 공유합니다.'
+          head: '전체 현황 · A4 상장 출력 · 입상 결과:',
+          body: '전체 조 편성 현황 공유·이미지 저장, 부서별 1위·2위·공동 3위 집계, A4 상장 일괄 출력(PDF/PNG) 및 입상자 본인 상장 저장을 지원합니다.'
+        },
+        {
+          head: '참가자 전용 [🎯 내 경기 홈]:',
+          body: '참가선수 PIN 로그인 즉시 내 참여 대회의 진행 상태, 배정 조, 호출 탁구대, 내 출전 경기 바로가기가 한눈에 표시됩니다.'
         }
       ]
     },
@@ -246,6 +259,10 @@ const MANUAL_SECTIONS_DATA = {
         {
           head: 'Deadline Control:',
           body: 'Operators can close registration and entry editing separately.'
+        },
+        {
+          head: 'New Tournament Alerts & Direct Invite Link:',
+          body: 'Set notice scope (All/Selected Clubs/Off) when creating a tournament and share a 1-click invite with a direct registration URL.'
         }
       ]
     },
@@ -259,6 +276,10 @@ const MANUAL_SECTIONS_DATA = {
         {
           head: 'Shared Across Events:',
           body: 'Clubs and players registered once can be reused in every tournament.'
+        },
+        {
+          head: 'Pre-Registration Membership:',
+          body: 'Players can apply for Global Player DB membership from the lobby even before any tournament opens; once approved, PIN login and quick registration work immediately.'
         },
         {
           head: 'Auto Division Sort:',
@@ -324,8 +345,12 @@ const MANUAL_SECTIONS_DATA = {
           body: 'Export 4-up A4 referee PDFs, team order/score sheets, and brackets with assigned table numbers.'
         },
         {
-          head: 'Overview & Podium Results:',
-          body: 'View all finalized groups and share 1st, 2nd, and joint 3rd place results.'
+          head: 'Overview, A4 Certificates & Podium:',
+          body: 'Share draws as text/image, export A4 award certificates (PDF/PNG), and let medalists download their own certificates.'
+        },
+        {
+          head: 'Participant [🎯 My Matches] Hub:',
+          body: 'After PIN login, jump directly to your active tournament status, assigned group, live table call badge, and 1-tap match score entry.'
         }
       ]
     },
@@ -376,64 +401,280 @@ export function ManualScreen({ setScreen, onBack, goBack }) {
   const { t, lang, locale } = useContext(TranslationContext);
   const currentLocale = (locale || lang) === 'en' ? 'en' : 'ko';
   const sections = MANUAL_SECTIONS_DATA[currentLocale] || MANUAL_SECTIONS_DATA.ko;
+  const isWeb = Platform.OS === 'web';
+
+  // A안 하이브리드: 웹(한국어) 기본 진입은 공식 그림 설명서(Ch.1~11), 영문/네이티브는 간단 요약
+  const [activeTab, setActiveTab] = useState(() =>
+    isWeb && currentLocale === 'ko' ? 'guide' : 'summary'
+  );
+  const [iframeLoaded, setIframeLoaded] = useState(false);
+
+  const handleOpenManualNewTab = useCallback(() => {
+    if (!isWeb || typeof window === 'undefined') return;
+    try {
+      const opened = window.open('/manual.html', '_blank', 'noopener,noreferrer');
+      if (!opened) {
+        window.location.href = '/manual.html';
+      }
+    } catch (_) {
+      window.location.href = '/manual.html';
+    }
+  }, [isWeb]);
 
   return (
     <View style={styles.screenContainer}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={handleBack}>
+        <TouchableOpacity onPress={handleBack} style={{ minWidth: 64 }}>
           <Text style={styles.backBtn}>{t('backToMain')}</Text>
         </TouchableOpacity>
-        <Text style={styles.headerTitle}>{t('manualTitle')}</Text>
-        <View style={{ width: 50 }} />
+        <Text style={styles.headerTitle} numberOfLines={1}>
+          {t('manualTitle')}
+        </Text>
+        {isWeb ? (
+          <TouchableOpacity
+            onPress={handleOpenManualNewTab}
+            style={{
+              backgroundColor: '#115E59',
+              paddingVertical: 6,
+              paddingHorizontal: 10,
+              borderRadius: 8
+            }}
+          >
+            <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' }}>
+              {t('manualOpenNewTab')}
+            </Text>
+          </TouchableOpacity>
+        ) : (
+          <View style={{ width: 64 }} />
+        )}
       </View>
 
-      <ScrollView contentContainerStyle={styles.manualContent} showsVerticalScrollIndicator={false}>
-        {sections.map((sec) => (
-          <View key={sec.id} style={styles.manualSection}>
+      {/* 하이브리드 탭 전환 바 (공식 그림 설명서 | 간단 요약) */}
+      {isWeb && (
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 8,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            backgroundColor: '#FFFFFF',
+            borderBottomWidth: 1,
+            borderColor: '#E2E8F0'
+          }}
+        >
+          <TouchableOpacity
+            onPress={() => setActiveTab('guide')}
+            style={{
+              flex: 1,
+              maxWidth: 320,
+              paddingVertical: 8,
+              paddingHorizontal: 12,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: activeTab === 'guide' ? '#115E59' : '#CBD5E1',
+              backgroundColor: activeTab === 'guide' ? '#115E59' : '#F8FAFC',
+              alignItems: 'center'
+            }}
+          >
             <Text
-              style={[
-                styles.manualSectionTitle,
-                { color: sec.accent, borderColor: sec.accent }
-              ]}
+              style={{
+                fontSize: 12.5,
+                fontWeight: '800',
+                color: activeTab === 'guide' ? '#FFFFFF' : '#334155'
+              }}
+              numberOfLines={1}
             >
-              {sec.title}
+              {t('manualTabGuide')}
             </Text>
-            <View
-              style={[
-                styles.manualBox,
-                { borderColor: sec.border, backgroundColor: sec.bg }
-              ]}
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => setActiveTab('summary')}
+            style={{
+              flex: 1,
+              maxWidth: 220,
+              paddingVertical: 8,
+              paddingHorizontal: 12,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: activeTab === 'summary' ? '#1E3A8A' : '#CBD5E1',
+              backgroundColor: activeTab === 'summary' ? '#1E3A8A' : '#F8FAFC',
+              alignItems: 'center'
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 12.5,
+                fontWeight: '800',
+                color: activeTab === 'summary' ? '#FFFFFF' : '#334155'
+              }}
+              numberOfLines={1}
             >
-              {sec.items.map((item, idx) => (
-                <Text
-                  key={idx}
-                  style={[
-                    styles.manualText,
-                    idx === sec.items.length - 1 && { marginBottom: 0 }
-                  ]}
+              {t('manualTabSummary')}
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
+
+      {isWeb && activeTab === 'guide' ? (
+        <View style={{ flex: 1, width: '100%', backgroundColor: '#E2E8F0' }}>
+          <View
+            style={{
+              backgroundColor: '#F0FDFA',
+              borderBottomWidth: 1,
+              borderColor: '#99F6E4',
+              paddingVertical: 6,
+              paddingHorizontal: 12,
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center'
+            }}
+          >
+            <Text style={{ fontSize: 11.5, color: '#115E59', fontWeight: '600', textAlign: 'center' }}>
+              💡 {t('manualIframeTip')}
+            </Text>
+          </View>
+
+          <View style={{ flex: 1, width: '100%', minHeight: 420, position: 'relative' }}>
+            {!iframeLoaded && (
+              <View
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  zIndex: 10,
+                  backgroundColor: '#F1F5F9',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  padding: 20,
+                  gap: 12
+                }}
+              >
+                <ActivityIndicator size="large" color="#115E59" />
+                <Text style={{ fontSize: 13.5, fontWeight: '700', color: '#334155', textAlign: 'center' }}>
+                  {t('manualLoading')}
+                </Text>
+                <TouchableOpacity
+                  onPress={handleOpenManualNewTab}
+                  style={{
+                    marginTop: 4,
+                    backgroundColor: '#FFFFFF',
+                    borderWidth: 1,
+                    borderColor: '#115E59',
+                    paddingVertical: 8,
+                    paddingHorizontal: 14,
+                    borderRadius: 8
+                  }}
                 >
-                  -{' '}
+                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#115E59' }}>
+                    {t('manualOpenFallbackBtn')}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {React.createElement('iframe', {
+              title: 'TT-Manager Official User Manual',
+              src: '/manual.html?embed=1',
+              onLoad: () => setIframeLoaded(true),
+              style: {
+                width: '100%',
+                height: '100%',
+                border: 'none',
+                display: 'block',
+                backgroundColor: '#E2E8F0'
+              }
+            })}
+          </View>
+        </View>
+      ) : (
+        <ScrollView contentContainerStyle={styles.manualContent} showsVerticalScrollIndicator={false}>
+          {isWeb ? (
+            <TouchableOpacity
+              onPress={() => setActiveTab('guide')}
+              style={{
+                backgroundColor: '#F0FDFA',
+                borderWidth: 1,
+                borderColor: '#14B8A6',
+                borderRadius: 12,
+                paddingVertical: 12,
+                paddingHorizontal: 14,
+                marginBottom: 18,
+                alignItems: 'center'
+              }}
+            >
+              <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#115E59', textAlign: 'center' }}>
+                {t('manualGoVisualBanner')}
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            <View
+              style={{
+                backgroundColor: '#EFF6FF',
+                borderWidth: 1,
+                borderColor: '#BFDBFE',
+                borderRadius: 10,
+                padding: 12,
+                marginBottom: 16
+              }}
+            >
+              <Text style={{ fontSize: 12.5, color: '#1E3A8A', lineHeight: 19 }}>
+                {t('manualNativeNotice')}
+              </Text>
+            </View>
+          )}
+
+          {sections.map((sec) => (
+            <View key={sec.id} style={styles.manualSection}>
+              <Text
+                style={[
+                  styles.manualSectionTitle,
+                  { color: sec.accent, borderColor: sec.accent }
+                ]}
+              >
+                {sec.title}
+              </Text>
+              <View
+                style={[
+                  styles.manualBox,
+                  { borderColor: sec.border, backgroundColor: sec.bg }
+                ]}
+              >
+                {sec.items.map((item, idx) => (
                   <Text
+                    key={idx}
                     style={[
-                      styles.boldText,
-                      item.headColor ? { color: item.headColor } : null
+                      styles.manualText,
+                      idx === sec.items.length - 1 && { marginBottom: 0 }
                     ]}
                   >
-                    {item.head}
-                  </Text>{' '}
-                  {item.body}
-                </Text>
-              ))}
+                    -{' '}
+                    <Text
+                      style={[
+                        styles.boldText,
+                        item.headColor ? { color: item.headColor } : null
+                      ]}
+                    >
+                      {item.head}
+                    </Text>{' '}
+                    {item.body}
+                  </Text>
+                ))}
+              </View>
             </View>
-          </View>
-        ))}
+          ))}
 
-        <View style={{ marginTop: 20, alignItems: 'center', paddingBottom: 20 }}>
-          <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#1A73E8', textAlign: 'center' }}>
-            {t('manualCreator')}
-          </Text>
-        </View>
-      </ScrollView>
+          <View style={{ marginTop: 20, alignItems: 'center', paddingBottom: 20 }}>
+            <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#1A73E8', textAlign: 'center' }}>
+              {t('manualCreator')}
+            </Text>
+          </View>
+        </ScrollView>
+      )}
     </View>
   );
 }

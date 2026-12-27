@@ -505,5 +505,29 @@ export async function verifyParticipantPin({
     };
   }
 
+  // 5순위 (점수 입력/사전 회원 로그인): 아직 운영자 승인 대기 중인 공용 회원 가입 신청 여부 확인
+  if (!isCertificateMode && db) {
+    try {
+      const mSnap = await getDocs(collection(db, 'player_member_requests'));
+      const pendingMem = mSnap.docs
+        .map((d) => d.data())
+        .find(
+          (r) =>
+            r &&
+            r.status === 'pending' &&
+            matchesPlayerName(r.name, r.realName) &&
+            matchesPin([r.pin])
+        );
+      if (pendingMem) {
+        return {
+          ok: false,
+          reason: 'member_pending',
+          pendingName: pendingMem.name || pendingMem.realName || trimmedName,
+          loadedGlobalPlayers,
+        };
+      }
+    } catch (_) {}
+  }
+
   return { ok: false, reason: 'not_found', loadedGlobalPlayers };
 }
