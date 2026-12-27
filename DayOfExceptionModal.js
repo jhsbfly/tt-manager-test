@@ -615,7 +615,7 @@ export default function DayOfExceptionModal({
                 <Text style={styles.label}>2. 현장 등록자 정보</Text>
                 <TextInput
                   style={styles.input}
-                  placeholder={isTeamEvent ? '신규 팀명 (예: 부여현장팀)' : '선수 성명'}
+                  placeholder={isTeamEvent ? '신규 팀명 (예: 현장1팀)' : '선수 성명'}
                   value={walkInName}
                   onChangeText={setWalkInName}
                 />

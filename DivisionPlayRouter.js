@@ -73,6 +73,7 @@ function IndividualDivisionBridge({
   onToggleMenuCollapsed = null,
   LegacyIndividualLeagueScreen,
   LegacyIndividualBracketScreen,
+  initialFocus = null,
   onBackToHub,
 }) {
   const { t } = useContext(TranslationContext);
@@ -681,9 +682,17 @@ function IndividualDivisionBridge({
       ) : (
         <TournamentContext.Provider value={scopedContextValue}>
           {indStageTab === 'league' && LegacyIndividualLeagueScreen ? (
-            <LegacyIndividualLeagueScreen key={`ind-l-${structureId}`} onBack={onBackToHub} />
+            <LegacyIndividualLeagueScreen
+              key={`ind-l-${structureId}`}
+              initialFocus={initialFocus}
+              onBack={onBackToHub}
+            />
           ) : LegacyIndividualBracketScreen ? (
-            <LegacyIndividualBracketScreen key={`ind-t-${structureId}`} onBack={onBackToHub} />
+            <LegacyIndividualBracketScreen
+              key={`ind-t-${structureId}`}
+              initialFocus={initialFocus}
+              onBack={onBackToHub}
+            />
           ) : (
             <View style={styles.empty}>
               <Text style={styles.emptyText}>개인전 화면을 불러올 수 없습니다.</Text>
@@ -725,6 +734,7 @@ export default function DivisionPlayRouter({
   onGoToMatching = null,
   menuCollapsed = false,
   onToggleMenuCollapsed = null,
+  initialFocus = null,
 }) {
   const tourneyCtx = useContext(TournamentContext) || {};
   const authCtx = useContext(AuthContext) || {};
@@ -741,13 +751,36 @@ export default function DivisionPlayRouter({
     return list.filter((s) => s.isActive !== false);
   }, [tournament?.matchStructures]);
 
-  // 이미 매칭이 확정된 부서를 우선 기본 선택
+  // 이미 매칭이 확정된 부서를 우선 기본 선택 (딥링크 initialFocus 우선 반영)
   const [selectedStructureId, setSelectedStructureId] = useState(() => {
+    if (
+      initialFocus?.structureId &&
+      activeStructures.some((s) => s.structureId === initialFocus.structureId)
+    ) {
+      return initialFocus.structureId;
+    }
     const withAssigned = activeStructures.find(
       (s) => (groupAssignmentsMap?.[s.structureId]?.groups || []).length > 0
     );
     return withAssigned?.structureId || activeStructures[0]?.structureId || null;
   });
+
+  // 참가자 '내 경기 홈'에서 특정 부서·단계·조 클릭 시 해당 화면으로 즉시 포커스 전환
+  useEffect(() => {
+    if (!initialFocus?.ts) return;
+    if (
+      initialFocus.structureId &&
+      activeStructures.some((s) => s.structureId === initialFocus.structureId)
+    ) {
+      setSelectedStructureId(initialFocus.structureId);
+      setForceOpenEmptyInd(false);
+    }
+    if (initialFocus.stage === 'tournament' || initialFocus.stage === 'knockout') {
+      setIndStageTab('tournament');
+    } else if (initialFocus.stage === 'league') {
+      setIndStageTab('league');
+    }
+  }, [initialFocus?.ts, initialFocus?.structureId, initialFocus?.stage, activeStructures]);
 
   const canManageAdmin = Boolean(
     authCtx.isAdmin ||
@@ -759,10 +792,10 @@ export default function DivisionPlayRouter({
 
   if (!isEnhancedTournament) {
     if (initialViewMode === 'bracket' && LegacyIndividualBracketScreen) {
-      return <LegacyIndividualBracketScreen onBack={onBackToHub} />;
+      return <LegacyIndividualBracketScreen initialFocus={initialFocus} onBack={onBackToHub} />;
     }
     return LegacyIndividualLeagueScreen ? (
-      <LegacyIndividualLeagueScreen onBack={onBackToHub} />
+      <LegacyIndividualLeagueScreen initialFocus={initialFocus} onBack={onBackToHub} />
     ) : null;
   }
 
@@ -908,6 +941,7 @@ export default function DivisionPlayRouter({
           externalLastSyncAt={tourneyCtx.lastTourneySyncAt}
           menuCollapsed={menuCollapsed}
           onToggleMenuCollapsed={onToggleMenuCollapsed}
+          initialFocus={initialFocus}
         />
       ) : (
         <IndividualDivisionBridge
@@ -921,6 +955,7 @@ export default function DivisionPlayRouter({
           onToggleMenuCollapsed={onToggleMenuCollapsed}
           LegacyIndividualLeagueScreen={LegacyIndividualLeagueScreen}
           LegacyIndividualBracketScreen={LegacyIndividualBracketScreen}
+          initialFocus={initialFocus}
           onBackToHub={onBackToHub}
         />
       )}

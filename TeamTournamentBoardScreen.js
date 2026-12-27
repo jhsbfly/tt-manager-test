@@ -26,9 +26,11 @@ import {
   showNotice,
   confirmAction,
   getServerNowMs,
+  splitPlayerNameAndGrade,
 } from '../../appUtils';
 import {
   TEAM_MATCH_FORMATS,
+  getShortGradeText,
   generateTeamLeagueMatches,
   generateTeamKnockoutBracket,
   isNextKnockoutRoundStarted,
@@ -148,6 +150,7 @@ export default function TeamTournamentBoardScreen({
   externalLastSyncAt = 0,
   menuCollapsed = false,
   onToggleMenuCollapsed = null,
+  initialFocus = null,
 }) {
   const [activeTab, setActiveTab] = useState(
     structure?.stageMode === 'knockout_only' ? 'knockout' : 'league'
@@ -280,6 +283,29 @@ export default function TeamTournamentBoardScreen({
     }
   }, [userScope.role, userScope.myGroupIds]);
 
+  // 참가자 '내 경기 홈'에서 특정 조·본선 브래킷을 클릭해 진입 시 즉시 포커스 전환
+  useEffect(() => {
+    if (!initialFocus?.ts) return;
+    if (initialFocus.structureId && initialFocus.structureId !== structureId) return;
+    if (initialFocus.stage === 'tournament' || initialFocus.stage === 'knockout') {
+      setActiveTab('knockout');
+      setKoViewMode('bracket');
+      if (initialFocus.koPresetId && koPresets.some((p) => p.id === initialFocus.koPresetId)) {
+        setActiveKoId(initialFocus.koPresetId);
+      } else if (initialFocus.bracketDocId) {
+        const hit = koPresets.find(
+          (p, idx) => getTeamBracketDocId(structureId, p.id, idx === 0) === initialFocus.bracketDocId
+        );
+        if (hit) setActiveKoId(hit.id);
+      }
+    } else if (initialFocus.stage === 'league') {
+      setActiveTab('league');
+      if (initialFocus.groupId && groups.some((g) => g.groupId === initialFocus.groupId)) {
+        setSelectedGroupId(initialFocus.groupId);
+      }
+    }
+  }, [initialFocus?.ts, initialFocus?.structureId, initialFocus?.stage, initialFocus?.groupId, initialFocus?.koPresetId, initialFocus?.bracketDocId, structureId, groups, koPresets]);
+
   const activeSelectedGroup = useMemo(() => {
     if (selectedGroupId === 'ALL') return null;
     return groups.find((g) => g.groupId === selectedGroupId) || groups[0] || null;
@@ -316,6 +342,52 @@ export default function TeamTournamentBoardScreen({
     });
     return map;
   }, [groups]);
+
+  const teamMapByName = useMemo(() => {
+    const map = {};
+    groups.forEach((g) => {
+      (g.entries || []).forEach((team) => {
+        const key = String(team.teamName || team.name || '').trim();
+        if (key && !map[key]) map[key] = team;
+      });
+    });
+    return map;
+  }, [groups]);
+
+  // 팀 소속 선수 이름+부수 목록 반환: "(홍길동5+, 김철수6, 이영희7)"
+  const getTeamMembersParen = useCallback(
+    (teamId, rawTeamName = '') => {
+      const baseName = splitTeamOriginTag(rawTeamName).main;
+      const team = (teamId && teamMap[teamId]) || (baseName && teamMapByName[baseName]) || null;
+      if (!team || !Array.isArray(team.members) || team.members.length === 0) return '';
+      const names = team.members
+        .map((m) => {
+          const rawName = String(m?.name || '');
+          const parsed = splitPlayerNameAndGrade(m?.realName || rawName, m?.grade);
+          const pure = String(m?.realName || parsed.realName || rawName)
+            .replace(/\((?:선수부|선|\d{1,2})[+-]?부?[+-]?(?:·[^)]+)?\)\s*$/g, '')
+            .trim();
+          if (!pure) return '';
+          const resolvedGrade =
+            m?.grade !== null && m?.grade !== undefined && m?.grade !== ''
+              ? m.grade
+              : parsed.grade;
+          const gTxt = getShortGradeText(resolvedGrade);
+          const pm =
+            m?.plusMinus === '+' || m?.plusMinus === '-'
+              ? m.plusMinus
+              : m?.gradePlus === true || rawName.includes('+') || parsed.plusMinus === '+'
+              ? '+'
+              : rawName.includes('-') || parsed.plusMinus === '-'
+              ? '-'
+              : '';
+          return `${pure}${gTxt}${pm}`;
+        })
+        .filter(Boolean);
+      return names.length > 0 ? `(${names.join(', ')})` : '';
+    },
+    [teamMap, teamMapByName]
+  );
 
   // 현재 탭의 단일 문서만 읽어오는 함수 (구독 범위 최소화)
   const fetchCurrentTabOnce = useCallback(async () => {
@@ -997,8 +1069,10 @@ export default function TeamTournamentBoardScreen({
           tableLabel: koTblLabel,
           tableStatus: koTblInfo?.status || '',
           p1Name: aParsed.main || (m.isBye ? '부전승' : '대기'),
+          p1Members: isByeA ? '' : getTeamMembersParen(m.teamAId, m.teamAName),
           p1Sub: aParsed.sub,
           p2Name: bParsed.main || (m.isBye ? '부전승' : '대기'),
+          p2Members: isByeB ? '' : getTeamMembersParen(m.teamBId, m.teamBName),
           p2Sub: bParsed.sub,
           p1Muted: isByeA,
           p2Muted: isByeB,
@@ -1021,14 +1095,20 @@ export default function TeamTournamentBoardScreen({
         };
       }),
     }));
-  }, [bracketRounds, autoLockMinutes, nowMs, userScope, structureId, tableLookupMap, tableBoardHasTwoFloors]);
+  }, [bracketRounds, autoLockMinutes, nowMs, userScope, structureId, tableLookupMap, tableBoardHasTwoFloors, getTeamMembersParen]);
 
-  const teamChampionName = useMemo(() => {
-    if (!Array.isArray(bracketRounds) || bracketRounds.length === 0) return '';
+  const teamChampionInfo = useMemo(() => {
+    if (!Array.isArray(bracketRounds) || bracketRounds.length === 0) {
+      return { name: '', members: '' };
+    }
     const finalM = bracketRounds[bracketRounds.length - 1]?.matches?.[0];
-    if (!finalM?.winnerTeamId) return '';
-    return finalM.winnerTeamId === finalM.teamAId ? finalM.teamAName : finalM.teamBName;
-  }, [bracketRounds]);
+    if (!finalM?.winnerTeamId) return { name: '', members: '' };
+    const name = finalM.winnerTeamId === finalM.teamAId ? finalM.teamAName : finalM.teamBName;
+    const members = getTeamMembersParen(finalM.winnerTeamId, name);
+    return { name, members };
+  }, [bracketRounds, getTeamMembersParen]);
+  const teamChampionName = teamChampionInfo.name;
+  const teamChampionMembers = teamChampionInfo.members;
 
   const teamTourneyTitle = (tournament?.name || tournament?.title || '').trim();
   const teamBracketSize =
@@ -1498,6 +1578,7 @@ export default function TeamTournamentBoardScreen({
                     !row.withdrawn &&
                     structure.stageMode !== 'full_league' &&
                     row.rank <= advancePerGroup;
+                  const rowMembers = getTeamMembersParen(row.teamId, row.teamName);
                   return (
                     <View
                       key={row.teamId}
@@ -1512,9 +1593,13 @@ export default function TeamTournamentBoardScreen({
                           {row.withdrawn ? '-' : row.rank}
                         </Text>
                       </View>
-                      <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center' }}>
-                        <Text style={styles.teamCell} numberOfLines={1}>
-                          {row.teamName}{row.withdrawn ? ' (기권)' : ''}
+                      <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', paddingRight: 4 }}>
+                        <Text style={styles.teamCell} numberOfLines={2}>
+                          {row.teamName}
+                          {rowMembers ? (
+                            <Text style={styles.teamMembersInline}> {rowMembers}</Text>
+                          ) : null}
+                          {row.withdrawn ? ' (기권)' : ''}
                         </Text>
                         {userScope.canManageExceptions && idx > 0 && !row.withdrawn && (
                           <TouchableOpacity
@@ -1631,45 +1716,71 @@ export default function TeamTournamentBoardScreen({
                         </View>
                       )}
 
-                      <TouchableOpacity
-                        style={styles.matchScoreRow}
-                        onPress={() =>
-                          handleOpenMatchModal('league', m, null, null, `${getGroupDisplayName(group)} 예선`)
-                        }
-                      >
-                        <Text
-                          style={[
-                            styles.matchTeam,
-                            m.winnerTeamId === m.teamAId && styles.winnerText,
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {m.teamAName}
-                        </Text>
+                      {(() => {
+                        const membersA = getTeamMembersParen(m.teamAId, m.teamAName);
+                        const membersB = getTeamMembersParen(m.teamBId, m.teamBName);
+                        return (
+                          <TouchableOpacity
+                            style={styles.matchScoreRow}
+                            onPress={() =>
+                              handleOpenMatchModal('league', m, null, null, `${getGroupDisplayName(group)} 예선`)
+                            }
+                          >
+                            <Text
+                              style={[
+                                styles.matchTeam,
+                                m.winnerTeamId === m.teamAId && styles.winnerText,
+                              ]}
+                              numberOfLines={2}
+                            >
+                              {m.teamAName}
+                              {membersA ? (
+                                <Text
+                                  style={[
+                                    styles.matchTeamMembers,
+                                    m.winnerTeamId === m.teamAId && styles.winnerMembersText,
+                                  ]}
+                                >
+                                  {' '}{membersA}
+                                </Text>
+                              ) : null}
+                            </Text>
 
-                        <View style={styles.scorePill}>
-                          <Text style={styles.scorePillText}>
-                            {m.isVoid
-                              ? '무효'
-                              : m.isWalkover
-                              ? `부전승 ${m.teamScoreA}:${m.teamScoreB}`
-                              : m.status === 'pending'
-                              ? 'VS'
-                              : `${m.teamScoreA} : ${m.teamScoreB}`}
-                          </Text>
-                        </View>
+                            <View style={styles.scorePill}>
+                              <Text style={styles.scorePillText}>
+                                {m.isVoid
+                                  ? '무효'
+                                  : m.isWalkover
+                                  ? `부전승 ${m.teamScoreA}:${m.teamScoreB}`
+                                  : m.status === 'pending'
+                                  ? 'VS'
+                                  : `${m.teamScoreA} : ${m.teamScoreB}`}
+                              </Text>
+                            </View>
 
-                        <Text
-                          style={[
-                            styles.matchTeam,
-                            { textAlign: 'right' },
-                            m.winnerTeamId === m.teamBId && styles.winnerText,
-                          ]}
-                          numberOfLines={1}
-                        >
-                          {m.teamBName}
-                        </Text>
-                      </TouchableOpacity>
+                            <Text
+                              style={[
+                                styles.matchTeam,
+                                { textAlign: 'right' },
+                                m.winnerTeamId === m.teamBId && styles.winnerText,
+                              ]}
+                              numberOfLines={2}
+                            >
+                              {m.teamBName}
+                              {membersB ? (
+                                <Text
+                                  style={[
+                                    styles.matchTeamMembers,
+                                    m.winnerTeamId === m.teamBId && styles.winnerMembersText,
+                                  ]}
+                                >
+                                  {' '}{membersB}
+                                </Text>
+                              ) : null}
+                            </Text>
+                          </TouchableOpacity>
+                        );
+                      })()}
                     </View>
                   );
                 })}
@@ -2064,6 +2175,7 @@ export default function TeamTournamentBoardScreen({
                 eventLabel={`${structure?.name || '단체전'} · 본선 ${activeKoPreset.name}`}
                 bracketTitle={`${structure?.name || '단체전'} · ${activeKoPreset.name} (${teamBracketSize}강 대진표)`}
                 championName={teamChampionName}
+                championMembers={teamChampionMembers}
                 captureRef={teamBracketCaptureRef}
               />
 
@@ -2617,7 +2729,8 @@ const styles = StyleSheet.create({
   advancingRow: { backgroundColor: '#F0FDF4' },
   rankBadge: { width: 22, height: 22, lineHeight: 22, textAlign: 'center', borderRadius: 11, backgroundColor: '#E2E8F0', fontSize: 12, fontWeight: '700', color: '#334155', overflow: 'hidden' },
   rankBadgeAdv: { backgroundColor: '#16A34A', color: '#FFF' },
-  teamCell: { flex: 1, fontSize: 13, fontWeight: '700', color: '#1E293B', paddingLeft: 4 },
+  teamCell: { flex: 1, fontSize: 13, fontWeight: '700', color: '#1E293B', paddingLeft: 4, lineHeight: 18 },
+  teamMembersInline: { fontSize: 11.5, fontWeight: '500', color: '#475569' },
   upBtn: { paddingHorizontal: 6, paddingVertical: 2, marginLeft: 4, backgroundColor: '#E2E8F0', borderRadius: 4 },
   upBtnText: { fontSize: 10, color: '#334155' },
   td: { fontSize: 12, color: '#475569', textAlign: 'center' },
@@ -2647,7 +2760,9 @@ const styles = StyleSheet.create({
   miniLockTxt: { fontSize: 11, fontWeight: '700', color: '#1E293B' },
 
   matchScoreRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 10, paddingHorizontal: 10 },
-  matchTeam: { flex: 1, fontSize: 13, fontWeight: '600', color: '#334155' },
+  matchTeam: { flex: 1, fontSize: 13, fontWeight: '700', color: '#1E293B', lineHeight: 18 },
+  matchTeamMembers: { fontSize: 11.5, fontWeight: '500', color: '#64748B' },
+  winnerMembersText: { color: '#2563EB', fontWeight: '600' },
   winnerText: { color: '#1D4ED8', fontWeight: '800' },
   scorePill: { paddingHorizontal: 10, paddingVertical: 4, borderRadius: 12, backgroundColor: '#1E3A8A', marginHorizontal: 8 },
   scorePillText: { color: '#FFF', fontWeight: '800', fontSize: 11.5 },

@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 
 // 단체전 팀명에서 예선 순위 출처 "(5조 1위)" 등을 분리해 깔끔한 보조 태그로 축약
-// 개인전 부수 표기 "김민준(3)" 등은 건드리지 않음
+// 개인전 부수 표기 "홍길동(3)" 등은 건드리지 않음
 export function splitTeamOriginTag(rawName) {
   const s = String(rawName || '').trim();
   if (!s) return { main: '', sub: '' };
@@ -44,6 +44,7 @@ export default function PrecisionBracketBoard({
   eventLabel = '',
   bracketTitle = '',
   championName = '',
+  championMembers = '',
   captureRef = null,
 }) {
   const [zoom, setZoom] = useState(1);
@@ -52,15 +53,26 @@ export default function PrecisionBracketBoard({
   const safeRounds = Array.isArray(rounds) ? rounds : [];
   const firstCount = Math.max(1, safeRounds[0]?.matches?.length || 1);
 
+  const hasMemberMeta = useMemo(
+    () =>
+      Boolean(
+        isTeam &&
+          safeRounds.some((r) =>
+            (r?.matches || []).some((m) => Boolean(m?.p1Members || m?.p2Members))
+          )
+      ),
+    [isTeam, safeRounds]
+  );
+
   const metrics = useMemo(() => {
-    const cardW = Math.round((isTeam ? 202 : 174) * zoom);
-    const cardH = Math.round(70 * zoom);
-    const baseSlotH = Math.round(92 * zoom);
+    const cardW = Math.round((isTeam ? (hasMemberMeta ? 252 : 202) : 174) * zoom);
+    const cardH = Math.round((hasMemberMeta ? 98 : 70) * zoom);
+    const baseSlotH = Math.round((hasMemberMeta ? 118 : 92) * zoom);
     const connW = Math.round(44 * zoom);
     const colStride = cardW + connW;
     const totalBodyH = firstCount * baseSlotH;
     const championGap = championName ? Math.round(30 * zoom) : 0;
-    const championW = championName ? Math.round(156 * zoom) : 0;
+    const championW = championName ? Math.round((hasMemberMeta ? 204 : 156) * zoom) : 0;
     const totalBoardW =
       safeRounds.length * cardW +
       Math.max(0, safeRounds.length - 1) * connW +
@@ -78,13 +90,14 @@ export default function PrecisionBracketBoard({
       championW,
       totalBoardW,
       fontMain: Math.max(10, Math.round(12.5 * zoom)),
+      fontMembers: Math.max(9, Math.round(10.5 * zoom)),
       fontSub: Math.max(8.5, Math.round(9.5 * zoom)),
       fontScore: Math.max(10, Math.round(12 * zoom)),
       fontLock: Math.max(8, Math.round(8.5 * zoom)),
       padH: Math.max(6, Math.round(9 * zoom)),
       radius: Math.max(7, Math.round(10 * zoom)),
     };
-  }, [isTeam, zoom, firstCount, safeRounds.length, championName]);
+  }, [isTeam, hasMemberMeta, zoom, firstCount, safeRounds.length, championName]);
 
   const handleJumpToRound = (rIdx) => {
     const targetX = Math.max(0, rIdx * metrics.colStride - 12);
@@ -408,6 +421,20 @@ export default function PrecisionBracketBoard({
                     >
                       {splitTeamOriginTag(championName).main}
                     </Text>
+                    {Boolean(championMembers) && (
+                      <Text
+                        numberOfLines={2}
+                        style={{
+                          fontSize: Math.max(9, Math.round(10.5 * zoom)),
+                          fontWeight: '600',
+                          color: '#92400E',
+                          textAlign: 'center',
+                          marginTop: 2,
+                        }}
+                      >
+                        {championMembers}
+                      </Text>
+                    )}
                   </View>
                 </>
               )}
@@ -437,52 +464,69 @@ export default function PrecisionBracketBoard({
                     ? '🔒'
                     : '';
 
-                  const renderSlot = (name, sub, score, isWin, isMuted) => (
+                  const renderSlot = (name, members, sub, score, isWin, isMuted) => (
                     <View
                       style={[
                         styles.slotRow,
                         {
                           paddingHorizontal: metrics.padH,
+                          paddingVertical: hasMemberMeta ? Math.max(3, Math.round(4 * zoom)) : 0,
                           backgroundColor: isWin ? themeColor : '#FFFFFF',
                         },
                       ]}
                     >
-                      <View style={styles.slotNameWrap}>
-                        <Text
-                          numberOfLines={1}
-                          style={[
-                            styles.slotName,
-                            {
-                              fontSize: metrics.fontMain,
-                              color: isWin ? '#FFFFFF' : isMuted ? '#94A3B8' : '#0F172A',
-                              fontWeight: isWin ? '800' : '600',
-                            },
-                          ]}
-                        >
-                          {name}
-                        </Text>
-                        {Boolean(sub) && (
-                          <View
+                      <View style={styles.slotContentCol}>
+                        <View style={styles.slotNameWrap}>
+                          <Text
+                            numberOfLines={1}
                             style={[
-                              styles.originTag,
-                              isWin
-                                ? { backgroundColor: 'rgba(255,255,255,0.22)' }
-                                : { backgroundColor: '#F1F5F9' },
+                              styles.slotName,
+                              {
+                                fontSize: metrics.fontMain,
+                                color: isWin ? '#FFFFFF' : isMuted ? '#94A3B8' : '#0F172A',
+                                fontWeight: isWin ? '800' : '600',
+                              },
                             ]}
                           >
-                            <Text
-                              numberOfLines={1}
+                            {name}
+                          </Text>
+                          {Boolean(sub) && (
+                            <View
                               style={[
-                                styles.originTagTxt,
-                                {
-                                  fontSize: metrics.fontSub,
-                                  color: isWin ? '#FFFFFF' : '#64748B',
-                                },
+                                styles.originTag,
+                                isWin
+                                  ? { backgroundColor: 'rgba(255,255,255,0.22)' }
+                                  : { backgroundColor: '#F1F5F9' },
                               ]}
                             >
-                              {sub}
-                            </Text>
-                          </View>
+                              <Text
+                                numberOfLines={1}
+                                style={[
+                                  styles.originTagTxt,
+                                  {
+                                    fontSize: metrics.fontSub,
+                                    color: isWin ? '#FFFFFF' : '#64748B',
+                                  },
+                                ]}
+                              >
+                                {sub}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
+                        {Boolean(members) && (
+                          <Text
+                            numberOfLines={1}
+                            style={[
+                              styles.slotMembers,
+                              {
+                                fontSize: metrics.fontMembers,
+                                color: isWin ? 'rgba(255,255,255,0.92)' : '#475569',
+                              },
+                            ]}
+                          >
+                            {members}
+                          </Text>
                         )}
                       </View>
                       {showScores && !isMuted && (
@@ -596,9 +640,9 @@ export default function PrecisionBracketBoard({
                         </View>
                       )}
 
-                      {renderSlot(m.p1Name, m.p1Sub, m.s1, p1Win, m.p1Muted)}
+                      {renderSlot(m.p1Name, m.p1Members, m.p1Sub, m.s1, p1Win, m.p1Muted)}
                       <View style={styles.slotDivider} />
-                      {renderSlot(m.p2Name, m.p2Sub, m.s2, p2Win, m.p2Muted)}
+                      {renderSlot(m.p2Name, m.p2Members, m.p2Sub, m.s2, p2Win, m.p2Muted)}
                     </TouchableOpacity>
                   );
                 });
@@ -726,8 +770,13 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     gap: 6,
   },
-  slotNameWrap: {
+  slotContentCol: {
     flex: 1,
+    minWidth: 0,
+    justifyContent: 'center',
+    gap: 2,
+  },
+  slotNameWrap: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
@@ -735,6 +784,10 @@ const styles = StyleSheet.create({
   },
   slotName: {
     flexShrink: 1,
+  },
+  slotMembers: {
+    fontWeight: '500',
+    maxWidth: '100%',
   },
   originTag: {
     paddingHorizontal: 5,

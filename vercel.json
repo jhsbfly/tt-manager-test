@@ -2,22 +2,13 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
-      "source": "/((?!manual\\.html).*)",
+      "source": "/(.*)",
       "destination": "/index.html"
     }
   ],
   "headers": [
     {
       "source": "/index.html",
-      "headers": [
-        {
-          "key": "Cache-Control",
-          "value": "no-cache, no-store, must-revalidate"
-        }
-      ]
-    },
-    {
-      "source": "/manual.html",
       "headers": [
         {
           "key": "Cache-Control",

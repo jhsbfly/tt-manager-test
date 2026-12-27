@@ -10,8 +10,7 @@ import {
   Modal,
   Alert,
   Platform,
-  Keyboard,
-  ActivityIndicator
+  Keyboard
 } from 'react-native';
 import * as MediaLibrary from 'expo-media-library';
 import { db } from './firebaseConfig';
@@ -377,280 +376,64 @@ export function ManualScreen({ setScreen, onBack, goBack }) {
   const { t, lang, locale } = useContext(TranslationContext);
   const currentLocale = (locale || lang) === 'en' ? 'en' : 'ko';
   const sections = MANUAL_SECTIONS_DATA[currentLocale] || MANUAL_SECTIONS_DATA.ko;
-  const isWeb = Platform.OS === 'web';
-
-  // A안 하이브리드: 웹(한국어) 기본 진입은 공식 그림 설명서(Ch.1~11), 영문/네이티브는 간단 요약
-  const [activeTab, setActiveTab] = useState(() =>
-    isWeb && currentLocale === 'ko' ? 'guide' : 'summary'
-  );
-  const [iframeLoaded, setIframeLoaded] = useState(false);
-
-  const handleOpenManualNewTab = useCallback(() => {
-    if (!isWeb || typeof window === 'undefined') return;
-    try {
-      const opened = window.open('/manual.html', '_blank', 'noopener,noreferrer');
-      if (!opened) {
-        window.location.href = '/manual.html';
-      }
-    } catch (_) {
-      window.location.href = '/manual.html';
-    }
-  }, [isWeb]);
 
   return (
     <View style={styles.screenContainer}>
       <View style={styles.header}>
-        <TouchableOpacity onPress={handleBack} style={{ minWidth: 64 }}>
+        <TouchableOpacity onPress={handleBack}>
           <Text style={styles.backBtn}>{t('backToMain')}</Text>
         </TouchableOpacity>
-        <Text style={styles.headerTitle} numberOfLines={1}>
-          {t('manualTitle')}
-        </Text>
-        {isWeb ? (
-          <TouchableOpacity
-            onPress={handleOpenManualNewTab}
-            style={{
-              backgroundColor: '#115E59',
-              paddingVertical: 6,
-              paddingHorizontal: 10,
-              borderRadius: 8
-            }}
-          >
-            <Text style={{ color: '#FFFFFF', fontSize: 11.5, fontWeight: '800' }}>
-              {t('manualOpenNewTab')}
-            </Text>
-          </TouchableOpacity>
-        ) : (
-          <View style={{ width: 64 }} />
-        )}
+        <Text style={styles.headerTitle}>{t('manualTitle')}</Text>
+        <View style={{ width: 50 }} />
       </View>
 
-      {/* 하이브리드 탭 전환 바 (공식 그림 설명서 | 간단 요약) */}
-      {isWeb && (
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 8,
-            paddingHorizontal: 12,
-            paddingVertical: 8,
-            backgroundColor: '#FFFFFF',
-            borderBottomWidth: 1,
-            borderColor: '#E2E8F0'
-          }}
-        >
-          <TouchableOpacity
-            onPress={() => setActiveTab('guide')}
-            style={{
-              flex: 1,
-              maxWidth: 320,
-              paddingVertical: 8,
-              paddingHorizontal: 12,
-              borderRadius: 10,
-              borderWidth: 1,
-              borderColor: activeTab === 'guide' ? '#115E59' : '#CBD5E1',
-              backgroundColor: activeTab === 'guide' ? '#115E59' : '#F8FAFC',
-              alignItems: 'center'
-            }}
-          >
+      <ScrollView contentContainerStyle={styles.manualContent} showsVerticalScrollIndicator={false}>
+        {sections.map((sec) => (
+          <View key={sec.id} style={styles.manualSection}>
             <Text
-              style={{
-                fontSize: 12.5,
-                fontWeight: '800',
-                color: activeTab === 'guide' ? '#FFFFFF' : '#334155'
-              }}
-              numberOfLines={1}
+              style={[
+                styles.manualSectionTitle,
+                { color: sec.accent, borderColor: sec.accent }
+              ]}
             >
-              {t('manualTabGuide')}
+              {sec.title}
             </Text>
-          </TouchableOpacity>
-
-          <TouchableOpacity
-            onPress={() => setActiveTab('summary')}
-            style={{
-              flex: 1,
-              maxWidth: 220,
-              paddingVertical: 8,
-              paddingHorizontal: 12,
-              borderRadius: 10,
-              borderWidth: 1,
-              borderColor: activeTab === 'summary' ? '#1E3A8A' : '#CBD5E1',
-              backgroundColor: activeTab === 'summary' ? '#1E3A8A' : '#F8FAFC',
-              alignItems: 'center'
-            }}
-          >
-            <Text
-              style={{
-                fontSize: 12.5,
-                fontWeight: '800',
-                color: activeTab === 'summary' ? '#FFFFFF' : '#334155'
-              }}
-              numberOfLines={1}
-            >
-              {t('manualTabSummary')}
-            </Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {isWeb && activeTab === 'guide' ? (
-        <View style={{ flex: 1, width: '100%', backgroundColor: '#E2E8F0' }}>
-          <View
-            style={{
-              backgroundColor: '#F0FDFA',
-              borderBottomWidth: 1,
-              borderColor: '#99F6E4',
-              paddingVertical: 6,
-              paddingHorizontal: 12,
-              flexDirection: 'row',
-              alignItems: 'center',
-              justifyContent: 'center'
-            }}
-          >
-            <Text style={{ fontSize: 11.5, color: '#115E59', fontWeight: '600', textAlign: 'center' }}>
-              💡 {t('manualIframeTip')}
-            </Text>
-          </View>
-
-          <View style={{ flex: 1, width: '100%', minHeight: 420, position: 'relative' }}>
-            {!iframeLoaded && (
-              <View
-                style={{
-                  position: 'absolute',
-                  top: 0,
-                  left: 0,
-                  right: 0,
-                  bottom: 0,
-                  zIndex: 10,
-                  backgroundColor: '#F1F5F9',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  padding: 20,
-                  gap: 12
-                }}
-              >
-                <ActivityIndicator size="large" color="#115E59" />
-                <Text style={{ fontSize: 13.5, fontWeight: '700', color: '#334155', textAlign: 'center' }}>
-                  {t('manualLoading')}
-                </Text>
-                <TouchableOpacity
-                  onPress={handleOpenManualNewTab}
-                  style={{
-                    marginTop: 4,
-                    backgroundColor: '#FFFFFF',
-                    borderWidth: 1,
-                    borderColor: '#115E59',
-                    paddingVertical: 8,
-                    paddingHorizontal: 14,
-                    borderRadius: 8
-                  }}
-                >
-                  <Text style={{ fontSize: 12.5, fontWeight: '700', color: '#115E59' }}>
-                    {t('manualOpenFallbackBtn')}
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            )}
-
-            {React.createElement('iframe', {
-              title: 'TT-Manager Official User Manual',
-              src: '/manual.html?embed=1',
-              onLoad: () => setIframeLoaded(true),
-              style: {
-                width: '100%',
-                height: '100%',
-                border: 'none',
-                display: 'block',
-                backgroundColor: '#E2E8F0'
-              }
-            })}
-          </View>
-        </View>
-      ) : (
-        <ScrollView contentContainerStyle={styles.manualContent} showsVerticalScrollIndicator={false}>
-          {isWeb ? (
-            <TouchableOpacity
-              onPress={() => setActiveTab('guide')}
-              style={{
-                backgroundColor: '#F0FDFA',
-                borderWidth: 1,
-                borderColor: '#14B8A6',
-                borderRadius: 12,
-                paddingVertical: 12,
-                paddingHorizontal: 14,
-                marginBottom: 18,
-                alignItems: 'center'
-              }}
-            >
-              <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#115E59', textAlign: 'center' }}>
-                {t('manualGoVisualBanner')}
-              </Text>
-            </TouchableOpacity>
-          ) : (
             <View
-              style={{
-                backgroundColor: '#EFF6FF',
-                borderWidth: 1,
-                borderColor: '#BFDBFE',
-                borderRadius: 10,
-                padding: 12,
-                marginBottom: 16
-              }}
+              style={[
+                styles.manualBox,
+                { borderColor: sec.border, backgroundColor: sec.bg }
+              ]}
             >
-              <Text style={{ fontSize: 12.5, color: '#1E3A8A', lineHeight: 19 }}>
-                {t('manualNativeNotice')}
-              </Text>
-            </View>
-          )}
-
-          {sections.map((sec) => (
-            <View key={sec.id} style={styles.manualSection}>
-              <Text
-                style={[
-                  styles.manualSectionTitle,
-                  { color: sec.accent, borderColor: sec.accent }
-                ]}
-              >
-                {sec.title}
-              </Text>
-              <View
-                style={[
-                  styles.manualBox,
-                  { borderColor: sec.border, backgroundColor: sec.bg }
-                ]}
-              >
-                {sec.items.map((item, idx) => (
+              {sec.items.map((item, idx) => (
+                <Text
+                  key={idx}
+                  style={[
+                    styles.manualText,
+                    idx === sec.items.length - 1 && { marginBottom: 0 }
+                  ]}
+                >
+                  -{' '}
                   <Text
-                    key={idx}
                     style={[
-                      styles.manualText,
-                      idx === sec.items.length - 1 && { marginBottom: 0 }
+                      styles.boldText,
+                      item.headColor ? { color: item.headColor } : null
                     ]}
                   >
-                    -{' '}
-                    <Text
-                      style={[
-                        styles.boldText,
-                        item.headColor ? { color: item.headColor } : null
-                      ]}
-                    >
-                      {item.head}
-                    </Text>{' '}
-                    {item.body}
-                  </Text>
-                ))}
-              </View>
+                    {item.head}
+                  </Text>{' '}
+                  {item.body}
+                </Text>
+              ))}
             </View>
-          ))}
-
-          <View style={{ marginTop: 20, alignItems: 'center', paddingBottom: 20 }}>
-            <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#1A73E8', textAlign: 'center' }}>
-              {t('manualCreator')}
-            </Text>
           </View>
-        </ScrollView>
-      )}
+        ))}
+
+        <View style={{ marginTop: 20, alignItems: 'center', paddingBottom: 20 }}>
+          <Text style={{ fontSize: 14, fontWeight: 'bold', color: '#1A73E8', textAlign: 'center' }}>
+            {t('manualCreator')}
+          </Text>
+        </View>
+      </ScrollView>
     </View>
   );
 }
@@ -676,6 +459,8 @@ export function PlayerManagerScreen(props) {
   const setGlobalClubs = props.setGlobalClubs ?? props.onUpdateClubs ?? tourneyCtx.setGlobalClubs;
   const onRenameGlobalPlayer = props.onRenameGlobalPlayer ?? tourneyCtx.onRenameGlobalPlayer;
   const onBack = props.onBack ?? props.goBack;
+  const pendingMemberCount = Number(props.pendingMemberCount || 0);
+  const onOpenMemberApprovals = props.onOpenMemberApprovals || null;
 
   // 기존 선수 데이터 정규화 ({ name, club, teamName, detailRating, note })
   const normalizedPlayers = useMemo(() => {
@@ -1578,6 +1363,57 @@ export function PlayerManagerScreen(props) {
             );
           })}
         </ScrollView>
+
+        {/* 운영자 전용: 공용 회원(선수) 가입 승인 대기 바로가기 배너 */}
+        {canManage && onOpenMemberApprovals && (
+          <TouchableOpacity
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              backgroundColor: pendingMemberCount > 0 ? '#FFFBEB' : '#F8FAFC',
+              borderWidth: 1,
+              borderColor: pendingMemberCount > 0 ? '#F59E0B' : '#CBD5E1',
+              borderRadius: 12,
+              paddingVertical: 10,
+              paddingHorizontal: 14,
+              marginBottom: 12,
+              gap: 8
+            }}
+            onPress={onOpenMemberApprovals}
+          >
+            <View style={{ flex: 1 }}>
+              <Text
+                style={{
+                  fontSize: 13.5,
+                  fontWeight: '800',
+                  color: pendingMemberCount > 0 ? '#B45309' : '#334155'
+                }}
+              >
+                {pendingMemberCount > 0
+                  ? `⏳ 공용 회원(선수) 가입 승인 대기 ${pendingMemberCount}명`
+                  : '✍️ 공용 회원(선수) 사전 등록 신청 · 승인 관리'}
+              </Text>
+              <Text style={{ fontSize: 11.5, color: '#64748B', marginTop: 2 }}>
+                {pendingMemberCount > 0
+                  ? '승인하면 공용 선수 DB에 즉시 등록되어 모든 대회 신청·PIN 로그인이 가능합니다.'
+                  : '메인 화면의 회원 등록 신청 내역을 확인하고 승인·관리합니다.'}
+              </Text>
+            </View>
+            <View
+              style={{
+                backgroundColor: pendingMemberCount > 0 ? '#D97706' : '#2563EB',
+                paddingHorizontal: 11,
+                paddingVertical: 6,
+                borderRadius: 8
+              }}
+            >
+              <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>
+                {pendingMemberCount > 0 ? '승인하러 가기 →' : '열기 →'}
+              </Text>
+            </View>
+          </TouchableOpacity>
+        )}
 
         {/* 운영자 전용 상단 액션 바: [+ 새 선수 등록] + [일괄 추가] + [선택 삭제] */}
         {canManage && (

@@ -1073,6 +1073,7 @@ export function TournamentOverviewScreen({
   tournament,
   pendingCount: externalPendingCount = undefined,
   onUpdateTournamentInfo,
+  onOpenInviteModal = null,
   onSelectTab,
   onBackToList
 }) {
@@ -1378,21 +1379,38 @@ export function TournamentOverviewScreen({
               </View>
             </View>
 
-            {isAdmin && !isClosed && (
-              <TouchableOpacity
-                style={{
-                  backgroundColor: '#2563EB',
-                  paddingVertical: 9,
-                  paddingHorizontal: 14,
-                  borderRadius: 10
-                }}
-                onPress={() => setEditModalVisible(true)}
-              >
-                <Text style={{ color: '#FFFFFF', fontSize: 12.5, fontWeight: '800' }}>
-                  {t('overviewEditBtn')}
-                </Text>
-              </TouchableOpacity>
-            )}
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              {onOpenInviteModal && !isClosed && (
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#0F766E',
+                    paddingVertical: 9,
+                    paddingHorizontal: 13,
+                    borderRadius: 10
+                  }}
+                  onPress={() => onOpenInviteModal(tournament)}
+                >
+                  <Text style={{ color: '#FFFFFF', fontSize: 12.5, fontWeight: '800' }}>
+                    📤 초대장 · 링크 공유
+                  </Text>
+                </TouchableOpacity>
+              )}
+              {isAdmin && !isClosed && (
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#2563EB',
+                    paddingVertical: 9,
+                    paddingHorizontal: 14,
+                    borderRadius: 10
+                  }}
+                  onPress={() => setEditModalVisible(true)}
+                >
+                  <Text style={{ color: '#FFFFFF', fontSize: 12.5, fontWeight: '800' }}>
+                    {t('overviewEditBtn')}
+                  </Text>
+                </TouchableOpacity>
+              )}
+            </View>
           </View>
         </View>
 
@@ -1634,6 +1652,14 @@ export function TournamentOverviewScreen({
           >
             <Text style={[styles.genBtnText, { fontSize: 14 }]}>{t('quickPlayBtn')}</Text>
           </TouchableOpacity>
+          {onOpenInviteModal && !isClosed && (
+            <TouchableOpacity
+              style={[styles.genBtn, { flex: 1, minWidth: 150, backgroundColor: '#0F766E', paddingVertical: 14 }]}
+              onPress={() => onOpenInviteModal(tournament)}
+            >
+              <Text style={[styles.genBtnText, { fontSize: 14 }]}>📤 초대장 · 신청 링크 공유</Text>
+            </TouchableOpacity>
+          )}
           {Boolean(tournament?.enableTableBoard || details.enableTableBoard) && (
             <TouchableOpacity
               style={[styles.genBtn, { flex: 1, minWidth: 150, backgroundColor: '#0F172A', paddingVertical: 14 }]}

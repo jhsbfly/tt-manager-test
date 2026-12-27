@@ -97,9 +97,23 @@ import MatchAssignmentScreen from './src/team/MatchAssignmentScreen';
 import MatchKnockoutSetupScreen from './src/team/MatchKnockoutSetupScreen';
 import DivisionPlayRouter from './src/team/DivisionPlayRouter';
 import ParticipantHomeScreen from './src/team/ParticipantHomeScreen';
+import MemberRegistrationScreen from './src/team/MemberRegistrationScreen';
 import TableBoardScreen from './src/team/TableBoardScreen';
 import { syncPlayerGradeCorrectionAcrossTournament } from './src/team/gradeCorrectionUtils';
 import { verifyParticipantPin } from './src/team/participantAuthUtils';
+import {
+  getInitialDeepLinkLaunch,
+  clearDeepLinkQueryOnWeb,
+  loadNoticePrefs,
+  saveNoticePrefs,
+  loadSeenTournamentIds,
+  saveSeenTournamentIds,
+  filterVisibleNoticeTournaments
+} from './src/team/tournamentNoticeUtils';
+import {
+  TournamentInviteShareModal,
+  TournamentNoticeCenterModal
+} from './src/team/TournamentNoticeModals';
 import {
   notifyTableBoardMatchFinished,
   makeLegacyIndLeagueMatchKey,
@@ -201,8 +215,8 @@ export default function App() {
   const [globalPlayers, setGlobalPlayersState] = useState([]);
   const [globalClubs, setGlobalClubsState] = useState([]);
 
-  // 전광판 전용 새 창 진입 파라미터 (?scoreboard=1&tid=...&floor=...)
-  const initialScoreboardLaunch = useMemo(() => getInitialScoreboardLaunch(), []);
+  // URL 딥링크 / 전광판 새 창 진입 파라미터 (?scoreboard=1&tid=... 또는 ?tid=...&tab=registration)
+  const initialScoreboardLaunch = useMemo(() => getInitialDeepLinkLaunch(), []);
   const [standaloneScoreboard, setStandaloneScoreboard] = useState(
     initialScoreboardLaunch.isStandalone
   );
@@ -216,20 +230,36 @@ export default function App() {
   // 4. 전체 대회 목록 및 화면 라우팅 상태
   const [tournaments, setTournaments] = useState([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState(
-    initialScoreboardLaunch.isStandalone ? initialScoreboardLaunch.tournamentId : null
+    initialScoreboardLaunch.tournamentId || null
   );
 
-  // 로비 서브 화면: 'lobby' | 'playerDb' | 'manual' | 'createEnhanced'
+  // 로비 서브 화면: 'lobby' | 'playerDb' | 'memberReg' | 'manual' | 'createEnhanced'
   const [lobbyScreen, setLobbyScreen] = useState('lobby');
+  const [memberRegInitialTab, setMemberRegInitialTab] = useState('apply');
+  const [pendingMemberCount, setPendingMemberCount] = useState(0);
   // 로비 대회 목록 필터: 'all' | 'active' | 'closed' + 검색어 + 종료 대회 섹션 접기 토글
   const [lobbyFilter, setLobbyFilter] = useState('all');
   const [lobbySearch, setLobbySearch] = useState('');
   const [closedSectionCollapsed, setClosedSectionCollapsed] = useState(false);
 
-  // 대회 내부 상단 메뉴 탭: 'overview' | 'registration' | 'operation' | 'bracketOverview' | 'play' | 'results'
+  // 대회 내부 상단 메뉴 탭: 'myHome' | 'overview' | 'registration' | 'operation' | 'bracketOverview' | 'play' | 'results'
   const [activeTourneyTab, setActiveTourneyTab] = useState(
-    initialScoreboardLaunch.isStandalone ? 'tableBoard' : 'overview'
+    initialScoreboardLaunch.isStandalone
+      ? 'tableBoard'
+      : initialScoreboardLaunch.isDeepLink
+      ? initialScoreboardLaunch.initialTab || 'registration'
+      : 'overview'
   );
+
+  // v14.3 앱 내 새 대회 알림함 & 원클릭 초대장 공유 모달 상태
+  const [noticePrefs, setNoticePrefs] = useState(() => loadNoticePrefs());
+  const [seenTourneyIds, setSeenTourneyIds] = useState(() => loadSeenTournamentIds());
+  const [noticeCenterVisible, setNoticeCenterVisible] = useState(false);
+  const [inviteModalState, setInviteModalState] = useState({
+    visible: false,
+    tournament: null,
+    justCreated: false
+  });
 
   // '대회보기(play)' 내부 화면: 'hub' | 'teamDivision' | 'league' | 'tournament' | 'playerDb' | 'manual'
   const [playSubView, setPlaySubView] = useState('hub');
@@ -263,6 +293,71 @@ export default function App() {
       setSaveToast((cur) => (cur && cur.text === text ? null : cur));
     }, 2200);
   }, []);
+
+  // 로그인한 선수의 공용 DB 소속 동호회 조회 (알림함 '내 동호회만' 필터 연동)
+  const myPlayerClub = useMemo(() => {
+    if (!playerScorer?.name) return '';
+    const pure = stripGradeSuffix(playerScorer.realName || playerScorer.name);
+    const norm = normalizeName(playerScorer.name);
+    const hit = (globalPlayers || []).find((p) => {
+      const p1 = stripGradeSuffix(p.realName || p.name || '');
+      const n1 = normalizeName(p.name || '');
+      return Boolean((pure && p1 && pure === p1) || (norm && n1 && norm === n1));
+    });
+    const c = hit?.club || '';
+    return c && c !== DEFAULT_CLUB_KEY && c !== '기본동호회' && c !== '기본클럽' ? c : '';
+  }, [playerScorer, globalPlayers]);
+
+  const noticeTournaments = useMemo(
+    () => filterVisibleNoticeTournaments(tournaments, noticePrefs, myPlayerClub),
+    [tournaments, noticePrefs, myPlayerClub]
+  );
+
+  const unreadNoticeTournaments = useMemo(() => {
+    const seenSet = new Set(seenTourneyIds || []);
+    return noticeTournaments.filter((item) => !seenSet.has(item.id));
+  }, [noticeTournaments, seenTourneyIds]);
+
+  const handleUpdateNoticePrefs = useCallback((nextPrefs) => {
+    setNoticePrefs(nextPrefs);
+    saveNoticePrefs(nextPrefs);
+  }, []);
+
+  const handleMarkTournamentSeen = useCallback((tid) => {
+    if (!tid) return;
+    setSeenTourneyIds((prev) => {
+      if (prev.includes(tid)) return prev;
+      const next = [...prev, tid];
+      saveSeenTournamentIds(next);
+      return next;
+    });
+  }, []);
+
+  const handleMarkAllNoticesSeen = useCallback(() => {
+    const allIds = noticeTournaments.map((item) => item.id).filter(Boolean);
+    if (allIds.length === 0) return;
+    setSeenTourneyIds((prev) => {
+      const next = Array.from(new Set([...prev, ...allIds]));
+      saveSeenTournamentIds(next);
+      return next;
+    });
+  }, [noticeTournaments]);
+
+  const handleOpenInviteModal = useCallback((tourneyObj, justCreated = false) => {
+    if (!tourneyObj) return;
+    setInviteModalState({
+      visible: true,
+      tournament: tourneyObj,
+      justCreated: Boolean(justCreated)
+    });
+  }, []);
+
+  // 대회를 열면 자동으로 해당 대회 알림 읽음 처리
+  useEffect(() => {
+    if (selectedTournamentId) {
+      handleMarkTournamentSeen(selectedTournamentId);
+    }
+  }, [selectedTournamentId, handleMarkTournamentSeen]);
 
   // 새 대회 개설 모달
   const [createTourneyModalVisible, setCreateTourneyModalVisible] = useState(false);
@@ -390,6 +485,7 @@ export default function App() {
     if (!needsLivePlayerDb) {
       const needsOneTimeLookup =
         standaloneScoreboard ||
+        lobbyScreen === 'memberReg' ||
         activeTourneyTab === 'tableBoard' ||
         loginModalVisible ||
         isPlayerScorer;
@@ -427,7 +523,24 @@ export default function App() {
       }
     );
     return () => unsub();
-  }, [needsLivePlayerDb, loginModalVisible, isPlayerScorer, standaloneScoreboard, activeTourneyTab]);
+  }, [needsLivePlayerDb, loginModalVisible, isPlayerScorer, standaloneScoreboard, activeTourneyTab, lobbyScreen]);
+
+  // 운영자 전용: 공용 회원 가입 승인 대기 건수 구독 (로비 · 선수 DB 배지 표시용)
+  useEffect(() => {
+    if (!isAdmin || standaloneScoreboard) {
+      setPendingMemberCount(0);
+      return;
+    }
+    const unsub = onSnapshot(
+      collection(db, 'player_member_requests'),
+      (snap) => {
+        const cnt = snap.docs.filter((d) => d.data()?.status === 'pending').length;
+        setPendingMemberCount(cnt);
+      },
+      () => setPendingMemberCount(0)
+    );
+    return () => unsub();
+  }, [isAdmin, standaloneScoreboard]);
 
   const saveGlobalPlayers = useCallback(
     async (nextPlayersOrUpdater) => {
@@ -1835,6 +1948,12 @@ export default function App() {
         showNotice(t('inputCheckTitle'), t('gradeDecimalErr'));
       } else if (res.reason === 'invalid_input') {
         showNotice(t('inputCheckTitle'), t('playerLoginEnterBoth'));
+      } else if (res.reason === 'member_pending') {
+        showNotice(
+          '회원 승인 대기 안내',
+          `[${res.pendingName || playerLoginName.trim()}] 님의 공용 선수 DB 회원 등록 신청이 운영자 승인 대기 중입니다.
+운영자 승인 완료 후 바로 로그인하실 수 있습니다.`
+        );
       } else if (res.reason === 'pending') {
         showNotice(t('notice'), t('playerLoginPendingMsg', { name: res.pendingName || playerLoginName.trim() }));
       } else if (res.reason === 'self_score_disabled') {
@@ -1933,17 +2052,22 @@ export default function App() {
     }
 
     if (targetTourneyId) {
+      setLobbyScreen('lobby');
       setSelectedTournamentId(targetTourneyId);
       setActiveTourneyTab('myHome');
       setPlaySubView('hub');
       setPlayFocusTarget(null);
+      showSaveToast(
+        identity.scope === 'all'
+          ? `✍️ ${identity.name} 님 — 지정 진행자 모드로 연결되었습니다.`
+          : `🎯 ${identity.name} 님 — 내 경기 현황으로 이동했습니다.`
+      );
+    } else {
+      setLobbyScreen('lobby');
+      showSaveToast(
+        `🎯 ${identity.name} 님 — 회원 로그인 완료 (새 대회가 개설되면 바로 참가 신청할 수 있습니다)`
+      );
     }
-
-    showSaveToast(
-      identity.scope === 'all'
-        ? `✍️ ${identity.name} 님 — 지정 진행자 모드로 연결되었습니다.`
-        : `🎯 ${identity.name} 님 — 내 경기 현황으로 이동했습니다.`
-    );
   };
   const handlePlayerScorerLogout = useCallback(() => {
     setPlayerScorer(null);
@@ -2435,8 +2559,29 @@ export default function App() {
             </View>
           </View>
 
-          {/* 우측: 로그인 · 권한 관리 액션 버튼 */}
+          {/* 우측: 알림함 · 로그인 · 권한 관리 액션 버튼 */}
           <View style={styles.headerActionGroup}>
+            <TouchableOpacity
+              style={[
+                styles.headerActionBtn,
+                unreadNoticeTournaments.length > 0
+                  ? { backgroundColor: '#FEF3C7', borderColor: '#F59E0B' }
+                  : { backgroundColor: '#F8FAFC', borderColor: '#CBD5E1' }
+              ]}
+              onPress={() => setNoticeCenterVisible(true)}
+            >
+              <Text
+                style={{
+                  fontSize: 12,
+                  fontWeight: '700',
+                  color: unreadNoticeTournaments.length > 0 ? '#B45309' : '#334155'
+                }}
+              >
+                {unreadNoticeTournaments.length > 0
+                  ? `🔔 새 대회 (${unreadNoticeTournaments.length})`
+                  : '🔔 알림함'}
+              </Text>
+            </TouchableOpacity>
             {isSuperAdmin && (
               <TouchableOpacity
                 style={[
@@ -2491,6 +2636,21 @@ export default function App() {
               </TouchableOpacity>
             ) : (
               <>
+                <TouchableOpacity
+                  style={[
+                    styles.headerActionBtn,
+                    { backgroundColor: '#EFF6FF', borderColor: '#93C5FD' }
+                  ]}
+                  onPress={() => {
+                    setSelectedTournamentId(null);
+                    setMemberRegInitialTab('apply');
+                    setLobbyScreen('memberReg');
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '700', color: '#1D4ED8' }}>
+                    ✍️ 회원(선수) 신청
+                  </Text>
+                </TouchableOpacity>
                 <TouchableOpacity
                   style={[
                     styles.headerActionBtn,
@@ -2650,6 +2810,25 @@ export default function App() {
     // A. 대회 선택 전 (로비 / 공용 선수 DB / 사용 설명서)
     // ---------------------------------------------------------
     if (!activeTournament) {
+      if (lobbyScreen === 'memberReg') {
+        return (
+          <MemberRegistrationScreen
+            db={db}
+            isAdmin={isAdmin}
+            initialSubTab={memberRegInitialTab}
+            globalPlayers={globalPlayers}
+            globalClubs={globalClubs}
+            onSyncPlayersToDb={syncPlayersToGlobalDb}
+            onOpenPlayerLogin={() => {
+              setLobbyScreen('lobby');
+              openLoginModal('player');
+            }}
+            onOpenPlayerDb={isAdmin ? () => setLobbyScreen('playerDb') : null}
+            onBack={() => setLobbyScreen('lobby')}
+          />
+        );
+      }
+
       if (lobbyScreen === 'playerDb' && isAdmin) {
         return (
           <PlayerManagerScreen
@@ -2658,6 +2837,11 @@ export default function App() {
             globalClubs={globalClubs}
             setGlobalClubs={saveGlobalClubs}
             onRenameGlobalPlayer={handleRenameGlobalPlayer}
+            pendingMemberCount={pendingMemberCount}
+            onOpenMemberApprovals={() => {
+              setMemberRegInitialTab('manage');
+              setLobbyScreen('memberReg');
+            }}
             onBack={() => setLobbyScreen('lobby')}
           />
         );
@@ -2669,6 +2853,7 @@ export default function App() {
             <TournamentCreateEnhanced
               db={db}
               authUser={currentUser}
+              globalClubs={globalClubs}
               onCancel={() => setLobbyScreen('lobby')}
               onCreated={(newId, meta = {}) => {
                 setLobbyScreen('lobby');
@@ -2683,6 +2868,11 @@ export default function App() {
                   setActiveTourneyTab('overview');
                   setOperationStep('structure');
                   setPlaySubView('teamDivision');
+                }
+                if (meta?.openInviteModal && meta?.createdTournament) {
+                  setTimeout(() => {
+                    handleOpenInviteModal(meta.createdTournament, true);
+                  }, 120);
                 }
               }}
             />
@@ -3194,8 +3384,8 @@ export default function App() {
                         </View>
                       </View>
 
-                      {/* 우측 주요 액션 버튼 (운영자 전용: 대회 개설 / 공용 선수 DB) */}
-                      {isAdmin && (
+                      {/* 우측 주요 액션 버튼 (운영자: 대회 개설 / 선수 DB / 회원 승인 · 일반: 사전 회원 등록 신청) */}
+                      {isAdmin ? (
                         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
                           <TouchableOpacity
                             style={{
@@ -3230,10 +3420,138 @@ export default function App() {
                               {t('playerDbBtn')} ({globalPlayers.length})
                             </Text>
                           </TouchableOpacity>
+                          <TouchableOpacity
+                            style={{
+                              backgroundColor:
+                                pendingMemberCount > 0 ? '#D97706' : 'rgba(255, 255, 255, 0.1)',
+                              borderWidth: 1,
+                              borderColor:
+                                pendingMemberCount > 0 ? '#F59E0B' : 'rgba(255, 255, 255, 0.22)',
+                              paddingVertical: 11,
+                              paddingHorizontal: 14,
+                              borderRadius: 12
+                            }}
+                            onPress={() => {
+                              setMemberRegInitialTab(pendingMemberCount > 0 ? 'manage' : 'apply');
+                              setLobbyScreen('memberReg');
+                            }}
+                          >
+                            <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>
+                              {pendingMemberCount > 0
+                                ? `⏳ 회원 승인 (${pendingMemberCount})`
+                                : '✍️ 회원 등록·승인'}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      ) : (
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                          <TouchableOpacity
+                            style={{
+                              backgroundColor: '#2563EB',
+                              paddingVertical: 11,
+                              paddingHorizontal: 16,
+                              borderRadius: 12,
+                              shadowColor: '#2563EB',
+                              shadowOffset: { width: 0, height: 3 },
+                              shadowOpacity: 0.35,
+                              shadowRadius: 8,
+                              elevation: 3
+                            }}
+                            onPress={() => {
+                              setMemberRegInitialTab('apply');
+                              setLobbyScreen('memberReg');
+                            }}
+                          >
+                            <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>
+                              ✍️ 회원(선수) 사전 등록 신청
+                            </Text>
+                          </TouchableOpacity>
+                          {!isPlayerScorer && !isStaffScorer && (
+                            <TouchableOpacity
+                              style={{
+                                backgroundColor: 'rgba(16, 185, 129, 0.2)',
+                                borderWidth: 1,
+                                borderColor: 'rgba(110, 231, 183, 0.45)',
+                                paddingVertical: 11,
+                                paddingHorizontal: 14,
+                                borderRadius: 12
+                              }}
+                              onPress={() => openLoginModal('player')}
+                            >
+                              <Text style={{ color: '#6EE7B7', fontSize: 13, fontWeight: '800' }}>
+                                🎯 참가선수 로그인
+                              </Text>
+                            </TouchableOpacity>
+                          )}
                         </View>
                       )}
                     </View>
                   </View>
+
+                  {/* v14.3 새 대회 개설 알림 배너 (미확인 신규 대회가 있을 때만 노출) */}
+                  {unreadNoticeTournaments.length > 0 && (
+                    <View
+                      style={{
+                        backgroundColor: '#FFFBEB',
+                        borderWidth: 1.5,
+                        borderColor: '#F59E0B',
+                        borderRadius: 14,
+                        paddingVertical: 11,
+                        paddingHorizontal: 14,
+                        marginBottom: 14,
+                        flexDirection: 'row',
+                        flexWrap: 'wrap',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8
+                      }}
+                    >
+                      <View style={{ flex: 1, minWidth: 200 }}>
+                        <Text style={{ fontSize: 13.5, fontWeight: '800', color: '#92400E' }}>
+                          🔔 새로 개설된 대회 {unreadNoticeTournaments.length}건이 있습니다!
+                        </Text>
+                        <Text style={{ fontSize: 12, color: '#B45309', marginTop: 2 }} numberOfLines={1}>
+                          {unreadNoticeTournaments
+                            .slice(0, 2)
+                            .map((x) => x.name)
+                            .join(', ')}
+                          {unreadNoticeTournaments.length > 2
+                            ? ` 외 ${unreadNoticeTournaments.length - 2}건`
+                            : ''}
+                        </Text>
+                      </View>
+                      <View style={{ flexDirection: 'row', gap: 6 }}>
+                        <TouchableOpacity
+                          style={{
+                            backgroundColor: '#D97706',
+                            paddingVertical: 7,
+                            paddingHorizontal: 12,
+                            borderRadius: 9
+                          }}
+                          onPress={() => setNoticeCenterVisible(true)}
+                        >
+                          <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>
+                            확인 · 바로 신청 →
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={{
+                            backgroundColor: '#FFFFFF',
+                            borderWidth: 1,
+                            borderColor: '#FCD34D',
+                            paddingVertical: 7,
+                            paddingHorizontal: 10,
+                            borderRadius: 9
+                          }}
+                          onPress={handleMarkAllNoticesSeen}
+                        >
+                          <Text style={{ color: '#92400E', fontSize: 11.5, fontWeight: '700' }}>
+                            읽음
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  )}
 
                   {/* 필터 탭 + 빠른 검색 + 목록 새로고침 통합 바 */}
                   <View
@@ -3621,6 +3939,7 @@ export default function App() {
     };
 
     const handleBackToTournamentList = () => {
+      clearDeepLinkQueryOnWeb();
       setSelectedTournamentId(null);
       setActiveTourneyTab('overview');
       setPlaySubView('hub');
@@ -3679,6 +3998,8 @@ export default function App() {
           allowLeagueSelfScore={allowLeagueSelfScore}
           allowTourneySelfScore={allowTourneySelfScore}
           pendingCount={0}
+          unreadNoticeCount={unreadNoticeTournaments.length}
+          onOpenNoticeCenter={() => setNoticeCenterVisible(true)}
           onSelectTab={handleSelectTopTab}
           onOpenMatchPlay={handleOpenMatchPlay}
           onBackToList={handleBackToTournamentList}
@@ -3693,6 +4014,7 @@ export default function App() {
           tournament={activeTournament}
           pendingCount={isAdmin ? pendingCount : 0}
           onUpdateTournamentInfo={handleUpdateTournamentInfo}
+          onOpenInviteModal={(tObj) => handleOpenInviteModal(tObj, false)}
           onSelectTab={handleSelectTopTab}
           onBackToList={handleBackToTournamentList}
         />
@@ -4952,6 +5274,41 @@ export default function App() {
                 </View>
               </View>
             </Modal>
+
+            {/* v14.3 대회 개설 원클릭 초대장 · 직행 링크 공유 모달 */}
+            <TournamentInviteShareModal
+              visible={inviteModalState.visible}
+              tournament={inviteModalState.tournament}
+              justCreated={inviteModalState.justCreated}
+              onClose={() =>
+                setInviteModalState({ visible: false, tournament: null, justCreated: false })
+              }
+            />
+
+            {/* v14.3 앱 내 새 대회 알림함 + 회원별 알림 수신 설정 모달 */}
+            <TournamentNoticeCenterModal
+              visible={noticeCenterVisible}
+              onClose={() => setNoticeCenterVisible(false)}
+              noticeTournaments={noticeTournaments}
+              seenIds={seenTourneyIds}
+              noticePrefs={noticePrefs}
+              playerClub={myPlayerClub}
+              availableClubs={globalClubs}
+              onUpdatePrefs={handleUpdateNoticePrefs}
+              onMarkAllSeen={handleMarkAllNoticesSeen}
+              onOpenTournament={(tid, targetTab) => {
+                handleMarkTournamentSeen(tid);
+                setNoticeCenterVisible(false);
+                setLobbyScreen('lobby');
+                setSelectedTournamentId(tid);
+                setActiveTourneyTab(targetTab || 'registration');
+                setPlaySubView('hub');
+              }}
+              onShareTournament={(tourneyItem) => {
+                setNoticeCenterVisible(false);
+                handleOpenInviteModal(tourneyItem, false);
+              }}
+            />
           </SafeAreaView>
         </TournamentContext.Provider>
       </AuthContext.Provider>

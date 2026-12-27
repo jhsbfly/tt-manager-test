@@ -1,7 +1,7 @@
 // src/team/TeamMatchModal.js
 // v11.1.1:
 // - 고정 3:0~0:3 버튼 대신 직접 숫자 입력 + (- / +) 증감 버튼으로 교체 (3세트·5세트·7세트 등 모든 세트제 자유 입력)
-// - localStorage 임시저장 키를 대회·부서·매치·양팀 ID 조합으로 격리하여 이전 팀(예: 부여 3팀 vs 굿뜨래a) 잔여 캐시 덮어쓰기 원천 차단
+// - localStorage 임시저장 키를 대회·부서·매치·양팀 ID 조합으로 격리하여 이전 팀(예: 해오름 3팀 vs 푸른A팀) 잔여 캐시 덮어쓰기 원천 차단
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
