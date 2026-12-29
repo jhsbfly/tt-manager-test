@@ -3294,16 +3294,16 @@ export default function App() {
 
               return (
                 <>
-                  {/* 딥 네이비 대시보드 히어로 배너 */}
+                  {/* 딥 네이비 대시보드 히어로 배너 (v14.4.1 중복 KPI 배지 제거 · 모바일 버튼 줄바꿈 최적화) */}
                   <View
                     style={{
                       backgroundColor: '#0F172A',
                       borderRadius: 20,
                       borderWidth: 1,
                       borderColor: '#1E293B',
-                      paddingVertical: 20,
-                      paddingHorizontal: 22,
-                      marginBottom: 18,
+                      paddingVertical: isLobbyWide ? 18 : 16,
+                      paddingHorizontal: isLobbyWide ? 22 : 16,
+                      marginBottom: 16,
                       shadowColor: '#0F172A',
                       shadowOffset: { width: 0, height: 6 },
                       shadowOpacity: 0.14,
@@ -3313,15 +3313,14 @@ export default function App() {
                   >
                     <View
                       style={{
-                        flexDirection: 'row',
-                        flexWrap: 'wrap',
-                        alignItems: 'center',
+                        flexDirection: isLobbyWide ? 'row' : 'column',
+                        alignItems: isLobbyWide ? 'center' : 'stretch',
                         justifyContent: 'space-between',
-                        gap: 14
+                        gap: 12
                       }}
                     >
-                      <View style={{ flexShrink: 1, minWidth: 220 }}>
-                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                      <View style={{ flexShrink: 1 }}>
+                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
                           <View
                             style={{
                               backgroundColor: 'rgba(56, 189, 248, 0.16)',
@@ -3336,71 +3335,33 @@ export default function App() {
                               TT-MANAGER LIVE
                             </Text>
                           </View>
-                          <Text style={{ color: '#94A3B8', fontSize: 12, fontWeight: '600' }}>
+                          <Text style={{ color: '#94A3B8', fontSize: 12, fontWeight: '600', flexShrink: 1 }}>
                             {t('tourneyListHint')}
                           </Text>
                         </View>
-
-                        {/* 실시간 현황 KPI 배지 */}
-                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 }}>
-                          <View
-                            style={{
-                              backgroundColor: 'rgba(16, 185, 129, 0.16)',
-                              borderWidth: 1,
-                              borderColor: 'rgba(16, 185, 129, 0.35)',
-                              paddingVertical: 5,
-                              paddingHorizontal: 11,
-                              borderRadius: 10
-                            }}
-                          >
-                            <Text style={{ color: '#6EE7B7', fontSize: 12.5, fontWeight: '800' }}>
-                              {lang === 'en'
-                                ? `● Open / Live ${allActiveTourneys.length}`
-                                : `● 신청 · 진행 중 ${allActiveTourneys.length}개`}
-                            </Text>
-                          </View>
-                          <View
-                            style={{
-                              backgroundColor: 'rgba(148, 163, 184, 0.16)',
-                              borderWidth: 1,
-                              borderColor: 'rgba(148, 163, 184, 0.3)',
-                              paddingVertical: 5,
-                              paddingHorizontal: 11,
-                              borderRadius: 10
-                            }}
-                          >
-                            <Text style={{ color: '#CBD5E1', fontSize: 12.5, fontWeight: '700' }}>
-                              {lang === 'en'
-                                ? `🏁 Closed ${allClosedTourneys.length}`
-                                : `🏁 종료 ${allClosedTourneys.length}개`}
-                            </Text>
-                          </View>
-                          <View
-                            style={{
-                              backgroundColor: 'rgba(255, 255, 255, 0.08)',
-                              paddingVertical: 5,
-                              paddingHorizontal: 11,
-                              borderRadius: 10
-                            }}
-                          >
-                            <Text style={{ color: '#E2E8F0', fontSize: 12.5, fontWeight: '700' }}>
-                              {lang === 'en'
-                                ? `🏆 Total ${tournaments.length}`
-                                : `🏆 전체 ${tournaments.length}개`}
-                            </Text>
-                          </View>
-                        </View>
                       </View>
 
-                      {/* 우측 주요 액션 버튼 (운영자: 대회 개설 / 선수 DB / 회원 승인 · 일반: 사전 회원 등록 신청) */}
+                      {/* 주요 액션 버튼 (운영자: 대회 개설 / 선수 DB / 회원 승인 · 일반: 사전 회원 등록 신청 / 참가선수 로그인) */}
                       {isAdmin ? (
-                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            flexWrap: 'wrap',
+                            alignItems: 'stretch',
+                            gap: 8,
+                            width: isLobbyWide ? 'auto' : '100%',
+                            maxWidth: '100%'
+                          }}
+                        >
                           <TouchableOpacity
                             style={{
+                              flexGrow: isLobbyWide ? 0 : 1,
                               backgroundColor: '#2563EB',
                               paddingVertical: 11,
-                              paddingHorizontal: 16,
+                              paddingHorizontal: 14,
                               borderRadius: 12,
+                              justifyContent: 'center',
+                              alignItems: 'center',
                               shadowColor: '#2563EB',
                               shadowOffset: { width: 0, height: 3 },
                               shadowOpacity: 0.35,
@@ -3409,42 +3370,52 @@ export default function App() {
                             }}
                             onPress={() => setLobbyScreen('createEnhanced')}
                           >
-                            <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>
+                            <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }} numberOfLines={1}>
                               {t('createTourneyBtn')}
                             </Text>
                           </TouchableOpacity>
                           <TouchableOpacity
                             style={{
+                              flexGrow: isLobbyWide ? 0 : 1,
                               backgroundColor: 'rgba(255, 255, 255, 0.1)',
                               borderWidth: 1,
                               borderColor: 'rgba(255, 255, 255, 0.22)',
                               paddingVertical: 11,
-                              paddingHorizontal: 14,
-                              borderRadius: 12
+                              paddingHorizontal: 13,
+                              borderRadius: 12,
+                              justifyContent: 'center',
+                              alignItems: 'center'
                             }}
                             onPress={() => setLobbyScreen('playerDb')}
                           >
-                            <Text style={{ color: '#F8FAFC', fontSize: 13, fontWeight: '700' }}>
-                              {t('playerDbBtn')} ({globalPlayers.length})
+                            <Text style={{ color: '#F8FAFC', fontSize: 13, fontWeight: '700' }} numberOfLines={1}>
+                              {isLobbyWide
+                                ? `${t('playerDbBtn')} (${globalPlayers.length})`
+                                : lang === 'en'
+                                ? `👥 Player DB (${globalPlayers.length})`
+                                : `👥 선수 관리 DB (${globalPlayers.length})`}
                             </Text>
                           </TouchableOpacity>
                           <TouchableOpacity
                             style={{
+                              flexGrow: isLobbyWide ? 0 : 1,
                               backgroundColor:
                                 pendingMemberCount > 0 ? '#D97706' : 'rgba(255, 255, 255, 0.1)',
                               borderWidth: 1,
                               borderColor:
                                 pendingMemberCount > 0 ? '#F59E0B' : 'rgba(255, 255, 255, 0.22)',
                               paddingVertical: 11,
-                              paddingHorizontal: 14,
-                              borderRadius: 12
+                              paddingHorizontal: 13,
+                              borderRadius: 12,
+                              justifyContent: 'center',
+                              alignItems: 'center'
                             }}
                             onPress={() => {
                               setMemberRegInitialTab(pendingMemberCount > 0 ? 'manage' : 'apply');
                               setLobbyScreen('memberReg');
                             }}
                           >
-                            <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }}>
+                            <Text style={{ color: '#FFFFFF', fontSize: 13, fontWeight: '800' }} numberOfLines={1}>
                               {pendingMemberCount > 0
                                 ? `⏳ 회원 승인 (${pendingMemberCount})`
                                 : '✍️ 회원 등록·승인'}
@@ -3452,12 +3423,22 @@ export default function App() {
                           </TouchableOpacity>
                         </View>
                       ) : (
-                        <View style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'stretch', gap: 8 }}>
+                        <View
+                          style={{
+                            flexDirection: 'row',
+                            flexWrap: 'wrap',
+                            alignItems: 'stretch',
+                            gap: 8,
+                            width: isLobbyWide ? 'auto' : '100%',
+                            maxWidth: '100%'
+                          }}
+                        >
                           <TouchableOpacity
                             style={{
+                              flexGrow: isLobbyWide ? 0 : 1,
                               backgroundColor: '#2563EB',
                               paddingVertical: 10,
-                              paddingHorizontal: 16,
+                              paddingHorizontal: 14,
                               borderRadius: 12,
                               justifyContent: 'center',
                               alignItems: 'center',
@@ -3480,11 +3461,12 @@ export default function App() {
                           {!isPlayerScorer && !isStaffScorer && (
                             <TouchableOpacity
                               style={{
+                                flexGrow: isLobbyWide ? 0 : 1,
                                 backgroundColor: 'rgba(16, 185, 129, 0.2)',
                                 borderWidth: 1,
                                 borderColor: 'rgba(110, 231, 183, 0.45)',
                                 paddingVertical: 8,
-                                paddingHorizontal: 16,
+                                paddingHorizontal: 14,
                                 borderRadius: 12,
                                 justifyContent: 'center',
                                 alignItems: 'center',
