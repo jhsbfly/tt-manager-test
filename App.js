@@ -115,6 +115,13 @@ import {
   TournamentNoticeCenterModal
 } from './src/team/TournamentNoticeModals';
 import {
+  initPWA,
+  setPwaStateCallback,
+  canTriggerInstallUI,
+  triggerPwaInstall
+} from './src/team/pwaUtils';
+import PwaInstallModal from './src/team/PwaInstallModal';
+import {
   notifyTableBoardMatchFinished,
   makeLegacyIndLeagueMatchKey,
   buildTableLookupMap
@@ -143,6 +150,10 @@ export default function App() {
   // 웹 글로벌 폰트(Pretendard) · 숫자 정렬(tabular-nums) · 서버 시각 오프셋 1회 동기화
   const inAppInfo = useMemo(() => detectInAppBrowser(), []);
   const [inAppBannerDismissed, setInAppBannerDismissed] = useState(false);
+
+  // v14.4 PWA 홈 화면 앱 설치 상태 & 수동 안내 모달
+  const [canShowPwaInstall, setCanShowPwaInstall] = useState(() => canTriggerInstallUI());
+  const [pwaGuideModalVisible, setPwaGuideModalVisible] = useState(false);
 
   useEffect(() => {
     injectWebDesignStyles();
@@ -293,6 +304,25 @@ export default function App() {
       setSaveToast((cur) => (cur && cur.text === text ? null : cur));
     }, 2200);
   }, []);
+
+  // v14.4 PWA 서비스 워커 등록 및 설치 버튼 노출 상태 동기화
+  useEffect(() => {
+    if (standaloneScoreboard) return;
+    setPwaStateCallback(() => {
+      setCanShowPwaInstall(canTriggerInstallUI());
+    });
+    const cleanup = initPWA({
+      onToast: (msg, type = 'ok') => showSaveToast(msg, type)
+    });
+    return cleanup;
+  }, [standaloneScoreboard, showSaveToast]);
+
+  const handlePwaInstallClick = useCallback(() => {
+    triggerPwaInstall({
+      onToast: (msg, type = 'ok') => showSaveToast(msg, type),
+      onOpenGuideModal: () => setPwaGuideModalVisible(true)
+    });
+  }, [showSaveToast]);
 
   // 로그인한 선수의 공용 DB 소속 동호회 조회 (알림함 '내 동호회만' 필터 연동)
   const myPlayerClub = useMemo(() => {
@@ -2646,6 +2676,21 @@ export default function App() {
               >
                 <Text style={{ fontSize: 12, fontWeight: '700', color: '#FFFFFF' }}>
                   {t('adminLoginBtn')}
+                </Text>
+              </TouchableOpacity>
+            )}
+
+            {/* v14.4 PWA 앱 설치 버튼 (상단 헤더 맨 우측 · 설치 완료/standalone 실행 시 자동 숨김) */}
+            {canShowPwaInstall && (
+              <TouchableOpacity
+                style={[
+                  styles.headerActionBtn,
+                  { backgroundColor: '#ECFDF5', borderColor: '#6EE7B7' }
+                ]}
+                onPress={handlePwaInstallClick}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '800', color: '#047857' }}>
+                  {lang === 'en' ? '📲 Install App' : '📲 앱 설치'}
                 </Text>
               </TouchableOpacity>
             )}
@@ -5280,6 +5325,12 @@ export default function App() {
                 setNoticeCenterVisible(false);
                 handleOpenInviteModal(tourneyItem, false);
               }}
+            />
+
+            {/* v14.4 iOS Safari / 수동 홈 화면 앱 설치 안내 모달 */}
+            <PwaInstallModal
+              visible={pwaGuideModalVisible}
+              onClose={() => setPwaGuideModalVisible(false)}
             />
           </SafeAreaView>
         </TournamentContext.Provider>

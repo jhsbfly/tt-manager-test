@@ -1,0 +1,30 @@
+{
+  "name": "탁구 대회 실시간 운영 관리 · TT-Manager",
+  "short_name": "탁구대진표",
+  "description": "참가 신청, 공용 선수 DB, 개인전·단체전 대진표, 구장 테이블 현황판, A4 상장 출력을 지원하는 탁구 대회 통합 운영 플랫폼",
+  "lang": "ko",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#F1F5F9",
+  "theme_color": "#0F172A",
+  "categories": [
+    "sports",
+    "productivity"
+  ],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

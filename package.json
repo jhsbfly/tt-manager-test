@@ -5,7 +5,7 @@
   "scripts": {
     "start": "expo start --web",
     "web": "expo start --web",
-    "build": "expo export -p web",
+    "build": "expo export -p web && node scripts/inject-pwa-head.js",
     "android": "expo start --android",
     "ios": "expo start --ios"
   },
