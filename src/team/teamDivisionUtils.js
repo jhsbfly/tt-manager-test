@@ -127,13 +127,13 @@ export const TEAM_MATCH_FORMATS = {
   },
   BO3_SDS: {
     id: 'BO3_SDS',
-    label: '3전 2선승 (단-복-단)',
+    label: '3전 2선승 (단-복-단 · 2인 가능)',
     winTarget: 2,
     slots: ['singles', 'doubles', 'singles'],
   },
   BO3_SSD: {
     id: 'BO3_SSD',
-    label: '3전 2선승 (단-단-복)',
+    label: '3전 2선승 (단-단-복 · 2인 가능)',
     winTarget: 2,
     slots: ['singles', 'singles', 'doubles'],
   },
@@ -167,15 +167,36 @@ export const getEligibleDivisions = (divisions, eventType, playerGender, playerG
   });
 };
 
-// 6. 단체전 팀 구성 및 부수 합산 제한 엄격 검증 (빈값·소수점·NaN 우회 완전 차단)
-export const validateTeamEntry = (members, division) => {
+// 5-B. 단체전 최소 인원 판별 (v14.5: 기존 대회 포함 2인 이상 기본 허용 · 운영자가 명시 지정 시 해당 인원 적용)
+export const getEffectiveTeamMinPlayers = (divisionOrConfig) => {
+  const cfg = divisionOrConfig?.teamConfig || divisionOrConfig || {};
+  if (cfg.explicitMinPlayers === true && Number(cfg.minPlayers) >= 2) {
+    return Math.max(2, Number(cfg.minPlayers));
+  }
+  const rawMin = Number(cfg.minPlayers);
+  if (rawMin >= 2 && rawMin <= 2) return 2;
+  return 2;
+};
+
+// 5-C. 단체전 개인(팀명·팀원 미입력) 신청 건 판별
+export const isSoloTeamEntry = (entry) => {
+  if (!entry) return false;
+  if (entry.isSoloEntry === true) return true;
+  if (Array.isArray(entry.members) && entry.members.length === 1) return true;
+  return false;
+};
+
+// 6. 단체전 팀 구성 및 부수 합산 제한 엄격 검증 (v14.5: 2인 이상 지원 + 개인 신청 allowSolo 지원)
+export const validateTeamEntry = (members, division, options = {}) => {
   const errors = [];
   const cfg = division?.teamConfig || {};
-  const minPlayers = cfg.minPlayers || 3;
-  const maxPlayers = cfg.maxPlayers || 4;
+  const minPlayers = getEffectiveTeamMinPlayers(division);
+  const maxPlayers = Math.max(minPlayers, Number(cfg.maxPlayers) || 4);
+  const allowSolo = Boolean(options?.allowSolo);
+  const isSolo = allowSolo && members.length === 1;
   const validNumericGrades = [];
 
-  if (members.length < minPlayers || members.length > maxPlayers) {
+  if (!isSolo && (members.length < minPlayers || members.length > maxPlayers)) {
     errors.push(`팀 인원은 ${minPlayers}~${maxPlayers}명이어야 합니다. (현재 ${members.length}명)`);
   }
 
@@ -215,7 +236,7 @@ export const validateTeamEntry = (members, division) => {
 
   const gradeSum = targetGrades.reduce((acc, cur) => acc + cur, 0);
 
-  if (sumConfig.enabled && validNumericGrades.length === members.length && members.length >= minPlayers) {
+  if (!isSolo && sumConfig.enabled && validNumericGrades.length === members.length && members.length >= minPlayers) {
     if (sumConfig.minSum !== null && sumConfig.minSum !== undefined && sumConfig.minSum !== '' && gradeSum < Number(sumConfig.minSum)) {
       errors.push(
         `팀 부수 합산(${gradeSum}부)이 최소 기준(${sumConfig.minSum}부 이상)보다 낮습니다.`

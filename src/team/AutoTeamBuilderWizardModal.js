@@ -27,6 +27,7 @@ import {
   getGradeLabel,
   formatShortPlayerName,
   isGradeInRange,
+  getEffectiveTeamMinPlayers,
 } from './teamDivisionUtils';
 import {
   DEFAULT_CLUB_KEY,
@@ -454,6 +455,7 @@ export default function AutoTeamBuilderWizardModal({
   structure,
   playerDB = [],
   existingTeams = [],
+  soloTeamEntries = [],
   individualPlayers = [],
   individualEntriesCount = 0,
   onTeamsCreated,
@@ -543,8 +545,48 @@ export default function AutoTeamBuilderWizardModal({
       });
     });
 
+    // 공용 DB에 아직 없는 단체전 개인신청자(팀 미배정)도 자동 팀편성에서 불러올 수 있도록 병합
+    (soloTeamEntries || []).forEach((te) => {
+      if (!te || te.status === 'rejected') return;
+      const m = (te.members || [])[0] || {
+        name: te.captainName,
+        realName: te.captainRealName,
+        grade: te.gradeSum,
+        gender: 'male',
+        club: te.clubName,
+        pin: te.captainPin,
+      };
+      const k = normKey(m.realName || m.name);
+      if (!k || seenKeys.has(k)) return;
+      seenKeys.add(k);
+      const parsed = splitPlayerNameAndGrade(m.name || m.realName, m.grade);
+      const g =
+        m.grade !== null && m.grade !== undefined && m.grade !== ''
+          ? Number(m.grade)
+          : parsed.grade ?? 6;
+      const isPlus = Boolean(m.gradePlus || m.plusMinus === '+' || parsed.plusMinus === '+');
+      const rName = m.realName || parsed.realName || m.name || '';
+      extras.push({
+        ...normalizePlayerRecord({
+          name: formatShortPlayerName(rName, g, isPlus ? '+' : ''),
+          realName: rName,
+          grade: g,
+          gradePlus: isPlus,
+          plusMinus: isPlus ? '+' : m.plusMinus || '',
+          gender: m.gender === 'female' ? 'female' : 'male',
+          club: m.club || te.clubName || DEFAULT_CLUB_KEY,
+          pin: m.pin || te.captainPin || '',
+        }),
+        realName: rName,
+        resolvedGrade: g,
+        gradePlus: isPlus,
+        plusMinus: isPlus ? '+' : m.plusMinus || '',
+        resolvedGender: m.gender === 'female' ? 'female' : 'male',
+      });
+    });
+
     return [...baseList, ...extras];
-  }, [playerDB, individualPlayers]);
+  }, [playerDB, individualPlayers, soloTeamEntries]);
 
   // 이미 기존 팀에 편성된 선수 맵
   const assignedTeamMap = useMemo(() => {
@@ -597,7 +639,7 @@ export default function AutoTeamBuilderWizardModal({
     setPreviewTeams([]);
     setSwapOrigin(null);
     setSaving(false);
-    setTeamSizeInput(String(structure?.teamConfig?.minPlayers || 3));
+    setTeamSizeInput(String(getEffectiveTeamMinPlayers(structure)));
   }, [visible, structure]);
 
   const baseCandidates = useMemo(() => {
@@ -709,6 +751,50 @@ export default function AutoTeamBuilderWizardModal({
     if (selectableIndividualPlayers.length === 0) return;
     const keys = selectableIndividualPlayers.map((p) => p.name);
     if (isAllIndividualPicked) {
+      const rem = new Set(keys);
+      setPickedNames((prev) => prev.filter((n) => !rem.has(n)));
+    } else {
+      const visibleBaseSet = new Set(baseCandidates.map((p) => p.name));
+      if (keys.some((k) => !visibleBaseSet.has(k))) {
+        setFilterStrict(false);
+      }
+      setPickedNames((prev) => Array.from(new Set([...prev, ...keys])));
+    }
+  };
+
+  // 단체전 개인신청(팀 미배정) 선수 목록 및 원클릭 불러오기
+  const soloTeamKeySet = useMemo(() => {
+    const s = new Set();
+    (soloTeamEntries || []).forEach((te) => {
+      if (!te || te.status === 'rejected') return;
+      const m = (te.members || [])[0];
+      const k = normKey(m?.realName || m?.name || te.captainRealName || te.captainName);
+      if (k) s.add(k);
+    });
+    return s;
+  }, [soloTeamEntries]);
+
+  const selectableSoloPlayers = useMemo(
+    () =>
+      normalizedDb.filter((p) => {
+        if (getAssignedTeam(p)) return false;
+        const k = normKey(p.realName || p.name);
+        return Boolean(k && soloTeamKeySet.has(k));
+      }),
+    [normalizedDb, soloTeamKeySet, assignedTeamMap]
+  );
+
+  const isAllSoloPicked = useMemo(
+    () =>
+      selectableSoloPlayers.length > 0 &&
+      selectableSoloPlayers.every((p) => pickedNames.includes(p.name)),
+    [selectableSoloPlayers, pickedNames]
+  );
+
+  const handleImportSoloPlayers = () => {
+    if (selectableSoloPlayers.length === 0) return;
+    const keys = selectableSoloPlayers.map((p) => p.name);
+    if (isAllSoloPicked) {
       const rem = new Set(keys);
       setPickedNames((prev) => prev.filter((n) => !rem.has(n)));
     } else {
@@ -859,6 +945,23 @@ export default function AutoTeamBuilderWizardModal({
             createdAt: serverTimestamp(),
           })
         );
+      });
+
+      // 편성된 팀에 포함된 단체전 개인신청(1인 대기) 문서 자동 정리
+      const placedKeys = new Set();
+      previewTeams.forEach((team) => {
+        (team.members || []).forEach((m) => {
+          const k = normKey(m.realName || m.name);
+          if (k) placedKeys.add(k);
+        });
+      });
+      (soloTeamEntries || []).forEach((se) => {
+        if (!se?.id) return;
+        const sm = (se.members || [])[0];
+        const sk = normKey(sm?.realName || sm?.name || se.captainRealName || se.captainName);
+        if (sk && placedKeys.has(sk)) {
+          batch.delete(doc(db, 'tournaments', tournament.id, 'entries_team', se.id));
+        }
       });
 
       await batch.commit();
@@ -1091,6 +1194,28 @@ export default function AutoTeamBuilderWizardModal({
                       </TouchableOpacity>
                     ))}
                   </View>
+                  {selectableSoloPlayers.length > 0 && (
+                    <TouchableOpacity
+                      style={[
+                        styles.importIndBtn,
+                        { borderColor: '#D97706', backgroundColor: '#FFFBEB' },
+                        isAllSoloPicked && { backgroundColor: '#D97706', borderColor: '#D97706' },
+                      ]}
+                      onPress={handleImportSoloPlayers}
+                    >
+                      <Text
+                        style={[
+                          styles.importIndTxt,
+                          { color: '#B45309' },
+                          isAllSoloPicked && { color: '#FFFFFF' },
+                        ]}
+                      >
+                        {isAllSoloPicked
+                          ? `✓ 단체 개인신청 ${selectableSoloPlayers.length}명 불러옴`
+                          : `👤 단체 개인신청 불러오기 (${selectableSoloPlayers.length}명)`}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                   <TouchableOpacity
                     disabled={selectableIndividualPlayers.length === 0}
                     style={[
@@ -1207,7 +1332,7 @@ export default function AutoTeamBuilderWizardModal({
                   onPress={() => setSplitMode('byTeamSize')}
                 >
                   <Text style={[styles.segTxt, splitMode === 'byTeamSize' && styles.segTxtOn]}>
-                    팀당 인원 기준 (3인/4인)
+                    팀당 인원 기준 (2인/3인/4인)
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
@@ -1224,9 +1349,9 @@ export default function AutoTeamBuilderWizardModal({
                 <View style={styles.boxSection}>
                   <View style={styles.chipWrap}>
                     {[
-                      { v: '3', l: '3인 1팀 (추천)' },
-                      { v: '4', l: '4인 1팀' },
                       { v: '2', l: '2인 1팀' },
+                      { v: '3', l: '3인 1팀' },
+                      { v: '4', l: '4인 1팀' },
                     ].map((opt) => (
                       <TouchableOpacity
                         key={opt.v}

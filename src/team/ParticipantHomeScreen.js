@@ -31,6 +31,7 @@ import {
   getShortGradeText,
   getDefaultKnockoutPresets,
   getTeamBracketDocId,
+  isSoloTeamEntry,
 } from './teamDivisionUtils';
 import { extractLeagueMatches } from './firestoreOptimizedUtils';
 import { calculateStandingsWithExceptions } from './dayOfExceptionUtils';
@@ -281,13 +282,16 @@ export default function ParticipantHomeScreen({
         const capMatch = isMe(te.captainName, te.captainRealName, te.captainPlayerId);
         const memMatch = (te.members || []).some((m) => isMe(m.name, m.realName, m.playerId));
         if (capMatch || memMatch) {
+          const isSolo = isSoloTeamEntry(te);
           myRegistrations.push({
             id: `reg_team_${te.id}`,
             eventType: 'team',
             divisionName: te.divisionName || '단체전',
             status: te.status || 'approved',
-            label: te.teamName || '단체팀',
-            membersText: formatTeamMembersShort(te.members),
+            label: isSolo
+              ? `${te.captainName || te.captainRealName || '본인'} (개인신청 · 팀 미배정)`
+              : te.teamName || '단체팀',
+            membersText: isSolo ? '' : formatTeamMembersShort(te.members),
             club: te.clubName && te.clubName !== DEFAULT_CLUB_KEY ? te.clubName : '',
           });
         }

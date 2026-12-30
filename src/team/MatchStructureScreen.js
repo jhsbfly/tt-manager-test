@@ -17,6 +17,7 @@ import {
   STAGE_MODES,
   TEAM_MATCH_FORMATS,
   getGradeLabel,
+  getEffectiveTeamMinPlayers,
   buildInitialStructures,
   mergeStructures,
 } from './teamDivisionUtils';
@@ -94,9 +95,11 @@ export default function MatchStructureScreen({
       teamConfig:
         eventType === 'team'
           ? {
-              minPlayers: 3,
+              minPlayers: 2,
               maxPlayers: 4,
-              formatId: 'BO3_SSS',
+              explicitMinPlayers: false,
+              allowSoloRegistration: true,
+              formatId: 'BO3_SSD',
               stopOnDecided: true,
               gradeSumLimit: { enabled: false, minSum: null, maxSum: null, calcMode: 'top3' },
             }
@@ -124,10 +127,31 @@ export default function MatchStructureScreen({
       return;
     }
     try {
-      await updateDoc(doc(db, 'tournaments', tournament.id), {
+      const syncedDivisions = Array.isArray(tournament?.divisions)
+        ? tournament.divisions.map((div) => {
+            if (div.eventType !== 'team') return div;
+            const matchedStr = structures.find(
+              (s) => s.eventType === 'team' && (s.sourceDivisionIds || []).includes(div.id)
+            );
+            if (!matchedStr?.teamConfig) return div;
+            return {
+              ...div,
+              teamConfig: {
+                ...(div.teamConfig || {}),
+                ...matchedStr.teamConfig,
+              },
+            };
+          })
+        : tournament?.divisions;
+
+      const updatePayload = {
         matchStructures: structures,
         updatedAt: Date.now(),
-      });
+      };
+      if (Array.isArray(syncedDivisions)) {
+        updatePayload.divisions = syncedDivisions;
+      }
+      await updateDoc(doc(db, 'tournaments', tournament.id), updatePayload);
       if (onNextToMatching) onNextToMatching(structures);
     } catch (err) {
       notify('저장 오류', err.message);
@@ -287,6 +311,106 @@ export default function MatchStructureScreen({
 
               {str.eventType === 'team' && str.teamConfig && (
                 <View style={{ marginTop: 8 }}>
+                  <View style={[styles.stepperGroup, { marginBottom: 8 }]}>
+                    <View style={styles.stepperBox}>
+                      <Text style={styles.smallLabel}>팀 최소 인원</Text>
+                      <View style={styles.stepperRow}>
+                        <TouchableOpacity
+                          style={styles.stepBtn}
+                          onPress={() => {
+                            const curMin = getEffectiveTeamMinPlayers(str);
+                            const nextMin = Math.max(2, curMin - 1);
+                            updateStructure(str.structureId, {
+                              teamConfig: {
+                                ...str.teamConfig,
+                                minPlayers: nextMin,
+                                maxPlayers: Math.max(nextMin, str.teamConfig.maxPlayers || 4),
+                                explicitMinPlayers: true,
+                              },
+                            });
+                          }}
+                        >
+                          <Text style={styles.stepTxt}>-</Text>
+                        </TouchableOpacity>
+                        <Text style={styles.stepVal}>{getEffectiveTeamMinPlayers(str)}명</Text>
+                        <TouchableOpacity
+                          style={styles.stepBtn}
+                          onPress={() => {
+                            const curMin = getEffectiveTeamMinPlayers(str);
+                            const nextMin = Math.min(6, curMin + 1);
+                            updateStructure(str.structureId, {
+                              teamConfig: {
+                                ...str.teamConfig,
+                                minPlayers: nextMin,
+                                maxPlayers: Math.max(nextMin, str.teamConfig.maxPlayers || 4),
+                                explicitMinPlayers: true,
+                              },
+                            });
+                          }}
+                        >
+                          <Text style={styles.stepTxt}>+</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+
+                    <View style={styles.stepperBox}>
+                      <Text style={styles.smallLabel}>팀 최대 인원</Text>
+                      <View style={styles.stepperRow}>
+                        <TouchableOpacity
+                          style={styles.stepBtn}
+                          onPress={() => {
+                            const minP = getEffectiveTeamMinPlayers(str);
+                            const nextMax = Math.max(minP, (str.teamConfig.maxPlayers || 4) - 1);
+                            updateStructure(str.structureId, {
+                              teamConfig: { ...str.teamConfig, maxPlayers: nextMax },
+                            });
+                          }}
+                        >
+                          <Text style={styles.stepTxt}>-</Text>
+                        </TouchableOpacity>
+                        <Text style={styles.stepVal}>{str.teamConfig.maxPlayers || 4}명</Text>
+                        <TouchableOpacity
+                          style={styles.stepBtn}
+                          onPress={() => {
+                            const nextMax = Math.min(8, (str.teamConfig.maxPlayers || 4) + 1);
+                            updateStructure(str.structureId, {
+                              teamConfig: { ...str.teamConfig, maxPlayers: nextMax },
+                            });
+                          }}
+                        >
+                          <Text style={styles.stepTxt}>+</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  </View>
+
+                  <TouchableOpacity
+                    style={[
+                      styles.fmtChip,
+                      { alignSelf: 'flex-start', marginBottom: 8 },
+                      str.teamConfig.allowSoloRegistration !== false && styles.chipActive,
+                    ]}
+                    onPress={() =>
+                      updateStructure(str.structureId, {
+                        teamConfig: {
+                          ...str.teamConfig,
+                          allowSoloRegistration: str.teamConfig.allowSoloRegistration === false,
+                        },
+                      })
+                    }
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        str.teamConfig.allowSoloRegistration !== false && styles.chipTextActive,
+                      ]}
+                    >
+                      {str.teamConfig.allowSoloRegistration !== false
+                        ? '✓ 팀명·팀원 미입력(개인) 신청 허용 ON'
+                        : '팀명·팀원 미입력(개인) 신청 OFF'}
+                    </Text>
+                  </TouchableOpacity>
+
                   <Text style={styles.smallLabel}>단체전 경기 방식 (현장 조정)</Text>
                   <ScrollView horizontal showsHorizontalScrollIndicator={false}>
                     {Object.values(TEAM_MATCH_FORMATS).map((fmt) => {

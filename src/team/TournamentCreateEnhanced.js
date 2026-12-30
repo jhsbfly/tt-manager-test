@@ -61,7 +61,7 @@ const PRESETS = [
     id: 'quick_team',
     emoji: '🤝',
     title: '약식 단체 리그전',
-    desc: '동호회 팀 대항전\n(3~4인 1팀·부수합산 지원)',
+    desc: '동호회 팀 대항전\n(2~4인 1팀·팀원/팀명 선택입력)',
   },
   {
     id: 'open_multi',
@@ -91,9 +91,11 @@ const makeQuickTeamDivisions = () => [
     minGrade: 0,
     maxGrade: MAX_GRADE,
     teamConfig: {
-      minPlayers: 3,
+      minPlayers: 2,
       maxPlayers: 4,
-      formatId: 'BO3_SSS',
+      explicitMinPlayers: false,
+      allowSoloRegistration: true,
+      formatId: 'BO3_SSD',
       stopOnDecided: true,
       gradeSumLimit: {
         enabled: false,
@@ -121,9 +123,11 @@ const makeOpenTeamDivisions = () => [
     minGrade: 0,
     maxGrade: MAX_GRADE,
     teamConfig: {
-      minPlayers: 3,
+      minPlayers: 2,
       maxPlayers: 4,
-      formatId: 'BO3_SSS',
+      explicitMinPlayers: false,
+      allowSoloRegistration: true,
+      formatId: 'BO3_SSD',
       stopOnDecided: true,
       gradeSumLimit: {
         enabled: true,
@@ -268,9 +272,11 @@ export default function TournamentCreateEnhanced({ db, authUser = null, globalCl
         minGrade: 0,
         maxGrade: 9,
         teamConfig: {
-          minPlayers: 3,
+          minPlayers: 2,
           maxPlayers: 4,
-          formatId: 'BO5_SSDSS',
+          explicitMinPlayers: false,
+          allowSoloRegistration: true,
+          formatId: 'BO3_SSD',
           stopOnDecided: true,
           gradeSumLimit: {
             enabled: false,
@@ -1043,6 +1049,107 @@ export default function TournamentCreateEnhanced({ db, authUser = null, globalCl
                           onChange={(v) =>
                             updateDiv(setTeamDivisions, div.id, { maxGrade: Math.max(v, div.minGrade) })
                           }
+                        />
+                      </View>
+
+                      <Text style={styles.smallLabel}>팀 인원 설정 (2인 이상 자유 설정)</Text>
+                      <View style={[styles.chipRow, { flexWrap: 'wrap', marginBottom: 6 }]}>
+                        {[
+                          { min: 2, max: 2, l: '2인전 (2명)' },
+                          { min: 2, max: 4, l: '2~4명 (추천)' },
+                          { min: 3, max: 4, l: '3~4명' },
+                          { min: 3, max: 5, l: '3~5명' },
+                        ].map((p) => {
+                          const on = (cfg.minPlayers || 2) === p.min && (cfg.maxPlayers || 4) === p.max;
+                          return (
+                            <TouchableOpacity
+                              key={`ts-${p.min}-${p.max}`}
+                              style={[styles.smallChip, on && styles.chipActive]}
+                              onPress={() =>
+                                updateTeamConfig(div.id, {
+                                  minPlayers: p.min,
+                                  maxPlayers: p.max,
+                                  explicitMinPlayers: true,
+                                })
+                              }
+                            >
+                              <Text style={[styles.smallChipText, on && styles.chipTextActive]}>
+                                {p.l}
+                              </Text>
+                            </TouchableOpacity>
+                          );
+                        })}
+                      </View>
+                      <View style={[styles.rangeRow, { marginBottom: 8 }]}>
+                        <View style={styles.stepperRow}>
+                          <Text style={styles.smallLabel}>최소 인원</Text>
+                          <View style={styles.stepperControls}>
+                            <TouchableOpacity
+                              style={styles.stepBtn}
+                              onPress={() => {
+                                const nextMin = Math.max(2, (cfg.minPlayers || 2) - 1);
+                                updateTeamConfig(div.id, {
+                                  minPlayers: nextMin,
+                                  maxPlayers: Math.max(nextMin, cfg.maxPlayers || 4),
+                                  explicitMinPlayers: true,
+                                });
+                              }}
+                            >
+                              <Text style={styles.stepBtnText}>-</Text>
+                            </TouchableOpacity>
+                            <Text style={styles.gradeBadge}>{cfg.minPlayers || 2}명</Text>
+                            <TouchableOpacity
+                              style={styles.stepBtn}
+                              onPress={() => {
+                                const nextMin = Math.min(6, (cfg.minPlayers || 2) + 1);
+                                updateTeamConfig(div.id, {
+                                  minPlayers: nextMin,
+                                  maxPlayers: Math.max(nextMin, cfg.maxPlayers || 4),
+                                  explicitMinPlayers: true,
+                                });
+                              }}
+                            >
+                              <Text style={styles.stepBtnText}>+</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                        <View style={styles.stepperRow}>
+                          <Text style={styles.smallLabel}>최대 인원</Text>
+                          <View style={styles.stepperControls}>
+                            <TouchableOpacity
+                              style={styles.stepBtn}
+                              onPress={() => {
+                                const minP = cfg.minPlayers || 2;
+                                const nextMax = Math.max(minP, (cfg.maxPlayers || 4) - 1);
+                                updateTeamConfig(div.id, { maxPlayers: nextMax });
+                              }}
+                            >
+                              <Text style={styles.stepBtnText}>-</Text>
+                            </TouchableOpacity>
+                            <Text style={styles.gradeBadge}>{cfg.maxPlayers || 4}명</Text>
+                            <TouchableOpacity
+                              style={styles.stepBtn}
+                              onPress={() => {
+                                const nextMax = Math.min(8, (cfg.maxPlayers || 4) + 1);
+                                updateTeamConfig(div.id, { maxPlayers: nextMax });
+                              }}
+                            >
+                              <Text style={styles.stepBtnText}>+</Text>
+                            </TouchableOpacity>
+                          </View>
+                        </View>
+                      </View>
+
+                      <View style={[styles.rowBetween, { marginBottom: 8 }]}>
+                        <View style={{ flex: 1, paddingRight: 8 }}>
+                          <Text style={styles.smallLabel}>👤 팀명·팀원 미입력(개인) 신청 허용</Text>
+                          <Text style={{ fontSize: 10.5, color: '#64748B' }}>
+                            ON 시 팀원 없이 혼자 신청하고 운영자가 추후 팀 편성 가능
+                          </Text>
+                        </View>
+                        <Switch
+                          value={cfg.allowSoloRegistration !== false}
+                          onValueChange={(v) => updateTeamConfig(div.id, { allowSoloRegistration: v })}
                         />
                       </View>
 
