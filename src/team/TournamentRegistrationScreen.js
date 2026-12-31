@@ -263,7 +263,8 @@ export default function TournamentRegistrationScreen({
       : 'apply';
   });
 
-  // v15.0 참가신청 2단계 위저드: 1(본인 정보 입력) -> 2(종목·단체전 방식 선택) -> 3(신청 완료 바로가기)
+  // v15.1.1 참가신청 단계별 위저드:
+  // 1(본인 정보) -> 2(개인전/단체전 종목 선택) -> 3(단체전 신청 방식: 본인만 vs 팀원 함께) -> 4(팀원 입력/최종 확인) -> 5(완료)
   const [applyStep, setApplyStep] = useState(1);
   const [lastSubmittedSummary, setLastSubmittedSummary] = useState(null);
 
@@ -440,11 +441,8 @@ export default function TournamentRegistrationScreen({
     [teammates]
   );
 
-  // 실제 제출 기준 팀원 목록:
-  // - solo 모드: 본인 1명
-  // - team 모드: 입력된 팀원이 0명이고 개인신청 허용 시 본인 1명, 아니면 입력된 팀원(또는 전체 슬롯) 포함
-  const isSubmittingSoloTeam =
-    effectiveTeamEntryMode === 'solo' || (allowSoloTeamReg && filledTeammates.length === 0);
+  // v15.1.1 명시적 3단계 선택 기준: 'solo' 선택 시에만 본인 단독 신청, 'team' 선택 시 팀원 입력 검증
+  const isSubmittingSoloTeam = effectiveTeamEntryMode === 'solo';
 
   const allTeamMembers = useMemo(() => {
     const selfMember = {
@@ -460,11 +458,9 @@ export default function TournamentRegistrationScreen({
     if (effectiveTeamEntryMode === 'solo') {
       return [selfMember];
     }
-    const targetExtras =
-      filledTeammates.length > 0 ? filledTeammates : allowSoloTeamReg ? [] : teammates;
     return [
       selfMember,
-      ...targetExtras.map((m) => ({
+      ...filledTeammates.map((m) => ({
         name: formatPlayerShortName(m.realName.trim(), m.grade),
         realName: m.realName.trim(),
         gender: m.gender,
@@ -484,8 +480,6 @@ export default function TournamentRegistrationScreen({
     pinCode,
     effectiveTeamEntryMode,
     filledTeammates,
-    allowSoloTeamReg,
-    teammates,
   ]);
 
   const teamValidation = useMemo(() => {
@@ -556,6 +550,36 @@ export default function TournamentRegistrationScreen({
       setJoinTeam(true);
     }
     setApplyStep(2);
+  };
+
+  // 2단계(종목 선택) -> 다음 이동:
+  // - 단체전 체크됨: 개인신청 허용 시 3단계(본인만 vs 팀원 함께 선택)로 이동, 비허용 시 4단계(팀원 입력)로 이동
+  // - 개인전만 체크됨: 바로 제출
+  const handleProceedFromStep2 = () => {
+    const indChecked = Boolean(joinIndividual && tournament?.enableIndividual !== false);
+    const teamChecked = Boolean(joinTeam && tournament?.enableTeam);
+    if (!indChecked && !teamChecked) {
+      showMsg('종목 확인', '개인전 또는 단체전 중 하나 이상 선택해 주세요.');
+      return;
+    }
+    if (indChecked && eligibleIndDivisions.length === 0) {
+      showMsg('출전 불가', '현재 성별·부수로 출전 가능한 개인전 부서가 없습니다.');
+      return;
+    }
+    if (teamChecked) {
+      if (!activeTeamDivision) {
+        showMsg('출전 불가', '현재 성별·부수로 출전 가능한 단체전 부서가 없습니다.');
+        return;
+      }
+      if (allowSoloTeamReg) {
+        setApplyStep(3);
+      } else {
+        setTeamEntryMode('team');
+        setApplyStep(4);
+      }
+      return;
+    }
+    handleSubmit();
   };
 
   const handleSubmit = async () => {
@@ -657,8 +681,13 @@ export default function TournamentRegistrationScreen({
           showMsg('신청 불가', '출전 가능한 단체전 부서가 없습니다.');
           return;
         }
-        if (!isSubmittingSoloTeam && !allowSoloTeamReg && filledTeammates.length < activeTeamMinPlayers - 1) {
-          showMsg('입력 확인', `팀원을 최소 ${activeTeamMinPlayers - 1}명 이상 입력해 주세요.`);
+        if (!isSubmittingSoloTeam && filledTeammates.length < activeTeamMinPlayers - 1) {
+          showMsg(
+            '팀원 성명 확인',
+            `함께 출전할 팀원 성명을 최소 ${activeTeamMinPlayers - 1}명 이상 입력해 주세요.${
+              allowSoloTeamReg ? '\n(본인만 신청하시려면 [← 이전]에서 본인만 신청하기를 선택해 주세요.)' : ''
+            }`
+          );
           return;
         }
         if (!teamValidation?.isValid) {
@@ -754,7 +783,7 @@ export default function TournamentRegistrationScreen({
             : null,
         ].filter(Boolean),
       });
-      setApplyStep(3);
+      setApplyStep(5);
       if (onRegistered) onRegistered();
     } catch (err) {
       showMsg('신청 오류', err.message);
@@ -928,7 +957,7 @@ export default function TournamentRegistrationScreen({
                 return;
               }
               setSubTab('apply');
-              if (applyStep === 3) setApplyStep(1);
+              if (applyStep === 5) setApplyStep(1);
             }}
           >
             <Text style={[styles.subTabTxt, subTab === 'apply' && styles.subTabTxtActive]}>
@@ -1111,24 +1140,54 @@ export default function TournamentRegistrationScreen({
             )}
             <Text style={styles.heading}>{tournament.name || tournament.title} 참가 신청</Text>
 
-            {applyStep !== 3 && (
+            {applyStep !== 5 && (
               <View style={styles.wizardStepRow}>
-                <TouchableOpacity
-                  style={[styles.wizardStepPill, applyStep === 1 && styles.wizardStepPillOn]}
-                  onPress={() => setApplyStep(1)}
-                >
-                  <Text style={[styles.wizardStepTxt, applyStep === 1 && styles.wizardStepTxtOn]}>
-                    1단계 · 본인 정보 입력
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={[styles.wizardStepPill, applyStep === 2 && styles.wizardStepPillOn]}
-                  onPress={handleProceedToStep2}
-                >
-                  <Text style={[styles.wizardStepTxt, applyStep === 2 && styles.wizardStepTxtOn]}>
-                    2단계 · 개인전 / 단체전 선택
-                  </Text>
-                </TouchableOpacity>
+                {[
+                  { n: 1, label: '1. 본인정보' },
+                  { n: 2, label: '2. 종목선택' },
+                  ...(joinTeam && tournament.enableTeam && allowSoloTeamReg
+                    ? [
+                        { n: 3, label: '3. 신청방식' },
+                        { n: 4, label: effectiveTeamEntryMode === 'solo' ? '4. 최종확인' : '4. 팀원입력' },
+                      ]
+                    : joinTeam && tournament.enableTeam
+                    ? [{ n: 4, label: '3. 팀원입력' }]
+                    : []),
+                ].map((s) => {
+                  const isActive = applyStep === s.n;
+                  const isDone = applyStep > s.n;
+                  return (
+                    <TouchableOpacity
+                      key={`step-${s.n}`}
+                      disabled={s.n > applyStep && !(s.n === 2 && applyStep === 1)}
+                      style={[
+                        styles.wizardStepPill,
+                        isActive && styles.wizardStepPillOn,
+                        isDone && styles.wizardStepPillDone,
+                      ]}
+                      onPress={() => {
+                        if (s.n === 1) setApplyStep(1);
+                        else if (s.n === 2) {
+                          if (applyStep === 1) handleProceedToStep2();
+                          else setApplyStep(2);
+                        } else if (s.n < applyStep) {
+                          setApplyStep(s.n);
+                        }
+                      }}
+                    >
+                      <Text
+                        numberOfLines={1}
+                        style={[
+                          styles.wizardStepTxt,
+                          isActive && styles.wizardStepTxtOn,
+                          isDone && styles.wizardStepTxtDone,
+                        ]}
+                      >
+                        {isDone ? `✓ ${s.label}` : s.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
               </View>
             )}
 
@@ -1303,6 +1362,7 @@ export default function TournamentRegistrationScreen({
             </>
             )}
 
+            {/* ==================== 2단계: 참가 종목(개인전/단체전) 및 출전 부서 선택 ==================== */}
             {applyStep === 2 && (
             <>
             <View style={styles.applicantSummaryBar}>
@@ -1319,33 +1379,59 @@ export default function TournamentRegistrationScreen({
               </TouchableOpacity>
             </View>
 
-            {/* 2. 종목 체크박스 */}
             <View style={styles.card}>
-              <Text style={styles.sectionTitle}>2. 참가 종목 선택</Text>
+              <Text style={styles.sectionTitle}>2. 참가 종목을 선택해 주세요</Text>
+              <Text style={[styles.divMeta, { marginBottom: 10 }]}>
+                출전할 종목을 체크해 주세요. 단체전을 선택하면 다음 화면에서 [본인만 신청] 또는 [다른 팀원도 함께 신청]을 고를 수 있습니다.
+              </Text>
 
               {tournament.enableIndividual !== false && (
-                <TouchableOpacity style={styles.checkRow} onPress={() => setJoinIndividual((v) => !v)}>
+                <TouchableOpacity
+                  activeOpacity={0.82}
+                  style={[styles.eventPickCard, joinIndividual && styles.eventPickCardOn]}
+                  onPress={() => setJoinIndividual((v) => !v)}
+                >
                   <View style={[styles.checkbox, joinIndividual && styles.checkboxChecked]}>
                     {joinIndividual && <Text style={styles.checkMark}>✓</Text>}
                   </View>
-                  <Text style={styles.checkLabel}>개인전 참가 신청</Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.eventPickTitle, joinIndividual && { color: '#1E3A8A' }]}>
+                      🏓 개인전 참가 신청
+                    </Text>
+                    <Text style={styles.eventPickDesc}>
+                      본인 개인 단식 부서에 출전합니다.
+                    </Text>
+                  </View>
                 </TouchableOpacity>
               )}
 
               {tournament.enableTeam && (
-                <TouchableOpacity style={styles.checkRow} onPress={() => setJoinTeam((v) => !v)}>
-                  <View style={[styles.checkbox, joinTeam && styles.checkboxChecked]}>
+                <TouchableOpacity
+                  activeOpacity={0.82}
+                  style={[styles.eventPickCard, joinTeam && styles.eventPickCardOnTeam]}
+                  onPress={() => setJoinTeam((v) => !v)}
+                >
+                  <View style={[styles.checkbox, joinTeam && styles.checkboxCheckedTeam]}>
                     {joinTeam && <Text style={styles.checkMark}>✓</Text>}
                   </View>
-                  <Text style={styles.checkLabel}>단체전 참가 신청</Text>
+                  <View style={{ flex: 1 }}>
+                    <Text style={[styles.eventPickTitle, joinTeam && { color: '#0F766E' }]}>
+                      🤝 단체전 참가 신청
+                    </Text>
+                    <Text style={styles.eventPickDesc}>
+                      {allowSoloTeamReg
+                        ? '다음 화면에서 [본인만 신청] 또는 [다른 팀원도 함께 신청]을 선택합니다.'
+                        : `${activeTeamMinPlayers}~${activeTeamMaxPlayers}명 팀을 구성하여 출전합니다.`}
+                    </Text>
+                  </View>
                 </TouchableOpacity>
               )}
             </View>
 
-            {/* 3. 개인전 출전 부서 */}
+            {/* 개인전 출전 부서 */}
             {joinIndividual && tournament.enableIndividual !== false && (
               <View style={styles.card}>
-                <Text style={styles.sectionTitle}>3. 개인전 출전 부서</Text>
+                <Text style={styles.sectionTitle}>개인전 출전 부서 선택</Text>
                 {eligibleIndDivisions.length === 0 ? (
                   <Text style={styles.errorText}>현재 성별·부수에 해당하는 개인전 부서가 없습니다.</Text>
                 ) : (
@@ -1368,189 +1454,208 @@ export default function TournamentRegistrationScreen({
               </View>
             )}
 
-            {/* 4. 단체전 참가 신청 (팀명·팀원 미입력 개인 신청 / 2인 이상 팀 직접 구성 선택) */}
+            {/* 단체전 출전 부서 */}
             {joinTeam && tournament.enableTeam && (
               <View style={styles.card}>
-                <Text style={styles.sectionTitle}>4. 단체전 참가 신청</Text>
-
-                {eligibleTeamDivisions.map((div) => {
-                  const selected = activeTeamDivision?.id === div.id;
-                  const divMin = getEffectiveTeamMinPlayers(div);
-                  const divMax = Math.max(divMin, Number(div.teamConfig?.maxPlayers) || 4);
-                  return (
-                    <TouchableOpacity
-                      key={div.id}
-                      style={[styles.divOption, selected && styles.divOptionActive]}
-                      onPress={() => setSelectedTeamDivId(div.id)}
-                    >
-                      <Text style={styles.divTitle}>{div.name}</Text>
-                      <Text style={styles.divMeta}>
-                        팀 인원 {divMin}~{divMax}명
-                        {div.teamConfig?.allowSoloRegistration !== false ? ' · 팀원 없이 개인 신청 가능' : ''}
-                        {div.teamConfig?.gradeSumLimit?.enabled
-                          ? ` · 합산 ${div.teamConfig.gradeSumLimit.minSum ?? 0}부 이상`
-                          : ''}
-                      </Text>
-                    </TouchableOpacity>
-                  );
-                })}
-
-                {/* 신청 방식 선택: 개인 신청(팀명·팀원 미입력) vs 팀 직접 구성 */}
-                {allowSoloTeamReg && (
-                  <View style={{ marginTop: 8, marginBottom: 4 }}>
-                    <Text style={styles.smallLabel}>신청 방식 선택</Text>
-                    <View style={styles.row}>
-                      <TouchableOpacity
-                        style={[
-                          styles.chip,
-                          effectiveTeamEntryMode === 'solo' && styles.chipActive,
-                        ]}
-                        onPress={() => setTeamEntryMode('solo')}
-                      >
-                        <Text
-                          style={[
-                            styles.chipText,
-                            { fontSize: 12.5 },
-                            effectiveTeamEntryMode === 'solo' && styles.chipTextActive,
-                          ]}
-                        >
-                          👤 본인만 신청 (팀명·팀원 미입력)
-                        </Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={[
-                          styles.chip,
-                          effectiveTeamEntryMode === 'team' && styles.chipActive,
-                        ]}
-                        onPress={() => setTeamEntryMode('team')}
-                      >
-                        <Text
-                          style={[
-                            styles.chipText,
-                            { fontSize: 12.5 },
-                            effectiveTeamEntryMode === 'team' && styles.chipTextActive,
-                          ]}
-                        >
-                          🤝 다른 팀원도 함께 신청 ({activeTeamMinPlayers}명 이상)
-                        </Text>
-                      </TouchableOpacity>
-                    </View>
-                  </View>
-                )}
-
-                {effectiveTeamEntryMode === 'solo' ? (
-                  <View style={styles.soloInfoBox}>
-                    <Text style={styles.soloInfoTitle}>
-                      👤 팀명·팀원 없이 개인으로 단체전에 신청합니다
-                    </Text>
-                    <Text style={styles.soloInfoDesc}>
-                      신청자: {applicantShortName || '미입력'} / {gender === 'male' ? '남' : '여'}
-                      {'\n'}팀명과 팀원을 적지 않아도 바로 제출할 수 있으며, 추후 운영자가 팀을 편성해 드립니다.
-                    </Text>
-                  </View>
+                <Text style={styles.sectionTitle}>단체전 출전 부서 선택</Text>
+                {eligibleTeamDivisions.length === 0 ? (
+                  <Text style={styles.errorText}>현재 성별·부수에 해당하는 단체전 부서가 없습니다.</Text>
                 ) : (
-                  <>
-                    <TextInput
-                      style={[styles.input, { marginTop: 8 }]}
-                      placeholder="팀명 (선택 · 미입력 시 '성명 팀' 자동 지정)"
-                      placeholderTextColor="#94A3B8"
-                      value={teamName}
-                      onChangeText={setTeamName}
-                    />
-
-                    <Text style={styles.smallLabel}>
-                      1번 선수(본인/대표): {applicantShortName || '미입력'} / {gender === 'male' ? '남' : '여'}
-                    </Text>
-
-                    {teammates.map((m, idx) => {
-                      const mSuggests = activeMemberSuggestIdx === idx ? getMemberSuggestions(m.realName) : [];
-                      const minExtra = Math.max(1, activeTeamMinPlayers - 1);
-                      return (
-                        <View key={idx} style={styles.memberBox}>
-                          <View style={styles.rowBetween}>
-                            <Text style={styles.memberTitle}>
-                              {idx + 2}번 팀원 {m.realName.trim() ? `→ ${formatPlayerShortName(m.realName.trim(), m.grade)}` : '(선택 입력)'}
-                            </Text>
-                            {idx >= minExtra && (
-                              <TouchableOpacity onPress={() => removeTeammateSlot(idx)}>
-                                <Text style={styles.deleteText}>제거</Text>
-                              </TouchableOpacity>
-                            )}
-                          </View>
-                          <TextInput
-                            style={styles.input}
-                            placeholder="팀원 성명 (입력 시 선수 DB 자동 검색 · 비워두면 개인 신청)"
-                            placeholderTextColor="#94A3B8"
-                            value={m.realName}
-                            onChangeText={(v) => {
-                              updateTeammate(idx, { realName: v });
-                              setActiveMemberSuggestIdx(idx);
-                            }}
-                          />
-
-                          {mSuggests.length > 0 && (
-                            <View style={styles.suggestBox}>
-                              {mSuggests.map((p, sIdx) => (
-                                <TouchableOpacity
-                                  key={`msug-${idx}-${sIdx}`}
-                                  style={styles.suggestRow}
-                                  onPress={() => handlePickMemberFromDb(idx, p)}
-                                >
-                                  <Text style={styles.suggestName}>{formatPlayerDbLabel(p)}</Text>
-                                  <Text style={styles.suggestMeta}>
-                                    {p.club && p.club !== DEFAULT_CLUB_KEY && p.club !== '기본클럽' && p.club !== '기본동호회' ? p.club : '기본동호회'}
-                                  </Text>
-                                </TouchableOpacity>
-                              ))}
-                            </View>
-                          )}
-
-                          <View style={styles.row}>
-                            <TouchableOpacity
-                              style={[styles.smallBtn, m.gender === 'male' && styles.chipActive]}
-                              onPress={() => updateTeammate(idx, { gender: 'male' })}
-                            >
-                              <Text style={m.gender === 'male' ? styles.chipTextActive : styles.chipText}>남</Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                              style={[styles.smallBtn, m.gender === 'female' && styles.chipActive]}
-                              onPress={() => updateTeammate(idx, { gender: 'female' })}
-                            >
-                              <Text style={m.gender === 'female' ? styles.chipTextActive : styles.chipText}>여</Text>
-                            </TouchableOpacity>
-                            <TouchableOpacity
-                              style={styles.smallBtn}
-                              onPress={() => {
-                                const nextG = Math.max(0, m.grade - 1);
-                                updateTeammate(idx, { grade: nextG, gradeText: nextG === 0 ? '선수부' : String(nextG) });
-                              }}
-                            >
-                              <Text>-</Text>
-                            </TouchableOpacity>
-                            <Text style={styles.gradeInline}>{getGradeLabel(m.grade)}</Text>
-                            <TouchableOpacity
-                              style={styles.smallBtn}
-                              onPress={() => {
-                                const nextG = Math.min(MAX_GRADE, m.grade + 1);
-                                updateTeammate(idx, { grade: nextG, gradeText: nextG === 0 ? '선수부' : String(nextG) });
-                              }}
-                            >
-                              <Text>+</Text>
-                            </TouchableOpacity>
-                          </View>
-                        </View>
-                      );
-                    })}
-
-                    {teammates.length < activeTeamMaxPlayers - 1 && (
-                      <TouchableOpacity style={styles.addMemberBtn} onPress={addTeammateSlot}>
-                        <Text style={styles.addMemberText}>
-                          + {teammates.length + 2}번 팀원 추가 (최대 {activeTeamMaxPlayers}명)
+                  eligibleTeamDivisions.map((div) => {
+                    const selected = activeTeamDivision?.id === div.id;
+                    const divMin = getEffectiveTeamMinPlayers(div);
+                    const divMax = Math.max(divMin, Number(div.teamConfig?.maxPlayers) || 4);
+                    return (
+                      <TouchableOpacity
+                        key={div.id}
+                        style={[styles.divOption, selected && styles.divOptionActive]}
+                        onPress={() => setSelectedTeamDivId(div.id)}
+                      >
+                        <Text style={styles.divTitle}>{div.name}</Text>
+                        <Text style={styles.divMeta}>
+                          팀 인원 {divMin}~{divMax}명
+                          {div.teamConfig?.allowSoloRegistration !== false ? ' · 본인만 신청 가능' : ''}
+                          {div.teamConfig?.gradeSumLimit?.enabled
+                            ? ` · 합산 ${div.teamConfig.gradeSumLimit.minSum ?? 0}부 이상`
+                            : ''}
                         </Text>
                       </TouchableOpacity>
-                    )}
-                  </>
+                    );
+                  })
                 )}
+              </View>
+            )}
+
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TouchableOpacity
+                style={[styles.submitBtn, { flex: 1, backgroundColor: '#E2E8F0' }]}
+                onPress={() => setApplyStep(1)}
+              >
+                <Text style={[styles.submitBtnText, { color: '#334155' }]}>← 이전</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.submitBtn, { flex: 2.3 }]} onPress={handleProceedFromStep2}>
+                <Text style={styles.submitBtnText}>
+                  {joinTeam && tournament.enableTeam
+                    ? allowSoloTeamReg
+                      ? '다음: 단체전 신청 방식 선택 →'
+                      : '다음: 팀원 정보 입력 →'
+                    : canApprove
+                    ? '참가 등록 및 즉시 승인'
+                    : '참가 신청 제출하기'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+            </>
+            )}
+
+            {/* ==================== 3단계: 단체전 신청 방식 선택 (전용 고가독성 선택 화면) ==================== */}
+            {applyStep === 3 && joinTeam && tournament.enableTeam && (
+            <>
+            <View style={styles.applicantSummaryBar}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.applicantSummaryTitle}>
+                  신청자: {applicantShortName || realName.trim()} ({gender === 'female' ? '여' : '남'})
+                </Text>
+                <Text style={styles.applicantSummarySub}>
+                  {joinIndividual && tournament.enableIndividual !== false ? '개인전 + ' : ''}
+                  단체전: {activeTeamDivision?.name || '단체전'}
+                </Text>
+              </View>
+              <TouchableOpacity style={styles.backStepBtn} onPress={() => setApplyStep(2)}>
+                <Text style={styles.backStepBtnTxt}>← 종목 변경</Text>
+              </TouchableOpacity>
+            </View>
+
+            <View style={styles.card}>
+              <Text style={styles.modeGateTitle}>단체전을 어떤 방식으로 신청하시겠습니까?</Text>
+              <Text style={styles.modeGateSub}>
+                아래 두 가지 방법 중 원하시는 방식을 선택해 주세요.
+              </Text>
+
+              {/* 선택 카드 1: 본인만 신청하기 */}
+              <TouchableOpacity
+                activeOpacity={0.85}
+                style={[styles.modeChoiceCard, styles.modeChoiceSolo]}
+                onPress={() => {
+                  setTeamEntryMode('solo');
+                  setApplyStep(4);
+                }}
+              >
+                <View style={[styles.modeChoiceIconBox, { backgroundColor: '#CCFBF1' }]}>
+                  <Text style={{ fontSize: 26 }}>👤</Text>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <View style={[styles.modeChoiceTag, { backgroundColor: '#0F766E' }]}>
+                    <Text style={styles.modeChoiceTagTxt}>간편 신청 · 팀명/팀원 입력 안 함</Text>
+                  </View>
+                  <Text style={[styles.modeChoiceTitle, { color: '#134E4A' }]}>
+                    본인만 신청하기
+                  </Text>
+                  <Text style={[styles.modeChoiceDesc, { color: '#115E59' }]}>
+                    팀원이 아직 정해지지 않았거나 운영자 배정을 원하실 때 선택하세요. 본인 정보만으로 바로 신청할 수 있습니다.
+                  </Text>
+                  <Text style={[styles.modeChoiceCta, { color: '#0F766E' }]}>
+                    본인만 신청으로 진행하기 →
+                  </Text>
+                </View>
+              </TouchableOpacity>
+
+              {/* 선택 카드 2: 다른 팀원도 함께 신청하기 */}
+              <TouchableOpacity
+                activeOpacity={0.85}
+                style={[styles.modeChoiceCard, styles.modeChoiceTeam]}
+                onPress={() => {
+                  setTeamEntryMode('team');
+                  setApplyStep(4);
+                }}
+              >
+                <View style={[styles.modeChoiceIconBox, { backgroundColor: '#DBEAFE' }]}>
+                  <Text style={{ fontSize: 26 }}>🤝</Text>
+                </View>
+                <View style={{ flex: 1 }}>
+                  <View style={[styles.modeChoiceTag, { backgroundColor: '#1D4ED8' }]}>
+                    <Text style={styles.modeChoiceTagTxt}>
+                      팀 직접 구성 · {activeTeamMinPlayers}~{activeTeamMaxPlayers}명 입력
+                    </Text>
+                  </View>
+                  <Text style={[styles.modeChoiceTitle, { color: '#1E3A8A' }]}>
+                    다른 팀원도 함께 신청하기
+                  </Text>
+                  <Text style={[styles.modeChoiceDesc, { color: '#1E40AF' }]}>
+                    함께 출전할 팀원({activeTeamMinPlayers}명 이상)을 선수 DB 자동 검색으로 추가해 팀으로 한 번에 신청합니다.
+                  </Text>
+                  <Text style={[styles.modeChoiceCta, { color: '#1D4ED8' }]}>
+                    팀원 입력 화면으로 이동 →
+                  </Text>
+                </View>
+              </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity
+              style={[styles.submitBtn, { backgroundColor: '#E2E8F0' }]}
+              onPress={() => setApplyStep(2)}
+            >
+              <Text style={[styles.submitBtnText, { color: '#334155' }]}>← 이전 (참가 종목 선택)</Text>
+            </TouchableOpacity>
+            </>
+            )}
+
+            {/* ==================== 4단계: 본인만 신청 최종 확인 OR 다른 팀원 함께 입력 화면 ==================== */}
+            {applyStep === 4 && joinTeam && tournament.enableTeam && (
+            <>
+            <View style={styles.applicantSummaryBar}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.applicantSummaryTitle}>
+                  {effectiveTeamEntryMode === 'solo'
+                    ? '👤 단체전 · 본인만 신청 확인'
+                    : '🤝 단체전 · 다른 팀원도 함께 신청'}
+                </Text>
+                <Text style={styles.applicantSummarySub}>
+                  신청자: {applicantShortName || realName.trim()} ({gender === 'female' ? '여' : '남'}) · {activeTeamDivision?.name}
+                </Text>
+              </View>
+              {allowSoloTeamReg && (
+                <TouchableOpacity style={styles.backStepBtn} onPress={() => setApplyStep(3)}>
+                  <Text style={styles.backStepBtnTxt}>← 방식 변경</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+
+            {effectiveTeamEntryMode === 'solo' ? (
+              <View style={styles.card}>
+                <View style={styles.soloConfirmBox}>
+                  <Text style={styles.soloConfirmTitle}>
+                    👤 팀명 · 팀원 입력 없이 본인만 신청합니다
+                  </Text>
+                  <View style={styles.soloConfirmRow}>
+                    <Text style={styles.soloConfirmKey}>신청자</Text>
+                    <Text style={styles.soloConfirmVal}>
+                      {applicantShortName || realName.trim()} ({gender === 'female' ? '여' : '남'}) · {clubName.trim() || '기본동호회'}
+                    </Text>
+                  </View>
+                  <View style={styles.soloConfirmRow}>
+                    <Text style={styles.soloConfirmKey}>신청 종목</Text>
+                    <Text style={styles.soloConfirmVal}>
+                      {joinIndividual && tournament.enableIndividual !== false
+                        ? '개인전 + 단체전 (본인만 신청)'
+                        : '단체전 (본인만 신청 · 팀 미배정)'}
+                    </Text>
+                  </View>
+                  <View style={styles.soloConfirmRow}>
+                    <Text style={styles.soloConfirmKey}>단체전 부서</Text>
+                    <Text style={styles.soloConfirmVal}>{activeTeamDivision?.name || '단체전'}</Text>
+                  </View>
+                  <Text style={styles.soloConfirmNote}>
+                    ※ 신청 제출 후 운영자가 추후 팀을 편성해 드립니다. 함께 나갈 팀원이 있다면 아래에서 팀원 입력 화면으로 바꿀 수 있습니다.
+                  </Text>
+                </View>
+
+                <TouchableOpacity
+                  style={styles.switchToTeamBtn}
+                  onPress={() => setTeamEntryMode('team')}
+                >
+                  <Text style={styles.switchToTeamTxt}>🤝 다른 팀원도 함께 입력하기 →</Text>
+                </TouchableOpacity>
 
                 {teamValidation && (
                   <View
@@ -1560,8 +1665,132 @@ export default function TournamentRegistrationScreen({
                     ]}
                   >
                     <Text style={styles.validationTitle}>
-                      {isSubmittingSoloTeam
-                        ? `개인 신청 (팀 미배정 · ${getGradeLabel(grade)}) — ${teamValidation.isValid ? '출전 가능' : '조건 확인 필요'}`
+                      본인 단독 신청 ({getGradeLabel(grade)}) — {teamValidation.isValid ? '출전 가능' : '조건 확인 필요'}
+                    </Text>
+                    {teamValidation.errors.map((e, i) => (
+                      <Text key={i} style={styles.errorText}>• {e}</Text>
+                    ))}
+                  </View>
+                )}
+              </View>
+            ) : (
+              <View style={styles.card}>
+                <Text style={styles.sectionTitle}>단체전 팀명 · 팀원 입력 (DB 자동 검색)</Text>
+
+                <TextInput
+                  style={[styles.input, { marginTop: 4 }]}
+                  placeholder="팀명 (선택 · 미입력 시 '성명 팀' 자동 지정)"
+                  placeholderTextColor="#94A3B8"
+                  value={teamName}
+                  onChangeText={setTeamName}
+                />
+
+                <View style={styles.captainBox}>
+                  <Text style={styles.captainBoxTxt}>
+                    1번 선수 (본인 · 대표): {applicantShortName || '미입력'} / {gender === 'male' ? '남' : '여'}
+                  </Text>
+                </View>
+
+                {teammates.map((m, idx) => {
+                  const mSuggests = activeMemberSuggestIdx === idx ? getMemberSuggestions(m.realName) : [];
+                  const minExtra = Math.max(1, activeTeamMinPlayers - 1);
+                  return (
+                    <View key={idx} style={styles.memberBox}>
+                      <View style={styles.rowBetween}>
+                        <Text style={styles.memberTitle}>
+                          {idx + 2}번 팀원 {m.realName.trim() ? `→ ${formatPlayerShortName(m.realName.trim(), m.grade)}` : '(필수 입력)'}
+                        </Text>
+                        {idx >= minExtra && (
+                          <TouchableOpacity onPress={() => removeTeammateSlot(idx)}>
+                            <Text style={styles.deleteText}>제거</Text>
+                          </TouchableOpacity>
+                        )}
+                      </View>
+                      <TextInput
+                        style={styles.input}
+                        placeholder="팀원 성명 입력 (공용 선수 DB 자동 검색)"
+                        placeholderTextColor="#94A3B8"
+                        value={m.realName}
+                        onChangeText={(v) => {
+                          updateTeammate(idx, { realName: v });
+                          setActiveMemberSuggestIdx(idx);
+                        }}
+                      />
+
+                      {mSuggests.length > 0 && (
+                        <View style={styles.suggestBox}>
+                          {mSuggests.map((p, sIdx) => (
+                            <TouchableOpacity
+                              key={`msug-${idx}-${sIdx}`}
+                              style={styles.suggestRow}
+                              onPress={() => handlePickMemberFromDb(idx, p)}
+                            >
+                              <Text style={styles.suggestName}>{formatPlayerDbLabel(p)}</Text>
+                              <Text style={styles.suggestMeta}>
+                                {p.club && p.club !== DEFAULT_CLUB_KEY && p.club !== '기본클럽' && p.club !== '기본동호회' ? p.club : '기본동호회'}
+                              </Text>
+                            </TouchableOpacity>
+                          ))}
+                        </View>
+                      )}
+
+                      <View style={styles.row}>
+                        <TouchableOpacity
+                          style={[styles.smallBtn, m.gender === 'male' && styles.chipActive]}
+                          onPress={() => updateTeammate(idx, { gender: 'male' })}
+                        >
+                          <Text style={m.gender === 'male' ? styles.chipTextActive : styles.chipText}>남</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={[styles.smallBtn, m.gender === 'female' && styles.chipActive]}
+                          onPress={() => updateTeammate(idx, { gender: 'female' })}
+                        >
+                          <Text style={m.gender === 'female' ? styles.chipTextActive : styles.chipText}>여</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.smallBtn}
+                          onPress={() => {
+                            const nextG = Math.max(0, m.grade - 1);
+                            updateTeammate(idx, { grade: nextG, gradeText: nextG === 0 ? '선수부' : String(nextG) });
+                          }}
+                        >
+                          <Text>-</Text>
+                        </TouchableOpacity>
+                        <Text style={styles.gradeInline}>{getGradeLabel(m.grade)}</Text>
+                        <TouchableOpacity
+                          style={styles.smallBtn}
+                          onPress={() => {
+                            const nextG = Math.min(MAX_GRADE, m.grade + 1);
+                            updateTeammate(idx, { grade: nextG, gradeText: nextG === 0 ? '선수부' : String(nextG) });
+                          }}
+                        >
+                          <Text>+</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  );
+                })}
+
+                {teammates.length < activeTeamMaxPlayers - 1 && (
+                  <TouchableOpacity style={styles.addMemberBtn} onPress={addTeammateSlot}>
+                    <Text style={styles.addMemberText}>
+                      + {teammates.length + 2}번 팀원 추가 (최대 {activeTeamMaxPlayers}명)
+                    </Text>
+                  </TouchableOpacity>
+                )}
+
+                {teamValidation && (
+                  <View
+                    style={[
+                      styles.validationBox,
+                      teamValidation.isValid && filledTeammates.length >= activeTeamMinPlayers - 1
+                        ? styles.validOk
+                        : styles.validFail,
+                    ]}
+                  >
+                    <Text style={styles.validationTitle}>
+                      {filledTeammates.length < activeTeamMinPlayers - 1
+                        ? `현재 ${allTeamMembers.length}명 입력됨 — 최소 ${activeTeamMinPlayers}명 이상 팀원 성명을 입력해 주세요`
                         : `팀 ${allTeamMembers.length}명 · 부수 합산(${teamValidation.calcMode === 'top3' ? '상위 3명' : '전체'}): ${teamValidation.gradeSum}부 — ${teamValidation.isValid ? '출전 가능' : '조건 확인 필요'}`}
                     </Text>
                     {teamValidation.errors.map((e, i) => (
@@ -1575,20 +1804,24 @@ export default function TournamentRegistrationScreen({
             <View style={{ flexDirection: 'row', gap: 8 }}>
               <TouchableOpacity
                 style={[styles.submitBtn, { flex: 1, backgroundColor: '#E2E8F0' }]}
-                onPress={() => setApplyStep(1)}
+                onPress={() => setApplyStep(allowSoloTeamReg ? 3 : 2)}
               >
                 <Text style={[styles.submitBtnText, { color: '#334155' }]}>← 이전</Text>
               </TouchableOpacity>
-              <TouchableOpacity style={[styles.submitBtn, { flex: 2.2 }]} onPress={handleSubmit}>
+              <TouchableOpacity style={[styles.submitBtn, { flex: 2.3 }]} onPress={handleSubmit}>
                 <Text style={styles.submitBtnText}>
-                  {canApprove ? '참가 등록 및 즉시 승인' : '참가 신청 제출하기'}
+                  {canApprove
+                    ? '참가 등록 및 즉시 승인'
+                    : effectiveTeamEntryMode === 'solo'
+                    ? '✅ 본인 정보로 참가 신청 제출'
+                    : '✅ 팀 참가 신청 제출하기'}
                 </Text>
               </TouchableOpacity>
             </View>
             </>
             )}
 
-            {applyStep === 3 && lastSubmittedSummary && (
+            {applyStep === 5 && lastSubmittedSummary && (
               <View style={styles.doneCard}>
                 <Text style={styles.doneIcon}>✅</Text>
                 <Text style={styles.doneTitle}>
@@ -2060,4 +2293,97 @@ const styles = StyleSheet.create({
   doneActionTxt: { fontSize: 12.5, fontWeight: '800' },
   doneNewBtn: { marginTop: 14, paddingVertical: 8, paddingHorizontal: 14 },
   doneNewBtnTxt: { fontSize: 12.5, fontWeight: '700', color: '#64748B', textDecorationLine: 'underline' },
+  wizardStepPillDone: { backgroundColor: '#DBEAFE' },
+  wizardStepTxtDone: { color: '#1D4ED8', fontWeight: '800' },
+  eventPickCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    padding: 14,
+    borderRadius: 12,
+    borderWidth: 1.5,
+    borderColor: '#CBD5E1',
+    backgroundColor: '#FFFFFF',
+    marginBottom: 10,
+    gap: 10,
+  },
+  eventPickCardOn: { borderColor: '#2563EB', backgroundColor: '#EFF6FF' },
+  eventPickCardOnTeam: { borderColor: '#0F766E', backgroundColor: '#F0FDFA' },
+  checkboxCheckedTeam: { backgroundColor: '#0F766E', borderColor: '#0F766E' },
+  eventPickTitle: { fontSize: 15.5, fontWeight: '800', color: '#0F172A' },
+  eventPickDesc: { fontSize: 12, color: '#64748B', marginTop: 2 },
+  modeGateTitle: { fontSize: 17.5, fontWeight: '900', color: '#0F172A', marginBottom: 4 },
+  modeGateSub: { fontSize: 13, color: '#64748B', marginBottom: 14 },
+  modeChoiceCard: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 14,
+    borderRadius: 16,
+    padding: 16,
+    borderWidth: 2,
+    marginBottom: 12,
+    shadowColor: '#0F172A',
+    shadowOffset: { width: 0, height: 3 },
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    elevation: 2,
+  },
+  modeChoiceSolo: { backgroundColor: '#F0FDFA', borderColor: '#2DD4BF' },
+  modeChoiceTeam: { backgroundColor: '#EFF6FF', borderColor: '#3B82F6' },
+  modeChoiceIconBox: {
+    width: 52,
+    height: 52,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  modeChoiceTag: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: 999,
+    marginBottom: 6,
+  },
+  modeChoiceTagTxt: { color: '#FFFFFF', fontSize: 11, fontWeight: '800' },
+  modeChoiceTitle: { fontSize: 17, fontWeight: '900', marginBottom: 5 },
+  modeChoiceDesc: { fontSize: 12.5, lineHeight: 19, marginBottom: 8 },
+  modeChoiceCta: { fontSize: 13.5, fontWeight: '900' },
+  soloConfirmBox: {
+    backgroundColor: '#F0FDFA',
+    borderWidth: 1.5,
+    borderColor: '#5EEAD4',
+    borderRadius: 12,
+    padding: 14,
+  },
+  soloConfirmTitle: { fontSize: 15.5, fontWeight: '900', color: '#0F766E', marginBottom: 10 },
+  soloConfirmRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    paddingVertical: 5,
+    borderBottomWidth: 1,
+    borderColor: '#CCFBF1',
+    gap: 8,
+  },
+  soloConfirmKey: { fontSize: 12.5, fontWeight: '700', color: '#475569' },
+  soloConfirmVal: { fontSize: 13, fontWeight: '800', color: '#0F172A', flexShrink: 1, textAlign: 'right' },
+  soloConfirmNote: { fontSize: 12, color: '#115E59', marginTop: 10, lineHeight: 18 },
+  switchToTeamBtn: {
+    marginTop: 10,
+    paddingVertical: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+    backgroundColor: '#EFF6FF',
+    alignItems: 'center',
+  },
+  switchToTeamTxt: { fontSize: 13, fontWeight: '800', color: '#1D4ED8' },
+  captainBox: {
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    borderRadius: 8,
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    marginBottom: 4,
+  },
+  captainBoxTxt: { fontSize: 13, fontWeight: '800', color: '#1E3A8A' },
 });
