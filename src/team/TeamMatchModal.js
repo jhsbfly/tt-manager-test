@@ -16,8 +16,13 @@ import {
   StyleSheet,
 } from 'react-native';
 import { evaluateTeamMatch, TEAM_MATCH_FORMATS } from './teamDivisionUtils';
-import { getMatchLockStatus, DEFAULT_AUTO_LOCK_MINUTES } from './teamLockUtils';
-import { getServerNowMs } from '../../appUtils';
+import {
+  getMatchLockStatus,
+  getSubMatchLockStatus,
+  hasSubMatchScore,
+  DEFAULT_AUTO_LOCK_MINUTES,
+} from './teamLockUtils';
+import { getServerNowMs, confirmAction } from '../../appUtils';
 
 // 체육관 통신 음영 대비 로컬 임시저장(대회·부서·양팀 ID까지 포함해 타 매치 오염 원천 차단)
 const draftMemoryStore = {};
@@ -162,8 +167,16 @@ export default function TeamMatchModal({
 
   const formatMeta = TEAM_MATCH_FORMATS[draft.formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
 
+  const isSubReadOnly = (order) => {
+    if (effectiveReadOnly) return true;
+    if (editorScope?.canBypassLock) return false;
+    const serverSub = (match?.subMatches || draft?.subMatches || []).find((s) => s.order === order);
+    const st = getSubMatchLockStatus(serverSub, autoLockMinutes, nowMs, match || draft);
+    return st.isLocked;
+  };
+
   const handleSetSubScore = (order, scoreA, scoreB) => {
-    if (effectiveReadOnly || isSaving) return;
+    if (isSubReadOnly(order) || isSaving) return;
     const safeA = Math.max(0, Math.min(99, Number(scoreA) || 0));
     const safeB = Math.max(0, Math.min(99, Number(scoreB) || 0));
     const nextSubs = (draft.subMatches || []).map((sub) =>
@@ -175,7 +188,7 @@ export default function TeamMatchModal({
   };
 
   const handleAdjustSubScore = (order, side, delta) => {
-    if (effectiveReadOnly || isSaving) return;
+    if (isSubReadOnly(order) || isSaving) return;
     const target = (draft.subMatches || []).find((s) => s.order === order);
     if (!target) return;
     const curA = Number(target.setScoreA || 0);
@@ -188,7 +201,7 @@ export default function TeamMatchModal({
   };
 
   const handleChangeSubScoreInput = (order, side, rawText) => {
-    if (effectiveReadOnly || isSaving) return;
+    if (isSubReadOnly(order) || isSaving) return;
     const cleaned = String(rawText || '').replace(/[^0-9]/g, '');
     const parsed = cleaned === '' ? 0 : Math.min(99, parseInt(cleaned, 10));
     const target = (draft.subMatches || []).find((s) => s.order === order);
@@ -201,7 +214,7 @@ export default function TeamMatchModal({
   };
 
   const togglePlayer = (order, side, playerName) => {
-    if (effectiveReadOnly || isSaving) return;
+    if (isSubReadOnly(order) || isSaving) return;
     const key = side === 'A' ? 'playersA' : 'playersB';
     const nextSubs = (draft.subMatches || []).map((sub) => {
       if (sub.order !== order) return sub;
@@ -228,22 +241,37 @@ export default function TeamMatchModal({
     setSaveFeedback(null);
   };
 
-  // 중복 클릭 차단 + 저장 완료/통신 지연 명확 피드백
-  const handlePressSave = async () => {
+  const executeSave = async ({
+    targetSubOrder = null,
+    lockSubOrder = null,
+    lockEntireMatch = false,
+    closeAfter = false,
+    okLabel = '저장 완료 ✓',
+  } = {}) => {
     if (effectiveReadOnly || isSaving) return;
     setIsSaving(true);
     setSaveFeedback(null);
     try {
-      await onSave(draft);
+      const committed = await onSave(draft, {
+        targetSubOrder,
+        lockSubOrder,
+        lockEntireMatch,
+        stopOnDecided,
+      });
       clearLocalDraft(storageKey, draft.matchId);
       setHasUnsavedLocalDraft(false);
-      setSaveFeedback({ type: 'ok', text: '저장 완료 ✓' });
-      setTimeout(() => {
+      if (committed) setDraft(committed);
+      setNowMs(getServerNowMs());
+      setSaveFeedback({ type: 'ok', text: okLabel });
+      if (closeAfter) {
+        setTimeout(() => {
+          setIsSaving(false);
+          onClose();
+        }, 450);
+      } else {
         setIsSaving(false);
-        onClose();
-      }, 450);
+      }
     } catch (err) {
-      // 통신 지연/오프라인 실패 시 격리 키로 로컬 임시저장 보존 -> 입력값 유실 제로
       saveLocalDraft(storageKey, draft);
       setHasUnsavedLocalDraft(true);
       setSaveFeedback({
@@ -252,6 +280,55 @@ export default function TeamMatchModal({
       });
       setIsSaving(false);
     }
+  };
+
+  const handleSaveSingleSub = (order) => {
+    executeSave({
+      targetSubOrder: order,
+      closeAfter: false,
+      okLabel: `✓ ${order}경기 점수가 저장되었습니다 (다른 경기도 계속 입력 가능)`,
+    });
+  };
+
+  const handleLockSingleSub = (sub) => {
+    if (!hasSubMatchScore(sub)) return;
+    confirmAction(
+      `🔒 ${sub.order}경기 점수 확정 잠금`,
+      `점수를 잠금하면 이후에는 참가자가 점수를 수정할 수 없습니다.\n(수정이 필요할 경우 운영자에게 문의해야 합니다.)\n\n${sub.order}경기 점수 (${sub.setScoreA || 0} : ${sub.setScoreB || 0})를 저장하고 확정 잠금하시겠습니까?`,
+      () => {
+        executeSave({
+          targetSubOrder: sub.order,
+          lockSubOrder: sub.order,
+          closeAfter: false,
+          okLabel: `🔒 ${sub.order}경기 점수가 저장 및 확정 잠금되었습니다.`,
+        });
+      },
+      '저장 후 잠금',
+      '취소'
+    );
+  };
+
+  const handlePressSave = () => {
+    executeSave({
+      closeAfter: false,
+      okLabel: '✓ 점수가 저장되었습니다. 확인 후 [🔒 잠금]을 누르면 확정할 수 있습니다.',
+    });
+  };
+
+  const handlePressSaveAndLockAll = () => {
+    confirmAction(
+      '🔒 입력된 경기 점수 일괄 잠금',
+      '점수를 잠금하면 이후에는 참가자가 점수를 수정할 수 없습니다.\n(수정이 필요할 경우 운영자에게 문의해야 합니다.)\n\n현재 입력된 모든 경기 점수를 저장하고 확정 잠금하시겠습니까?',
+      () => {
+        executeSave({
+          lockEntireMatch: true,
+          closeAfter: true,
+          okLabel: '🔒 모든 입력 점수가 저장 및 잠금되었습니다.',
+        });
+      },
+      '저장 후 잠금',
+      '취소'
+    );
   };
 
   const handleAdminLockToggle = async (action) => {
@@ -378,20 +455,54 @@ export default function TeamMatchModal({
               const sB = Number(sub.setScoreB || 0);
               const aWon = sub.winner === 'A';
               const bWon = sub.winner === 'B';
+              const serverSub = (match?.subMatches || []).find((ps) => ps.order === sub.order) || sub;
+              const subLock = getSubMatchLockStatus(serverSub, autoLockMinutes, nowMs, match || draft);
+              const subRO = effectiveReadOnly || (!editorScope?.canBypassLock && subLock.isLocked);
               return (
                 <View
                   key={sub.order}
-                  style={[styles.subCard, sub.isSkipped && styles.subCardSkipped]}
+                  style={[
+                    styles.subCard,
+                    sub.isSkipped && styles.subCardSkipped,
+                    subLock.isLocked && !sub.isSkipped && styles.subCardLocked,
+                  ]}
                 >
                   <View style={styles.subHeader}>
-                    <Text style={styles.subTitle}>
-                      {sub.order}경기 ({sub.type === 'doubles' ? '복식' : '단식'})
-                    </Text>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', flex: 1 }}>
+                      <Text style={styles.subTitle}>
+                        {sub.order}경기 ({sub.type === 'doubles' ? '복식' : '단식'})
+                      </Text>
+                      {!sub.isSkipped && Boolean(subLock.badgeText) && (
+                        <View
+                          style={[
+                            styles.subLockPill,
+                            subLock.isLocked
+                              ? styles.subLockPillRed
+                              : subLock.mode === 'manual_unlocked'
+                              ? styles.subLockPillGreen
+                              : styles.subLockPillAmber,
+                          ]}
+                        >
+                          <Text
+                            style={[
+                              styles.subLockPillTxt,
+                              subLock.isLocked
+                                ? { color: '#DC2626' }
+                                : subLock.mode === 'manual_unlocked'
+                                ? { color: '#047857' }
+                                : { color: '#B45309' },
+                            ]}
+                          >
+                            {subLock.badgeText}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
                       <Text style={styles.subScoreText}>
                         {sub.isSkipped ? '승부 확정(미진행)' : `${sA} : ${sB}`}
                       </Text>
-                      {!sub.isSkipped && !effectiveReadOnly && (sA > 0 || sB > 0) && (
+                      {!sub.isSkipped && !subRO && (sA > 0 || sB > 0) && (
                         <TouchableOpacity
                           style={styles.resetSubBtn}
                           onPress={() => handleSetSubScore(sub.order, 0, 0)}
@@ -412,7 +523,7 @@ export default function TeamMatchModal({
                               return (
                                 <TouchableOpacity
                                   key={m.name}
-                                  disabled={effectiveReadOnly || isSaving}
+                                  disabled={subRO || isSaving}
                                   style={[styles.playerChip, active && styles.playerChipActive]}
                                   onPress={() => togglePlayer(sub.order, 'A', m.name)}
                                 >
@@ -429,7 +540,7 @@ export default function TeamMatchModal({
                               return (
                                 <TouchableOpacity
                                   key={m.name}
-                                  disabled={effectiveReadOnly || isSaving}
+                                  disabled={subRO || isSaving}
                                   style={[styles.playerChip, active && styles.playerChipActiveB]}
                                   onPress={() => togglePlayer(sub.order, 'B', m.name)}
                                 >
@@ -462,34 +573,34 @@ export default function TeamMatchModal({
                           </Text>
                           <View style={styles.stepperGroup}>
                             <TouchableOpacity
-                              disabled={effectiveReadOnly || isSaving || sA <= 0}
+                              disabled={subRO || isSaving || sA <= 0}
                               style={[
                                 styles.stepBtn,
-                                (effectiveReadOnly || sA <= 0) && styles.stepBtnDisabled,
+                                (subRO || sA <= 0) && styles.stepBtnDisabled,
                               ]}
                               onPress={() => handleAdjustSubScore(sub.order, 'A', -1)}
                             >
                               <Text style={styles.stepBtnTxt}>-</Text>
                             </TouchableOpacity>
                             <TextInput
-                              editable={!effectiveReadOnly && !isSaving}
+                              editable={!subRO && !isSaving}
                               keyboardType="number-pad"
                               maxLength={2}
                               selectTextOnFocus
                               style={[
                                 styles.scoreInput,
                                 aWon && styles.scoreInputWinA,
-                                effectiveReadOnly && styles.scoreInputReadOnly,
+                                subRO && styles.scoreInputReadOnly,
                               ]}
                               value={String(sA)}
                               onChangeText={(txt) => handleChangeSubScoreInput(sub.order, 'A', txt)}
                             />
                             <TouchableOpacity
-                              disabled={effectiveReadOnly || isSaving}
+                              disabled={subRO || isSaving}
                               style={[
                                 styles.stepBtn,
                                 styles.stepBtnPlusA,
-                                effectiveReadOnly && styles.stepBtnDisabled,
+                                subRO && styles.stepBtnDisabled,
                               ]}
                               onPress={() => handleAdjustSubScore(sub.order, 'A', 1)}
                             >
@@ -504,34 +615,34 @@ export default function TeamMatchModal({
                         <View style={[styles.sideScoreWrap, styles.sideScoreWrapRight]}>
                           <View style={styles.stepperGroup}>
                             <TouchableOpacity
-                              disabled={effectiveReadOnly || isSaving || sB <= 0}
+                              disabled={subRO || isSaving || sB <= 0}
                               style={[
                                 styles.stepBtn,
-                                (effectiveReadOnly || sB <= 0) && styles.stepBtnDisabled,
+                                (subRO || sB <= 0) && styles.stepBtnDisabled,
                               ]}
                               onPress={() => handleAdjustSubScore(sub.order, 'B', -1)}
                             >
                               <Text style={styles.stepBtnTxt}>-</Text>
                             </TouchableOpacity>
                             <TextInput
-                              editable={!effectiveReadOnly && !isSaving}
+                              editable={!subRO && !isSaving}
                               keyboardType="number-pad"
                               maxLength={2}
                               selectTextOnFocus
                               style={[
                                 styles.scoreInput,
                                 bWon && styles.scoreInputWinB,
-                                effectiveReadOnly && styles.scoreInputReadOnly,
+                                subRO && styles.scoreInputReadOnly,
                               ]}
                               value={String(sB)}
                               onChangeText={(txt) => handleChangeSubScoreInput(sub.order, 'B', txt)}
                             />
                             <TouchableOpacity
-                              disabled={effectiveReadOnly || isSaving}
+                              disabled={subRO || isSaving}
                               style={[
                                 styles.stepBtn,
                                 styles.stepBtnPlusB,
-                                effectiveReadOnly && styles.stepBtnDisabled,
+                                subRO && styles.stepBtnDisabled,
                               ]}
                               onPress={() => handleAdjustSubScore(sub.order, 'B', 1)}
                             >
@@ -553,6 +664,35 @@ export default function TeamMatchModal({
                           </Text>
                         </View>
                       </View>
+
+                      {!subRO && (
+                        <View style={styles.subActionBar}>
+                          <TouchableOpacity
+                            disabled={isSaving}
+                            style={[styles.subSaveBtn, isSaving && { opacity: 0.6 }]}
+                            onPress={() => handleSaveSingleSub(sub.order)}
+                          >
+                            <Text style={styles.subSaveBtnTxt}>💾 {sub.order}경기 저장</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            disabled={isSaving || (sA === 0 && sB === 0)}
+                            style={[
+                              styles.subLockBtn,
+                              (isSaving || (sA === 0 && sB === 0)) && styles.subLockBtnDisabled,
+                            ]}
+                            onPress={() => handleLockSingleSub(sub)}
+                          >
+                            <Text
+                              style={[
+                                styles.subLockBtnTxt,
+                                (sA === 0 && sB === 0) && { color: '#94A3B8' },
+                              ]}
+                            >
+                              🔒 저장 후 잠금
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      )}
                     </>
                   )}
                 </View>
@@ -594,23 +734,36 @@ export default function TeamMatchModal({
               </TouchableOpacity>
             )}
             <TouchableOpacity disabled={isSaving} style={styles.cancelBtn} onPress={onClose}>
-              <Text style={styles.cancelText}>{effectiveReadOnly ? '닫기' : '취소'}</Text>
+              <Text style={styles.cancelText}>닫기</Text>
             </TouchableOpacity>
             {!effectiveReadOnly && (
-              <TouchableOpacity
-                disabled={isSaving}
-                style={[styles.saveBtn, isSaving && { opacity: 0.7 }]}
-                onPress={handlePressSave}
-              >
-                {isSaving ? (
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                    <ActivityIndicator size="small" color="#FFF" />
-                    <Text style={styles.saveText}>저장 중...</Text>
-                  </View>
-                ) : (
-                  <Text style={styles.saveText}>{saveButtonLabel}</Text>
+              <>
+                <TouchableOpacity
+                  disabled={isSaving}
+                  style={[styles.saveBtn, isSaving && { opacity: 0.7 }]}
+                  onPress={handlePressSave}
+                >
+                  {isSaving ? (
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <ActivityIndicator size="small" color="#FFF" />
+                      <Text style={styles.saveText}>저장 중...</Text>
+                    </View>
+                  ) : (
+                    <Text style={styles.saveText}>💾 전체 저장</Text>
+                  )}
+                </TouchableOpacity>
+                {(draft.subMatches || []).some(
+                  (s) => !s.isSkipped && hasSubMatchScore(s) && !isSubReadOnly(s.order)
+                ) && (
+                  <TouchableOpacity
+                    disabled={isSaving}
+                    style={[styles.saveLockAllBtn, isSaving && { opacity: 0.7 }]}
+                    onPress={handlePressSaveAndLockAll}
+                  >
+                    <Text style={styles.saveLockAllTxt}>🔒 전체 잠금</Text>
+                  </TouchableOpacity>
                 )}
-              </TouchableOpacity>
+              </>
             )}
           </View>
         </View>
@@ -774,5 +927,49 @@ const styles = StyleSheet.create({
   cancelBtn: { flex: 1, paddingVertical: 12, borderRadius: 8, backgroundColor: '#E2E8F0', alignItems: 'center' },
   cancelText: { fontWeight: '700', color: '#334155' },
   saveBtn: { flex: 1.8, paddingVertical: 12, borderRadius: 8, backgroundColor: '#1D4ED8', alignItems: 'center', justifyContent: 'center' },
-  saveText: { fontWeight: '700', color: '#FFF' },
+  saveText: { fontWeight: '700', color: '#FFF', fontSize: 13.5 },
+  subCardLocked: { borderColor: '#FCA5A5', backgroundColor: '#FFFDFD' },
+  subLockPill: { paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, borderWidth: 1 },
+  subLockPillRed: { backgroundColor: '#FEF2F2', borderColor: '#FECACA' },
+  subLockPillAmber: { backgroundColor: '#FFFBEB', borderColor: '#FDE68A' },
+  subLockPillGreen: { backgroundColor: '#ECFDF5', borderColor: '#A7F3D0' },
+  subLockPillTxt: { fontSize: 10.5, fontWeight: '800' },
+  subActionBar: {
+    flexDirection: 'row',
+    gap: 8,
+    marginTop: 10,
+    paddingTop: 8,
+    borderTopWidth: 1,
+    borderColor: '#E2E8F0',
+  },
+  subSaveBtn: {
+    flex: 1,
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+    paddingVertical: 8,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  subSaveBtnTxt: { color: '#1D4ED8', fontSize: 12.5, fontWeight: '800' },
+  subLockBtn: {
+    flex: 1,
+    backgroundColor: '#FFF7ED',
+    borderWidth: 1,
+    borderColor: '#FB923C',
+    paddingVertical: 8,
+    borderRadius: 8,
+    alignItems: 'center',
+  },
+  subLockBtnDisabled: { backgroundColor: '#F1F5F9', borderColor: '#CBD5E1' },
+  subLockBtnTxt: { color: '#C2410C', fontSize: 12.5, fontWeight: '800' },
+  saveLockAllBtn: {
+    backgroundColor: '#C2410C',
+    paddingHorizontal: 13,
+    paddingVertical: 11,
+    borderRadius: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  saveLockAllTxt: { color: '#FFFFFF', fontWeight: '800', fontSize: 13 },
 });

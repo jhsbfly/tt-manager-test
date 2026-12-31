@@ -91,6 +91,9 @@ export function TournamentTopNavBar({
       : Boolean(tourneyCtx.activeTournament?.enableTableBoard || tourneyCtx.activeTournament?.details?.enableTableBoard);
   const isAdmin = Boolean(authCtx.isSuperAdmin || authCtx.isAdmin);
   const isViewerOnly = !isAdmin && !authCtx.isStaffScorer && !authCtx.isPlayerScorer;
+  const regCloseState = getRegistrationCloseState(tourneyCtx.activeTournament);
+  const isRegTabLockedForGuest =
+    !isAdmin && (closed || (regCloseState.isRegClosed && regCloseState.isEditClosed));
 
   const formatSyncClock = (ms) => {
     if (!ms) return '';
@@ -107,13 +110,15 @@ export function TournamentTopNavBar({
     { key: 'overview', icon: '🏠', label: t('navOverview'), shortLabel: isEn ? 'Home' : '메인', badgeCount: 0 },
     {
       key: 'registration',
-      icon: '✍️',
-      label:
-        !closed && pendingCount > 0
-          ? t('navRegistrationPending', { count: pendingCount })
-          : t('navRegistration'),
-      shortLabel: isEn ? 'Reg' : '신청·조회',
-      badgeCount: !closed && pendingCount > 0 ? pendingCount : 0
+      icon: isRegTabLockedForGuest ? '🔒' : '✍️',
+      label: isRegTabLockedForGuest
+        ? (isEn ? 'Closed' : '신청·조회 마감')
+        : !closed && pendingCount > 0
+        ? t('navRegistrationPending', { count: pendingCount })
+        : t('navRegistration'),
+      shortLabel: isRegTabLockedForGuest ? (isEn ? 'Closed' : '접수마감') : (isEn ? 'Reg' : '신청·조회'),
+      badgeCount: !closed && pendingCount > 0 ? pendingCount : 0,
+      locked: isRegTabLockedForGuest
     },
     ...(isAdmin && isEnhanced && !closed
       ? [{ key: 'operation', icon: '🧩', label: t('navOperation'), shortLabel: isEn ? 'Setup' : '구조·매칭', badgeCount: 0 }]
@@ -254,9 +259,21 @@ export function TournamentTopNavBar({
                     paddingVertical: isWideNav ? 9 : 7,
                     gap: isWideNav ? 5 : 3
                   },
-                  isActive && styles.topNavTabActive
+                  isActive && styles.topNavTabActive,
+                  tab.locked && { opacity: 0.48 }
                 ]}
-                onPress={() => onSelectTab(tab.key)}
+                onPress={() => {
+                  if (tab.locked) {
+                    showNotice(
+                      isEn ? 'Registration Closed' : '접수 · 조회 마감 안내',
+                      isEn
+                        ? 'Registration and lookup are closed for this tournament.'
+                        : '참가 신청 및 신청 조회가 모두 마감되어 접근할 수 없습니다.\n대진현황 또는 대회보기를 이용해 주세요.'
+                    );
+                    return;
+                  }
+                  onSelectTab(tab.key);
+                }}
               >
                 <Text style={{ fontSize: isWideNav ? 13 : 16, lineHeight: isWideNav ? 16 : 19 }}>
                   {tab.icon}

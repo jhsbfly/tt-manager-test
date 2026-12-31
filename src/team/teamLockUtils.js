@@ -1,9 +1,8 @@
 // src/team/teamLockUtils.js
-// v12 하이브리드 점수 자동 잠금(최초 입력 후 N분) 및 운영자 수동 잠금·해제 공용 엔진
-// - 직렬화 Timestamp({seconds}) 안전 파싱 + 서버 시각 오프셋(getServerNowMs) 적용
-// - 점수 0:0 초기화 시 firstScoredAt 리셋 및 잠금 해제 후 재저장 시 꼬리표 일관 정리
+// v15.0 하이브리드 점수 자동 잠금 + 단체전 세부 경기(1·2·3경기)별 독립 입력·잠금 엔진
 
 import { getServerNowMs, toSafeMs } from '../../appUtils';
+import { evaluateTeamMatch } from './teamDivisionUtils';
 
 export const AUTO_LOCK_OPTIONS = [
   { minutes: 0, label: '끄기' },
@@ -16,33 +15,25 @@ export const DEFAULT_AUTO_LOCK_MINUTES = 5;
 
 export const toMs = (val) => toSafeMs(val);
 
-// 매치에 점수가 실제로 기록되어 있는지 판별
+export const hasSubMatchScore = (sub) => {
+  if (!sub) return false;
+  return Number(sub.setScoreA || 0) > 0 || Number(sub.setScoreB || 0) > 0 || Boolean(sub.winner);
+};
+
 export const hasAnyScoreRecorded = (match) => {
   if (!match) return false;
   if (match.winnerTeamId) return true;
   if ((match.teamScoreA || 0) > 0 || (match.teamScoreB || 0) > 0) return true;
-  return (match.subMatches || []).some(
-    (sub) => (sub.setScoreA || 0) > 0 || (sub.setScoreB || 0) > 0 || !!sub.winner
-  );
+  return (match.subMatches || []).some(hasSubMatchScore);
 };
 
-/**
- * 현재 시각(nowMs, 기본값: 서버 보정 시각) 기준 매치의 잠금 상태 및 남은 시간 계산
- * @param {object} match
- * @param {number} autoLockMinutes - 0이면 자동 잠금 끄기 (기본 5분)
- * @param {number} nowMs - getServerNowMs()
- */
-export const getMatchLockStatus = (
-  match,
+export const getSubMatchLockStatus = (
+  sub,
   autoLockMinutes = DEFAULT_AUTO_LOCK_MINUTES,
-  nowMs = getServerNowMs()
+  nowMs = getServerNowMs(),
+  parentMatch = null
 ) => {
-  if (!match) {
-    return { isLocked: false, mode: 'none', remainingMs: 0, remainingMinCeil: 0, badgeText: '' };
-  }
-
-  // 1) 운영자 수동 즉시 잠금
-  if (match.manualLockState === 'locked') {
+  if (parentMatch?.manualLockState === 'locked') {
     return {
       isLocked: true,
       mode: 'manual_locked',
@@ -51,10 +42,20 @@ export const getMatchLockStatus = (
       badgeText: '🔒 운영자 잠금',
     };
   }
-
-  // 2) 운영자가 잠금 해제한 직후 (아직 재저장하기 전)
-  const firstScoredMs = toMs(match.firstScoredAt);
-  if (match.manualLockState === 'unlocked' && !firstScoredMs) {
+  if (!sub) {
+    return { isLocked: false, mode: 'none', remainingMs: 0, remainingMinCeil: 0, badgeText: '' };
+  }
+  if (sub.scoreLocked === true) {
+    return {
+      isLocked: true,
+      mode: 'sub_locked',
+      remainingMs: 0,
+      remainingMinCeil: 0,
+      badgeText: '🔒 확정 잠금',
+    };
+  }
+  const subFirstMs = toMs(sub.firstScoredAt);
+  if (sub.scoreManualUnlocked === true && !subFirstMs) {
     return {
       isLocked: false,
       mode: 'manual_unlocked',
@@ -63,14 +64,11 @@ export const getMatchLockStatus = (
       badgeText: '🔓 잠금 해제됨',
     };
   }
-
-  // 3) 최초 입력 시각 기준 자동 잠금 계산 (마감 직전 재입력으로 타이머 연장 불가)
   const limitMin = Number(autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES);
-  if (limitMin > 0 && firstScoredMs) {
+  if (limitMin > 0 && subFirstMs && hasSubMatchScore(sub)) {
     const limitMs = limitMin * 60 * 1000;
-    const elapsedMs = Math.max(0, nowMs - firstScoredMs);
+    const elapsedMs = Math.max(0, nowMs - subFirstMs);
     const remainingMs = Math.max(0, limitMs - elapsedMs);
-
     if (remainingMs <= 0) {
       return {
         isLocked: true,
@@ -80,7 +78,6 @@ export const getMatchLockStatus = (
         badgeText: '🔒 자동 잠금',
       };
     }
-
     const remainingMinCeil = Math.ceil(remainingMs / 60000);
     return {
       isLocked: false,
@@ -90,6 +87,180 @@ export const getMatchLockStatus = (
       badgeText: `⏳ ${remainingMinCeil}분 후 잠금`,
     };
   }
+  return { isLocked: false, mode: 'none', remainingMs: 0, remainingMinCeil: 0, badgeText: '' };
+};
+
+export const getMatchLockStatus = (
+  match,
+  autoLockMinutes = DEFAULT_AUTO_LOCK_MINUTES,
+  nowMs = getServerNowMs()
+) => {
+  if (!match) {
+    return {
+      isLocked: false,
+      mode: 'none',
+      remainingMs: 0,
+      remainingMinCeil: 0,
+      badgeText: '',
+      lockedSubCount: 0,
+      totalActiveSubs: 0,
+    };
+  }
+  if (match.manualLockState === 'locked') {
+    const activeSubs = (match.subMatches || []).filter((s) => !s.isSkipped);
+    return {
+      isLocked: true,
+      mode: 'manual_locked',
+      remainingMs: 0,
+      remainingMinCeil: 0,
+      badgeText: '🔒 운영자 잠금',
+      lockedSubCount: activeSubs.length,
+      totalActiveSubs: activeSubs.length,
+    };
+  }
+
+  const subMatches = Array.isArray(match.subMatches) ? match.subMatches : [];
+  if (subMatches.length > 0) {
+    const activeSubs = subMatches.filter((s) => !s.isSkipped);
+    const subStatuses = activeSubs.map((s) =>
+      getSubMatchLockStatus(s, autoLockMinutes, nowMs, match)
+    );
+    const lockedCount = subStatuses.filter((st) => st.isLocked).length;
+    const countdownStatuses = subStatuses.filter((st) => st.mode === 'countdown');
+    const isFinished = match.status === 'finished' || Boolean(match.winnerTeamId);
+
+    if (activeSubs.length > 0 && lockedCount === activeSubs.length) {
+      const anyManual = subStatuses.some((st) => st.mode === 'sub_locked');
+      return {
+        isLocked: true,
+        mode: anyManual ? 'sub_locked' : 'auto_locked',
+        remainingMs: 0,
+        remainingMinCeil: 0,
+        badgeText: anyManual ? '🔒 확정 잠금' : '🔒 자동 잠금',
+        lockedSubCount: lockedCount,
+        totalActiveSubs: activeSubs.length,
+      };
+    }
+
+    if (lockedCount > 0) {
+      return {
+        isLocked: false,
+        mode: 'partial_locked',
+        remainingMs: 0,
+        remainingMinCeil: 0,
+        badgeText: `🔒 ${lockedCount}/${activeSubs.length}경기 잠금 · 나머지 입력 가능`,
+        lockedSubCount: lockedCount,
+        totalActiveSubs: activeSubs.length,
+      };
+    }
+
+    if (countdownStatuses.length > 0) {
+      const minRem = Math.min(...countdownStatuses.map((st) => st.remainingMs));
+      const minCeil = Math.ceil(minRem / 60000);
+      return {
+        isLocked: false,
+        mode: 'countdown',
+        remainingMs: minRem,
+        remainingMinCeil: minCeil,
+        badgeText: `⏳ ${minCeil}분 후 잠금`,
+        lockedSubCount: 0,
+        totalActiveSubs: activeSubs.length,
+      };
+    }
+
+    const anySubHasTimer = activeSubs.some((s) => Boolean(toMs(s.firstScoredAt) || s.scoreLocked));
+    const legacyFirstMs = toMs(match.firstScoredAt);
+    const limitMin = Number(autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES);
+    if (!anySubHasTimer && isFinished && limitMin > 0 && legacyFirstMs) {
+      const limitMs = limitMin * 60 * 1000;
+      const elapsedMs = Math.max(0, nowMs - legacyFirstMs);
+      const remainingMs = Math.max(0, limitMs - elapsedMs);
+      if (remainingMs <= 0) {
+        return {
+          isLocked: true,
+          mode: 'auto_locked',
+          remainingMs: 0,
+          remainingMinCeil: 0,
+          badgeText: '🔒 자동 잠금',
+          lockedSubCount: activeSubs.length,
+          totalActiveSubs: activeSubs.length,
+        };
+      }
+      const remainingMinCeil = Math.ceil(remainingMs / 60000);
+      return {
+        isLocked: false,
+        mode: 'countdown',
+        remainingMs,
+        remainingMinCeil,
+        badgeText: `⏳ ${remainingMinCeil}분 후 잠금`,
+        lockedSubCount: 0,
+        totalActiveSubs: activeSubs.length,
+      };
+    }
+
+    if (match.manualLockState === 'unlocked') {
+      return {
+        isLocked: false,
+        mode: 'manual_unlocked',
+        remainingMs: 0,
+        remainingMinCeil: 0,
+        badgeText: '🔓 잠금 해제됨',
+        lockedSubCount: 0,
+        totalActiveSubs: activeSubs.length,
+      };
+    }
+
+    return {
+      isLocked: false,
+      mode: 'none',
+      remainingMs: 0,
+      remainingMinCeil: 0,
+      badgeText: '',
+      lockedSubCount: 0,
+      totalActiveSubs: activeSubs.length,
+    };
+  }
+
+  const firstScoredMs = toMs(match.firstScoredAt);
+  if (match.manualLockState === 'unlocked' && !firstScoredMs) {
+    return {
+      isLocked: false,
+      mode: 'manual_unlocked',
+      remainingMs: 0,
+      remainingMinCeil: 0,
+      badgeText: '🔓 잠금 해제됨',
+      lockedSubCount: 0,
+      totalActiveSubs: 0,
+    };
+  }
+
+  const limitMin = Number(autoLockMinutes ?? DEFAULT_AUTO_LOCK_MINUTES);
+  if (limitMin > 0 && firstScoredMs) {
+    const limitMs = limitMin * 60 * 1000;
+    const elapsedMs = Math.max(0, nowMs - firstScoredMs);
+    const remainingMs = Math.max(0, limitMs - elapsedMs);
+    if (remainingMs <= 0) {
+      return {
+        isLocked: true,
+        mode: 'auto_locked',
+        remainingMs: 0,
+        remainingMinCeil: 0,
+        badgeText: '🔒 자동 잠금',
+        lockedSubCount: 0,
+        totalActiveSubs: 0,
+      };
+    }
+    const remainingMinCeil = Math.ceil(remainingMs / 60000);
+    return {
+      isLocked: false,
+      mode: 'countdown',
+      remainingMs,
+      remainingMinCeil,
+      badgeText: `⏳ ${remainingMinCeil}분 후 잠금`,
+      lockedSubCount: 0,
+      totalActiveSubs: 0,
+    };
+  }
 
   return {
     isLocked: false,
@@ -97,58 +268,123 @@ export const getMatchLockStatus = (
     remainingMs: 0,
     remainingMinCeil: 0,
     badgeText: '',
+    lockedSubCount: 0,
+    totalActiveSubs: 0,
   };
 };
 
-/**
- * 점수 저장 시(트랜잭션 내부) 최초 입력 시각 유지·기록 및 잠금 이중 차단
- */
 export const prepareMatchScoreSave = ({
   prevMatch,
   nextMatch,
   scope,
   autoLockMinutes = DEFAULT_AUTO_LOCK_MINUTES,
   nowMs = getServerNowMs(),
+  targetSubOrder = null,
+  lockSubOrder = null,
+  lockEntireMatch = false,
+  stopOnDecided = true,
 }) => {
-  const lockStatus = getMatchLockStatus(prevMatch, autoLockMinutes, nowMs);
-
-  // 일반 참가 선수(PIN)는 트랜잭션 내부에서 한 번 더 잠금 차단
-  if (!scope?.canBypassLock && lockStatus.isLocked) {
-    const err = new Error(
-      lockStatus.mode === 'manual_locked'
-        ? '운영자가 잠근 경기는 수정할 수 없습니다.'
-        : `최초 점수 입력 후 ${autoLockMinutes}분이 경과하여 자동 잠금되었습니다.`
-    );
+  if (!scope?.canBypassLock && prevMatch?.manualLockState === 'locked') {
+    const err = new Error('운영자가 잠근 경기는 수정할 수 없습니다.');
     err.code = 'MATCH_LOCKED';
     throw err;
   }
 
-  const prevFirstMs = toMs(prevMatch?.firstScoredAt);
-  const scoredNow = hasAnyScoreRecorded(nextMatch);
+  const prevSubs = Array.isArray(prevMatch?.subMatches) ? prevMatch.subMatches : [];
+  const nextSubs = Array.isArray(nextMatch?.subMatches) ? nextMatch.subMatches : [];
 
-  // 핵심 규칙:
-  // - 점수를 모두 0:0으로 비우면 firstScoredAt 초기화 (빈 경기가 자동 잠금되는 오작동 방지)
-  // - 이미 firstScoredAt이 있으면 절대 갱신하지 않음 (타이머 무한 연장 방지)
-  // - 운영자가 잠금 해제(firstScoredAt=null, manualLockState='unlocked')한 뒤
-  //   새로 점수를 저장하면 해제 꼬리표를 떼고 새 카운트다운 진입
-  let nextFirstScoredAt = prevFirstMs;
+  const mergedSubs = (nextSubs.length > 0 ? nextSubs : prevSubs).map((inSub, idx) => {
+    const prevSub =
+      prevSubs.find((ps) => ps.order === inSub.order) || prevSubs[idx] || {};
+
+    if (targetSubOrder !== null && targetSubOrder !== undefined && inSub.order !== targetSubOrder) {
+      return { ...prevSub };
+    }
+
+    const subLock = getSubMatchLockStatus(prevSub, autoLockMinutes, nowMs, prevMatch);
+    const prevScoreA = Number(prevSub.setScoreA || 0);
+    const prevScoreB = Number(prevSub.setScoreB || 0);
+    const nextScoreA = Number(inSub.setScoreA || 0);
+    const nextScoreB = Number(inSub.setScoreB || 0);
+    const scoreChanged = prevScoreA !== nextScoreA || prevScoreB !== nextScoreB;
+
+    if (!scope?.canBypassLock && subLock.isLocked) {
+      if (targetSubOrder === inSub.order || lockSubOrder === inSub.order) {
+        const err = new Error(
+          subLock.mode === 'sub_locked'
+            ? `${inSub.order}경기는 이미 확정 잠금되어 수정할 수 없습니다.`
+            : `${inSub.order}경기는 최초 입력 후 ${autoLockMinutes}분이 경과하여 자동 잠금되었습니다.`
+        );
+        err.code = 'MATCH_LOCKED';
+        throw err;
+      }
+      return { ...prevSub };
+    }
+
+    const scoredNow = hasSubMatchScore(inSub);
+    const prevFirstMs = toMs(prevSub.firstScoredAt);
+    const shouldLockThisSub =
+      Boolean(prevSub.scoreLocked) ||
+      (lockSubOrder !== null && lockSubOrder === inSub.order && scoredNow) ||
+      (lockEntireMatch && scoredNow);
+
+    let nextFirstScoredAt = prevFirstMs;
+    if (!scoredNow) {
+      nextFirstScoredAt = null;
+    } else if (!prevFirstMs) {
+      nextFirstScoredAt = nowMs;
+    }
+
+    return {
+      ...prevSub,
+      ...inSub,
+      firstScoredAt: nextFirstScoredAt,
+      scoreLocked: scoredNow ? shouldLockThisSub : false,
+      scoreManualUnlocked: scoredNow ? false : Boolean(prevSub.scoreManualUnlocked),
+      lockedBy:
+        shouldLockThisSub && !prevSub.scoreLocked
+          ? scope?.displayName || '참가자'
+          : prevSub.lockedBy || null,
+      lockedAt:
+        shouldLockThisSub && !prevSub.scoreLocked
+          ? nowMs
+          : prevSub.lockedAt || null,
+      lastScoredBy:
+        scoreChanged || targetSubOrder === inSub.order || lockSubOrder === inSub.order
+          ? scope?.displayName || '사용자'
+          : prevSub.lastScoredBy || null,
+      lastScoredAt:
+        scoreChanged || targetSubOrder === inSub.order || lockSubOrder === inSub.order
+          ? nowMs
+          : prevSub.lastScoredAt || null,
+    };
+  });
+
+  const evaluated = evaluateTeamMatch(
+    {
+      ...prevMatch,
+      ...nextMatch,
+      subMatches: mergedSubs,
+    },
+    stopOnDecided
+  );
+
+  const scoredNowOverall = hasAnyScoreRecorded(evaluated);
+  const prevMatchFirstMs = toMs(prevMatch?.firstScoredAt);
+  let nextMatchFirstScoredAt = prevMatchFirstMs;
   let nextManualLockState = prevMatch?.manualLockState || null;
 
-  if (!scoredNow) {
-    nextFirstScoredAt = null;
-    if (nextManualLockState !== 'locked') {
-      nextManualLockState = null;
-    }
-  } else if (!prevFirstMs) {
-    nextFirstScoredAt = nowMs;
-    if (nextManualLockState === 'unlocked') {
-      nextManualLockState = null;
-    }
+  if (!scoredNowOverall) {
+    nextMatchFirstScoredAt = null;
+    if (nextManualLockState !== 'locked') nextManualLockState = null;
+  } else if (!prevMatchFirstMs) {
+    nextMatchFirstScoredAt = nowMs;
+    if (nextManualLockState === 'unlocked') nextManualLockState = null;
   }
 
   return {
-    ...nextMatch,
-    firstScoredAt: nextFirstScoredAt,
+    ...evaluated,
+    firstScoredAt: nextMatchFirstScoredAt,
     manualLockState: nextManualLockState,
     lastEditedBy: {
       role: scope?.role || 'viewer',
@@ -159,11 +395,6 @@ export const prepareMatchScoreSave = ({
   };
 };
 
-/**
- * 운영자 수동 잠금 / 잠금 해제 상태 적용
- * - 'lock': 즉시 잠금
- * - 'unlock': 잠금 해제 및 firstScoredAt 초기화(참가자 재저장 시 새 카운트다운 시작)
- */
 export const applyManualLockToMatch = (match, action, scope, nowMs = getServerNowMs()) => {
   if (action === 'lock') {
     return {
@@ -171,6 +402,10 @@ export const applyManualLockToMatch = (match, action, scope, nowMs = getServerNo
       manualLockState: 'locked',
       manualLockedBy: scope?.displayName || '운영자',
       manualLockedAt: nowMs,
+      subMatches: (match.subMatches || []).map((sub) => ({
+        ...sub,
+        scoreLocked: hasSubMatchScore(sub) ? true : Boolean(sub.scoreLocked),
+      })),
     };
   }
   return {
@@ -179,5 +414,11 @@ export const applyManualLockToMatch = (match, action, scope, nowMs = getServerNo
     firstScoredAt: null,
     manualUnlockedBy: scope?.displayName || '운영자',
     manualUnlockedAt: nowMs,
+    subMatches: (match.subMatches || []).map((sub) => ({
+      ...sub,
+      scoreLocked: false,
+      firstScoredAt: null,
+      scoreManualUnlocked: true,
+    })),
   };
 };

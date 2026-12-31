@@ -3354,6 +3354,7 @@ export function TournamentScreen({ setScreen, onBack, goBack, initialFocus = nul
   const bracketCaptureRef = useRef(null);
   const scorecardCaptureRef = useRef(null);
   const tourneySummaryCaptureRef = useRef(null);
+  const consumedTourneyFocusTsRef = useRef(0);
 
   const sessions = Array.isArray(tourneySessions) ? tourneySessions : [];
   const baseActiveSession = useMemo(() => {
@@ -3383,7 +3384,7 @@ export function TournamentScreen({ setScreen, onBack, goBack, initialFocus = nul
     }
   }, [isPlayerScorer, playerScorer?.name]);
 
-  // 참가자 '내 경기 홈'에서 특정 본선 부서 클릭 시 즉시 포커스 전환
+  // 참가자 '내 경기 홈'에서 특정 본선 부서·경기 클릭 시 즉시 포커스 전환 및 점수 입력 모달 자동 오픈
   useEffect(() => {
     if (!initialFocus?.ts || initialFocus.stage !== 'tournament') return;
     if (initialFocus.sessionId && sessions.some((s) => s.id === initialFocus.sessionId)) {
@@ -3391,6 +3392,25 @@ export function TournamentScreen({ setScreen, onBack, goBack, initialFocus = nul
       setViewMode('bracket');
     }
   }, [initialFocus?.ts, initialFocus?.stage, initialFocus?.sessionId, sessions]);
+
+  useEffect(() => {
+    if (!initialFocus?.ts || !initialFocus?.openScoreModal || initialFocus.stage !== 'tournament') return;
+    if (consumedTourneyFocusTsRef.current === initialFocus.ts) return;
+    if (initialFocus.sessionId && activeSession?.id !== initialFocus.sessionId) return;
+    const rIdx = Number(initialFocus.roundIdx);
+    const mIdx = Number(initialFocus.matchIdx);
+    const target = activeRounds[rIdx]?.[mIdx];
+    if (!target || target.p1 === 'WAITING' || target.p2 === 'WAITING' || target.p1 === 'BYE' || target.p2 === 'BYE') {
+      return;
+    }
+    consumedTourneyFocusTsRef.current = initialFocus.ts;
+    if (canScoreMatch(target, 'tournament', getServerNowMs())) {
+      setSelectedMatchInfo({ rIdx, mIdx, p1: target.p1, p2: target.p2 });
+      setModalScore1(target.s1 !== undefined && target.s1 !== null ? String(target.s1) : '');
+      setModalScore2(target.s2 !== undefined && target.s2 !== null ? String(target.s2) : '');
+      setModalPickedWinner(target.winner || null);
+    }
+  }, [initialFocus, activeSession?.id, activeRounds, canScoreMatch]);
 
   // 관전 화면(getDoc 절감) 및 운영자/참가자 실시간 동기화(onSnapshot)를 위한 부서 서브컬렉션 조회
   useEffect(() => {
@@ -4076,7 +4096,7 @@ export function TournamentScreen({ setScreen, onBack, goBack, initialFocus = nul
   };
 
   // 승자 선택 · 세트 점수 저장 및 번복 (최고 관리자·운영자·진행자·본인 출전 선수 가능 + 트랜잭션 동시성 보호)
-  const handleSelectWinner = (winnerName, rawS1 = '', rawS2 = '') => {
+  const handleSelectWinner = (winnerName, rawS1 = '', rawS2 = '', lockAfterSave = false) => {
     if (isClosed || !activeSession || !selectedMatchInfo) return;
     if (!winnerName || winnerName === 'WAITING' || winnerName === 'BYE') {
       showNotice(t('notice'), t('tourneySelectWinnerRequired'));
@@ -4162,6 +4182,11 @@ export function TournamentScreen({ setScreen, onBack, goBack, initialFocus = nul
                 freshRounds[currentRIdx][currentMIdx].s2 = scorePair.s2;
                 if (!freshRounds[currentRIdx][currentMIdx].firstScoredAt) {
                   freshRounds[currentRIdx][currentMIdx].firstScoredAt = now;
+                }
+                if (lockAfterSave) {
+                  freshRounds[currentRIdx][currentMIdx].scoreLocked = true;
+                  freshRounds[currentRIdx][currentMIdx].lockedBy = scorerDisplayName || '참가자';
+                  freshRounds[currentRIdx][currentMIdx].lockedAt = now;
                 }
                 freshRounds[currentRIdx][currentMIdx].scoreManualUnlocked = false;
               }
@@ -5367,33 +5392,56 @@ export function TournamentScreen({ setScreen, onBack, goBack, initialFocus = nul
                   </TouchableOpacity>
                 </View>
 
-                {/* 저장 / 취소 버튼 (중복 클릭 방지 로딩 처리) */}
-                <View style={{ flexDirection: 'row', gap: 10 }}>
+                {/* v15.0 저장 / 저장 후 잠금 / 취소 버튼 */}
+                <View style={{ flexDirection: 'row', gap: 8 }}>
                   <TouchableOpacity
                     disabled={isSavingWinner}
                     style={[
                       styles.genBtn,
-                      { flex: 1, backgroundColor: '#E2E8F0', paddingVertical: 12, shadowOpacity: 0, elevation: 0, opacity: isSavingWinner ? 0.6 : 1 }
+                      { flex: 0.9, backgroundColor: '#E2E8F0', paddingVertical: 12, shadowOpacity: 0, elevation: 0, opacity: isSavingWinner ? 0.6 : 1 }
                     ]}
                     onPress={() => setSelectedMatchInfo(null)}
                   >
-                    <Text style={[styles.genBtnText, { color: '#334155', fontSize: 14 }]}>{t('cancel')}</Text>
+                    <Text style={[styles.genBtnText, { color: '#334155', fontSize: 13.5 }]}>{t('cancel')}</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
                     disabled={isSavingWinner}
                     style={[
                       styles.genBtn,
                       {
-                        flex: 2,
+                        flex: 1.4,
                         paddingVertical: 12,
                         backgroundColor: isSavingWinner ? '#64748B' : modalPickedWinner ? '#2563EB' : '#94A3B8'
                       }
                     ]}
-                    onPress={() => handleSelectWinner(modalPickedWinner, modalScore1, modalScore2)}
+                    onPress={() => handleSelectWinner(modalPickedWinner, modalScore1, modalScore2, false)}
                   >
-                    <Text style={[styles.genBtnText, { fontSize: 15 }]}>
-                      {isSavingWinner ? t('savingInProgress') : t('tourneySaveResultBtn')}
+                    <Text style={[styles.genBtnText, { fontSize: 14 }]}>
+                      {isSavingWinner ? t('savingInProgress') : '💾 저장'}
                     </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    disabled={isSavingWinner || !modalPickedWinner}
+                    style={[
+                      styles.genBtn,
+                      {
+                        flex: 1.5,
+                        paddingVertical: 12,
+                        backgroundColor: isSavingWinner || !modalPickedWinner ? '#CBD5E1' : '#C2410C'
+                      }
+                    ]}
+                    onPress={() => {
+                      if (!modalPickedWinner) return;
+                      confirmAction(
+                        '🔒 경기 결과 확정 잠금',
+                        `점수를 잠금하면 이후에는 참가자가 점수를 수정할 수 없습니다.\n(수정이 필요할 경우 운영자에게 문의해야 합니다.)\n\n승자 [${modalPickedWinner}] 결과를 저장하고 확정 잠금하시겠습니까?`,
+                        () => handleSelectWinner(modalPickedWinner, modalScore1, modalScore2, true),
+                        '저장 후 잠금',
+                        '취소'
+                      );
+                    }}
+                  >
+                    <Text style={[styles.genBtnText, { fontSize: 13.5 }]}>🔒 저장 후 잠금</Text>
                   </TouchableOpacity>
                 </View>
 
@@ -5908,6 +5956,7 @@ const LeagueMatchCard = React.memo(({
   remainingLabel,
   canManageLock,
   onToggleLock,
+  isFocusedHighlight = false,
   tableLabel = '',
   tableStatus = ''
 }) => {
@@ -6017,6 +6066,7 @@ const LeagueMatchCard = React.memo(({
         },
         isEffectivelyCompleted && !isMyMatch && { borderColor: '#A7F3D0', backgroundColor: '#FCFFFE' },
         isMyMatch && { borderColor: '#2563EB', borderWidth: 1.5, borderLeftWidth: 4, backgroundColor: '#F8FAFF' },
+        isFocusedHighlight && { borderColor: '#EA580C', borderWidth: 2, borderLeftWidth: 5, backgroundColor: '#FFF7ED' },
         matchInfo.isVoid && { opacity: 0.55, backgroundColor: '#F1F5F9' }
       ]}
     >
@@ -6245,6 +6295,83 @@ const LeagueMatchCard = React.memo(({
           </Text>
         </View>
       </View>
+
+      {/* v15.0 참가자/운영자 명시적 [💾 저장] 및 [🔒 저장 후 잠금] 버튼 */}
+      {canScore && !matchInfo.isVoid && (
+        <View
+          style={{
+            flexDirection: 'row',
+            gap: 8,
+            marginTop: 10,
+            paddingTop: 8,
+            borderTopWidth: 1,
+            borderColor: '#E2E8F0'
+          }}
+        >
+          <TouchableOpacity
+            style={{
+              flex: 1,
+              backgroundColor: '#EFF6FF',
+              borderWidth: 1,
+              borderColor: '#93C5FD',
+              paddingVertical: 7,
+              borderRadius: 8,
+              alignItems: 'center'
+            }}
+            onPress={() => {
+              if (debounceRef.current) clearTimeout(debounceRef.current);
+              const resolved = resolveLeagueScorePair(localS1, localS2);
+              if (resolved.s1 !== localS1) setLocalS1(resolved.s1);
+              if (resolved.s2 !== localS2) setLocalS2(resolved.s2);
+              latestScoresRef.current = { s1: resolved.s1, s2: resolved.s2 };
+              dirtyRef.current = false;
+              updateScore(matchInfo.id, resolved.s1, resolved.s2, { lockAfterSave: false });
+            }}
+          >
+            <Text style={{ fontSize: 12, fontWeight: '800', color: '#1D4ED8' }}>💾 점수 저장</Text>
+          </TouchableOpacity>
+          <TouchableOpacity
+            disabled={!resolveLeagueScorePair(localS1, localS2).completed}
+            style={{
+              flex: 1,
+              backgroundColor: resolveLeagueScorePair(localS1, localS2).completed ? '#FFF7ED' : '#F1F5F9',
+              borderWidth: 1,
+              borderColor: resolveLeagueScorePair(localS1, localS2).completed ? '#FB923C' : '#CBD5E1',
+              paddingVertical: 7,
+              borderRadius: 8,
+              alignItems: 'center'
+            }}
+            onPress={() => {
+              const resolved = resolveLeagueScorePair(localS1, localS2);
+              if (!resolved.completed) return;
+              confirmAction(
+                '🔒 경기 점수 확정 잠금',
+                `점수를 잠금하면 이후에는 참가자가 점수를 수정할 수 없습니다.\n(수정이 필요할 경우 운영자에게 문의해야 합니다.)\n\n[${matchInfo.p1} ${resolved.s1} : ${resolved.s2} ${matchInfo.p2}] 점수를 저장하고 확정 잠금하시겠습니까?`,
+                () => {
+                  if (debounceRef.current) clearTimeout(debounceRef.current);
+                  setLocalS1(resolved.s1);
+                  setLocalS2(resolved.s2);
+                  latestScoresRef.current = { s1: resolved.s1, s2: resolved.s2 };
+                  dirtyRef.current = false;
+                  updateScore(matchInfo.id, resolved.s1, resolved.s2, { lockAfterSave: true });
+                },
+                '저장 후 잠금',
+                '취소'
+              );
+            }}
+          >
+            <Text
+              style={{
+                fontSize: 12,
+                fontWeight: '800',
+                color: resolveLeagueScorePair(localS1, localS2).completed ? '#C2410C' : '#94A3B8'
+              }}
+            >
+              🔒 저장 후 잠금
+            </Text>
+          </TouchableOpacity>
+        </View>
+      )}
     </View>
   );
 });
@@ -7521,6 +7648,8 @@ export function LeagueScreen({ setScreen, onBack, goBack, initialFocus = null })
     toggleSelfScorePermission,
     updateSelfScoreLockMinutes,
     syncStatus,
+    refreshActiveTournament = null,
+    refreshDivisionDoc = null,
     tableLookupMap = {},
     tableBoardHasTwoFloors = false
   } = useContext(TournamentContext);
@@ -7933,7 +8062,7 @@ export function LeagueScreen({ setScreen, onBack, goBack, initialFocus = null })
 
   // 경기 점수 원자적 업데이트 (개별 경기 권한 + 하이브리드 잠금 검증)
   const handleScoreChange = useCallback(
-    (mId, s1, s2) => {
+    (mId, s1, s2, opts = {}) => {
       if (isClosed || !activeSession) return;
       const targetMatch = (activeSession.matches || []).find((m) => m.id === mId);
       if (!targetMatch) return;
@@ -7951,7 +8080,7 @@ export function LeagueScreen({ setScreen, onBack, goBack, initialFocus = null })
         return;
       }
       if (typeof updateLeagueMatchScore === 'function') {
-        updateLeagueMatchScore(activeSession.id, mId, s1, s2);
+        updateLeagueMatchScore(activeSession.id, mId, s1, s2, opts);
       }
     },
     [isClosed, activeSession, canScoreMatch, lockMinutes, updateLeagueMatchScore, t]
@@ -7990,11 +8119,24 @@ export function LeagueScreen({ setScreen, onBack, goBack, initialFocus = null })
   }, [matches, scoreSort]);
 
   const displayedMatches = useMemo(() => {
-    if (isPlayerScorer && onlyMyMatches && playerScorer?.name) {
-      return allSortedMatches.filter((m) => isPlayerInMatch(m, playerScorer.name));
-    }
-    return allSortedMatches;
-  }, [allSortedMatches, isPlayerScorer, onlyMyMatches, playerScorer?.name]);
+    const base =
+      isPlayerScorer && onlyMyMatches && playerScorer?.name
+        ? allSortedMatches.filter((m) => isPlayerInMatch(m, playerScorer.name))
+        : allSortedMatches;
+    const focusedMatchId = initialFocus?.stage === 'league' ? initialFocus?.matchId : null;
+    // v15.0 포커스된 내 경기 최상단 -> 미완료 경기(진행 순서) -> 완료 경기는 맨 아래(뒤)로 자동 이동
+    return [...base].sort((a, b) => {
+      if (focusedMatchId) {
+        const aF = a.id === focusedMatchId ? 0 : 1;
+        const bF = b.id === focusedMatchId ? 0 : 1;
+        if (aF !== bF) return aF - bF;
+      }
+      const aDone = isLeagueMatchCompleted(a) || a.isVoid ? 1 : 0;
+      const bDone = isLeagueMatchCompleted(b) || b.isVoid ? 1 : 0;
+      if (aDone !== bDone) return aDone - bDone;
+      return 0;
+    });
+  }, [allSortedMatches, isPlayerScorer, onlyMyMatches, playerScorer?.name, initialFocus?.stage, initialFocus?.matchId]);
 
   const playerIndexMap = useMemo(() => {
     const map = {};
@@ -8793,13 +8935,35 @@ export function LeagueScreen({ setScreen, onBack, goBack, initialFocus = null })
                   🏓 {[leagueEventLabel, leagueGroupLabel].filter(Boolean).join(' · ')}
                 </Text>
               </View>
-              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
+              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6, marginBottom: 10 }}>
                 <Text style={[styles.sectionTitle, { marginBottom: 0 }]}>{t('detailedStandings')}</Text>
-                {canEditLeague && hasTies && (
-                  <TouchableOpacity style={styles.summaryBtn} onPress={() => setIsTieBreakerModal(true)}>
-                    <Text style={styles.summaryBtnText}>{t('tieBreakerBtn')}</Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <TouchableOpacity
+                    style={{
+                      backgroundColor: '#EFF6FF',
+                      borderWidth: 1,
+                      borderColor: '#60A5FA',
+                      paddingHorizontal: 9,
+                      paddingVertical: 5,
+                      borderRadius: 8
+                    }}
+                    onPress={async () => {
+                      if (typeof refreshDivisionDoc === 'function') {
+                        await refreshDivisionDoc();
+                      } else if (typeof refreshActiveTournament === 'function') {
+                        await refreshActiveTournament();
+                        showSaveToast?.('✓ 최신 점수와 순위가 반영되었습니다.');
+                      }
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#1D4ED8' }}>🔄 순위 새로고침</Text>
                   </TouchableOpacity>
-                )}
+                  {canEditLeague && hasTies && (
+                    <TouchableOpacity style={styles.summaryBtn} onPress={() => setIsTieBreakerModal(true)}>
+                      <Text style={styles.summaryBtnText}>{t('tieBreakerBtn')}</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
               </View>
 
               <View
@@ -8983,6 +9147,7 @@ export function LeagueScreen({ setScreen, onBack, goBack, initialFocus = null })
                     remainingLabel={remainingLabel}
                     canManageLock={canEditLeague}
                     onToggleLock={handleToggleMatchLock}
+                    isFocusedHighlight={Boolean(initialFocus?.stage === 'league' && initialFocus?.matchId && initialFocus.matchId === m.id)}
                     tableLabel={leagueTblLabel}
                     tableStatus={leagueTblInfo?.status || ''}
                   />

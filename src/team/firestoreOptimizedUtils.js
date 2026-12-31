@@ -40,6 +40,10 @@ export const saveLeagueMatchWithTransaction = async ({
   nextMatch,
   scope,
   autoLockMinutes = DEFAULT_AUTO_LOCK_MINUTES,
+  targetSubOrder = null,
+  lockSubOrder = null,
+  lockEntireMatch = false,
+  stopOnDecided = true,
 }) => {
   const tourneyRef = doc(db, 'tournaments', tournamentId);
   const leagueRef = doc(db, 'tournaments', tournamentId, 'team_leagues', structureId);
@@ -74,6 +78,10 @@ export const saveLeagueMatchWithTransaction = async ({
         scope,
         autoLockMinutes: serverLockMinutes,
         nowMs,
+        targetSubOrder,
+        lockSubOrder,
+        lockEntireMatch,
+        stopOnDecided,
       });
 
       tx.update(leagueRef, {
@@ -94,6 +102,10 @@ export const saveLeagueMatchWithTransaction = async ({
       scope,
       autoLockMinutes: serverLockMinutes,
       nowMs,
+      targetSubOrder,
+      lockSubOrder,
+      lockEntireMatch,
+      stopOnDecided,
     });
 
     const updatedList = list.map((m) => (m.matchId === matchId ? finalMatch : m));
@@ -120,6 +132,10 @@ export const saveKnockoutMatchWithTransaction = async ({
   scope,
   autoLockMinutes = DEFAULT_AUTO_LOCK_MINUTES,
   formatId,
+  targetSubOrder = null,
+  lockSubOrder = null,
+  lockEntireMatch = false,
+  stopOnDecided = true,
 }) => {
   const tourneyRef = doc(db, 'tournaments', tournamentId);
   const bracketRef = doc(db, 'tournaments', tournamentId, 'brackets', bracketDocId || structureId);
@@ -161,6 +177,10 @@ export const saveKnockoutMatchWithTransaction = async ({
       scope,
       autoLockMinutes: serverLockMinutes,
       nowMs: getServerNowMs(),
+      targetSubOrder,
+      lockSubOrder,
+      lockEntireMatch,
+      stopOnDecided,
     });
 
     const nextRounds = applyKnockoutMatchResult(

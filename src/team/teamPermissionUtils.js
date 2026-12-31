@@ -231,6 +231,8 @@ export const canEditTeamMatch = ({
       reason:
         lockStatus.mode === 'manual_locked'
           ? '운영자가 확인·잠금 처리한 경기입니다. 수정이 필요하면 운영본부에 잠금 해제를 요청해 주세요.'
+          : lockStatus.mode === 'sub_locked'
+          ? '모든 세부 경기가 확정 잠금되었습니다. 수정이 필요하면 운영본부에 잠금 해제를 요청해 주세요.'
           : `최초 점수 입력 후 ${autoLockMinutes}분이 지나 자동 잠금되었습니다. 수정은 운영본부에 요청해 주세요.`,
     };
   }

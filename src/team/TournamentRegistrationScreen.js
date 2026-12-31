@@ -73,11 +73,13 @@ export default function TournamentRegistrationScreen({
   db,
   tournament,
   isAdmin = false,
+  initialSubTab = null,
   playerDB = [],
   individualEntries = [],
   teamEntries = [],
   onSyncPlayersToDb = null, // async (playerList) => void
   onUpdateRegistrationControls = null,
+  onNavigateTab = null,
   onRegistered = null,
 }) {
   const isClosed = Boolean(tournament?.isClosed);
@@ -246,8 +248,11 @@ export default function TournamentRegistrationScreen({
   );
 
   // 내부 통합 서브탭: 'apply' | 'lookup' | 'manage'
-  const [subTab, setSubTab] = useState(
-    isClosed
+  const [subTab, setSubTab] = useState(() => {
+    if (initialSubTab === 'lookup' && (canApprove || !isEditClosed)) return 'lookup';
+    if (initialSubTab === 'apply' && (canApprove || !isRegClosed)) return 'apply';
+    if (initialSubTab === 'manage' && canApprove) return 'manage';
+    return isClosed
       ? 'lookup'
       : canApprove
       ? totalPendingCount > 0
@@ -255,14 +260,33 @@ export default function TournamentRegistrationScreen({
         : 'apply'
       : isRegClosed
       ? 'lookup'
-      : 'apply'
-  );
+      : 'apply';
+  });
+
+  // v15.0 참가신청 2단계 위저드: 1(본인 정보 입력) -> 2(종목·단체전 방식 선택) -> 3(신청 완료 바로가기)
+  const [applyStep, setApplyStep] = useState(1);
+  const [lastSubmittedSummary, setLastSubmittedSummary] = useState(null);
+
+  useEffect(() => {
+    if (initialSubTab === 'lookup' && (canApprove || !isEditClosed)) {
+      setSubTab('lookup');
+    } else if (initialSubTab === 'apply' && (canApprove || !isRegClosed)) {
+      setSubTab('apply');
+      setApplyStep(1);
+    }
+  }, [initialSubTab, canApprove, isRegClosed, isEditClosed]);
 
   useEffect(() => {
     if (!canApprove && subTab === 'manage') {
       setSubTab(isRegClosed ? 'lookup' : 'apply');
+    } else if (!canApprove && !isClosed) {
+      if (subTab === 'apply' && isRegClosed && !isEditClosed) {
+        setSubTab('lookup');
+      } else if (subTab === 'lookup' && isEditClosed && !isRegClosed) {
+        setSubTab('apply');
+      }
     }
-  }, [canApprove, subTab, isRegClosed]);
+  }, [canApprove, isClosed, subTab, isRegClosed, isEditClosed]);
 
   // 공용 선수 DB 정규화 목록 (자동완성 검색용)
   const normalizedDb = useMemo(
@@ -508,6 +532,32 @@ export default function TournamentRegistrationScreen({
   };
 
   // ===== 참가 신청 제출 =====
+  const handleProceedToStep2 = () => {
+    const cleanRealName = realName.trim();
+    const cleanPin = pinCode.replace(/[^0-9]/g, '').trim();
+    if (!cleanRealName) {
+      showMsg('입력 확인', '성명을 반드시 입력해 주세요.');
+      return;
+    }
+    if (hasDecimalGradeError(cleanRealName) || hasDecimalGradeError(gradeText)) {
+      showMsg('입력 오류', '부수에는 소수점(예: 7.2)을 입력할 수 없습니다. 선수부 또는 1~15 정수(+ / - 선택)만 입력해 주세요.');
+      return;
+    }
+    if (grade === null || grade === undefined || !Number.isInteger(Number(grade))) {
+      showMsg('부수 확인', '부수(선수부 또는 1~15 정수)를 반드시 선택하거나 입력해 주세요.');
+      return;
+    }
+    if (cleanPin.length !== 4) {
+      showMsg('PIN 확인', '향후 조회·수정 및 본인 경기 셀프 점수 입력용 4자리 숫자 PIN 번호를 입력해 주세요.');
+      return;
+    }
+    if (tournament?.enableIndividual === false && tournament?.enableTeam) {
+      setJoinIndividual(false);
+      setJoinTeam(true);
+    }
+    setApplyStep(2);
+  };
+
   const handleSubmit = async () => {
     if (isClosed) {
       showMsg('마감 안내', '최종 종료된 대회는 참가 신청이 마감되었습니다.');
@@ -690,12 +740,21 @@ export default function TournamentRegistrationScreen({
         }))
       );
 
-      showMsg(
-        '신청 완료',
-        initialStatus === 'approved'
-          ? `${shortDisplayName} 신청이 즉시 승인되었으며 공용 선수 DB에도 자동 반영되었습니다.`
-          : `${shortDisplayName} 참가 신청이 접수되었습니다. 운영자 승인 후 공용 선수 DB 및 대진표에 반영됩니다.`
-      );
+      setLastSubmittedSummary({
+        applicant: shortDisplayName,
+        realName: cleanRealName,
+        pin: cleanPin,
+        approved: initialStatus === 'approved',
+        events: [
+          joinIndividual && tournament?.enableIndividual !== false ? '개인전' : null,
+          joinTeam && tournament?.enableTeam
+            ? isSubmittingSoloTeam
+              ? '단체전(본인만 신청)'
+              : '단체전(팀 구성)'
+            : null,
+        ].filter(Boolean),
+      });
+      setApplyStep(3);
       if (onRegistered) onRegistered();
     } catch (err) {
       showMsg('신청 오류', err.message);
@@ -858,16 +917,37 @@ export default function TournamentRegistrationScreen({
       <View style={styles.subTabWrap}>
         <View style={styles.subTabBar}>
           <TouchableOpacity
-            style={[styles.subTabBtn, subTab === 'apply' && styles.subTabBtnActive]}
-            onPress={() => setSubTab('apply')}
+            style={[
+              styles.subTabBtn,
+              subTab === 'apply' && styles.subTabBtnActive,
+              !canApprove && (isClosed || isRegClosed) && { opacity: 0.45 },
+            ]}
+            onPress={() => {
+              if (!canApprove && (isClosed || isRegClosed)) {
+                showMsg('참가신청 마감', '참가 신청이 마감되어 신청 화면에 접근할 수 없습니다.');
+                return;
+              }
+              setSubTab('apply');
+              if (applyStep === 3) setApplyStep(1);
+            }}
           >
             <Text style={[styles.subTabTxt, subTab === 'apply' && styles.subTabTxtActive]}>
               {!isClosed && isRegClosed ? '🔒 참가신청 마감' : '✍️ 참가 신청하기'}
             </Text>
           </TouchableOpacity>
           <TouchableOpacity
-            style={[styles.subTabBtn, subTab === 'lookup' && styles.subTabBtnActive]}
-            onPress={() => setSubTab('lookup')}
+            style={[
+              styles.subTabBtn,
+              subTab === 'lookup' && styles.subTabBtnActive,
+              !canApprove && (isClosed || isEditClosed) && { opacity: 0.45 },
+            ]}
+            onPress={() => {
+              if (!canApprove && (isClosed || isEditClosed)) {
+                showMsg('조회·수정 마감', '신청 조회 및 수정이 마감되어 접근할 수 없습니다.');
+                return;
+              }
+              setSubTab('lookup');
+            }}
           >
             <Text style={[styles.subTabTxt, subTab === 'lookup' && styles.subTabTxtActive]}>
               {!isClosed && isEditClosed ? '🔒 조회·수정 마감' : '🔍 신청 조회 · 수정'}
@@ -1031,6 +1111,29 @@ export default function TournamentRegistrationScreen({
             )}
             <Text style={styles.heading}>{tournament.name || tournament.title} 참가 신청</Text>
 
+            {applyStep !== 3 && (
+              <View style={styles.wizardStepRow}>
+                <TouchableOpacity
+                  style={[styles.wizardStepPill, applyStep === 1 && styles.wizardStepPillOn]}
+                  onPress={() => setApplyStep(1)}
+                >
+                  <Text style={[styles.wizardStepTxt, applyStep === 1 && styles.wizardStepTxtOn]}>
+                    1단계 · 본인 정보 입력
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  style={[styles.wizardStepPill, applyStep === 2 && styles.wizardStepPillOn]}
+                  onPress={handleProceedToStep2}
+                >
+                  <Text style={[styles.wizardStepTxt, applyStep === 2 && styles.wizardStepTxtOn]}>
+                    2단계 · 개인전 / 단체전 선택
+                  </Text>
+                </TouchableOpacity>
+              </View>
+            )}
+
+            {applyStep === 1 && (
+            <>
             {/* 1. 신청자 정보 (공용 선수 DB 자동완성 연동 + PIN 단일화) */}
             <View style={styles.card}>
               <View style={styles.rowBetween}>
@@ -1194,6 +1297,28 @@ export default function TournamentRegistrationScreen({
               </View>
             </View>
 
+            <TouchableOpacity style={styles.submitBtn} onPress={handleProceedToStep2}>
+              <Text style={styles.submitBtnText}>다음: 개인전 / 단체전 종목 선택 →</Text>
+            </TouchableOpacity>
+            </>
+            )}
+
+            {applyStep === 2 && (
+            <>
+            <View style={styles.applicantSummaryBar}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.applicantSummaryTitle}>
+                  신청자: {applicantShortName || realName.trim()} ({gender === 'female' ? '여' : '남'})
+                </Text>
+                <Text style={styles.applicantSummarySub}>
+                  소속: {clubName.trim() || '기본동호회'} · PIN 설정됨
+                </Text>
+              </View>
+              <TouchableOpacity style={styles.backStepBtn} onPress={() => setApplyStep(1)}>
+                <Text style={styles.backStepBtnTxt}>← 정보 수정</Text>
+              </TouchableOpacity>
+            </View>
+
             {/* 2. 종목 체크박스 */}
             <View style={styles.card}>
               <Text style={styles.sectionTitle}>2. 참가 종목 선택</Text>
@@ -1289,7 +1414,7 @@ export default function TournamentRegistrationScreen({
                             effectiveTeamEntryMode === 'solo' && styles.chipTextActive,
                           ]}
                         >
-                          👤 개인 신청 (팀원 미입력)
+                          👤 본인만 신청 (팀명·팀원 미입력)
                         </Text>
                       </TouchableOpacity>
                       <TouchableOpacity
@@ -1306,7 +1431,7 @@ export default function TournamentRegistrationScreen({
                             effectiveTeamEntryMode === 'team' && styles.chipTextActive,
                           ]}
                         >
-                          🤝 팀 직접 구성 ({activeTeamMinPlayers}명 이상)
+                          🤝 다른 팀원도 함께 신청 ({activeTeamMinPlayers}명 이상)
                         </Text>
                       </TouchableOpacity>
                     </View>
@@ -1447,11 +1572,80 @@ export default function TournamentRegistrationScreen({
               </View>
             )}
 
-            <TouchableOpacity style={styles.submitBtn} onPress={handleSubmit}>
-              <Text style={styles.submitBtnText}>
-                {canApprove ? '참가 등록 및 즉시 승인 (선수 DB 자동 반영)' : '참가 신청 제출하기'}
-              </Text>
-            </TouchableOpacity>
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <TouchableOpacity
+                style={[styles.submitBtn, { flex: 1, backgroundColor: '#E2E8F0' }]}
+                onPress={() => setApplyStep(1)}
+              >
+                <Text style={[styles.submitBtnText, { color: '#334155' }]}>← 이전</Text>
+              </TouchableOpacity>
+              <TouchableOpacity style={[styles.submitBtn, { flex: 2.2 }]} onPress={handleSubmit}>
+                <Text style={styles.submitBtnText}>
+                  {canApprove ? '참가 등록 및 즉시 승인' : '참가 신청 제출하기'}
+                </Text>
+              </TouchableOpacity>
+            </View>
+            </>
+            )}
+
+            {applyStep === 3 && lastSubmittedSummary && (
+              <View style={styles.doneCard}>
+                <Text style={styles.doneIcon}>✅</Text>
+                <Text style={styles.doneTitle}>
+                  {lastSubmittedSummary.approved
+                    ? '참가 등록 및 즉시 승인이 완료되었습니다!'
+                    : '참가 신청이 정상 접수되었습니다!'}
+                </Text>
+                <Text style={styles.doneDesc}>
+                  신청자: {lastSubmittedSummary.applicant} ({lastSubmittedSummary.events.join(' · ')})
+                  {'\n'}
+                  {lastSubmittedSummary.approved
+                    ? '공용 선수 DB에도 자동 등록되어 바로 대진표 편성에 참여합니다.'
+                    : '운영자 승인 후 공용 선수 DB 및 대진표에 자동 반영됩니다.'}
+                </Text>
+
+                <View style={styles.doneActionGrid}>
+                  {(!isEditClosed || canApprove) && (
+                    <TouchableOpacity
+                      style={[styles.doneActionBtn, { backgroundColor: '#2563EB', borderColor: '#2563EB' }]}
+                      onPress={() => {
+                        setLookupName(lastSubmittedSummary.realName || '');
+                        setLookupPin(lastSubmittedSummary.pin || '');
+                        setSubTab('lookup');
+                      }}
+                    >
+                      <Text style={[styles.doneActionTxt, { color: '#FFFFFF' }]}>🔍 신청 조회 · 수정</Text>
+                    </TouchableOpacity>
+                  )}
+                  {onNavigateTab && (
+                    <>
+                      <TouchableOpacity
+                        style={[styles.doneActionBtn, { backgroundColor: '#EFF6FF', borderColor: '#93C5FD' }]}
+                        onPress={() => onNavigateTab('bracketOverview')}
+                      >
+                        <Text style={[styles.doneActionTxt, { color: '#1D4ED8' }]}>📊 대진현황 보기</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={[styles.doneActionBtn, { backgroundColor: '#ECFDF5', borderColor: '#6EE7B7' }]}
+                        onPress={() => onNavigateTab('play')}
+                      >
+                        <Text style={[styles.doneActionTxt, { color: '#047857' }]}>🏓 대회보기 이동</Text>
+                      </TouchableOpacity>
+                    </>
+                  )}
+                </View>
+
+                <TouchableOpacity
+                  style={styles.doneNewBtn}
+                  onPress={() => {
+                    setLastSubmittedSummary(null);
+                    setApplyStep(1);
+                  }}
+                >
+                  <Text style={styles.doneNewBtnTxt}>+ 다른 참가자 추가 신청하기</Text>
+                </TouchableOpacity>
+              </View>
+            )}
           </>
         )}
 
@@ -1549,7 +1743,8 @@ export default function TournamentRegistrationScreen({
               </View>
             )}
 
-            {/* 승인 완료 공개 명단 */}
+            {/* 승인 완료 공개 명단 (조회·수정 마감 전 또는 운영자에게만 표시) */}
+            {(!isEditClosed || canApprove) && (
             <View style={styles.card}>
               <Text style={styles.sectionTitle}>
                 ✅ 참가 확정 명단 (개인 {approvedInd.length}명 · 단체 {approvedTeam.length}팀)
@@ -1588,6 +1783,7 @@ export default function TournamentRegistrationScreen({
                 </>
               )}
             </View>
+            )}
           </>
         )}
 
@@ -1804,4 +2000,64 @@ const styles = StyleSheet.create({
   soloInfoBox: { backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#99F6E4', borderRadius: 10, padding: 12, marginTop: 8 },
   soloInfoTitle: { fontSize: 13.5, fontWeight: '800', color: '#0F766E', marginBottom: 4 },
   soloInfoDesc: { fontSize: 12, color: '#334155', lineHeight: 18 },
+  wizardStepRow: { flexDirection: 'row', gap: 6, marginBottom: 10 },
+  wizardStepPill: {
+    flex: 1,
+    paddingVertical: 9,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    backgroundColor: '#E2E8F0',
+    alignItems: 'center',
+  },
+  wizardStepPillOn: { backgroundColor: '#1E3A8A' },
+  wizardStepTxt: { fontSize: 12.5, fontWeight: '700', color: '#475569' },
+  wizardStepTxtOn: { color: '#FFFFFF', fontWeight: '800' },
+  applicantSummaryBar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: '#EFF6FF',
+    borderWidth: 1,
+    borderColor: '#BFDBFE',
+    borderRadius: 12,
+    padding: 12,
+    marginBottom: 10,
+    gap: 8,
+  },
+  applicantSummaryTitle: { fontSize: 14, fontWeight: '800', color: '#1E3A8A' },
+  applicantSummarySub: { fontSize: 12, color: '#475569', marginTop: 2 },
+  backStepBtn: {
+    backgroundColor: '#FFFFFF',
+    borderWidth: 1,
+    borderColor: '#93C5FD',
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 8,
+  },
+  backStepBtnTxt: { fontSize: 12, fontWeight: '700', color: '#1D4ED8' },
+  doneCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 22,
+    alignItems: 'center',
+    borderWidth: 1.5,
+    borderColor: '#86EFAC',
+    marginBottom: 14,
+  },
+  doneIcon: { fontSize: 38, marginBottom: 8 },
+  doneTitle: { fontSize: 17, fontWeight: '800', color: '#065F46', textAlign: 'center', marginBottom: 6 },
+  doneDesc: { fontSize: 13, color: '#475569', textAlign: 'center', lineHeight: 20, marginBottom: 16 },
+  doneActionGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, width: '100%' },
+  doneActionBtn: {
+    flex: 1,
+    minWidth: 130,
+    paddingVertical: 11,
+    paddingHorizontal: 10,
+    borderRadius: 10,
+    borderWidth: 1,
+    alignItems: 'center',
+  },
+  doneActionTxt: { fontSize: 12.5, fontWeight: '800' },
+  doneNewBtn: { marginTop: 14, paddingVertical: 8, paddingHorizontal: 14 },
+  doneNewBtnTxt: { fontSize: 12.5, fontWeight: '700', color: '#64748B', textDecorationLine: 'underline' },
 });

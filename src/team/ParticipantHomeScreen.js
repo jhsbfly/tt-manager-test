@@ -390,6 +390,7 @@ export default function ParticipantHomeScreen({
               stageBadge: `단체 예선 · ${myGroupObj.groupName}`,
               divisionName: str.name,
               orderLabel: `${idx + 1}경기`,
+              seqOrder: idx,
               mySideLabel: isSideA ? m.teamAName : m.teamBName,
               mySideMembers: getMembersLabel(myTeamObj.id, isSideA ? m.teamAName : m.teamBName),
               oppLabel: isSideA ? m.teamBName : m.teamAName,
@@ -409,6 +410,8 @@ export default function ParticipantHomeScreen({
                 structureId: sid,
                 stage: 'league',
                 groupId: myGroupObj.groupId,
+                matchId: m.matchId,
+                openScoreModal: true,
                 onlyMyMatches: true,
               },
             });
@@ -475,12 +478,16 @@ export default function ParticipantHomeScreen({
                   tableInfo: tblInfo,
                   tableLabel: tblLabel,
                   canSelfScore: !isClosed && oppReady && (allowTourneySelfScore || playerScorer?.scope === 'all'),
+                  seqOrder: 1000 + rIdx * 100 + mIdx,
                   focusTarget: {
                     isTeam: true,
                     structureId: sid,
                     stage: 'tournament',
                     bracketDocId: docId,
                     koPresetId: preset.id,
+                    roundIdx: rIdx,
+                    matchIdx: mIdx,
+                    openScoreModal: oppReady,
                     onlyMyMatches: true,
                   },
                 });
@@ -595,11 +602,15 @@ export default function ParticipantHomeScreen({
                   tableInfo: tblInfo,
                   tableLabel: tblLabel,
                   canSelfScore: !isClosed && oppReady && (allowTourneySelfScore || playerScorer?.scope === 'all'),
+                  seqOrder: 1000 + rIdx * 100 + mIdx,
                   focusTarget: {
                     isTeam: false,
                     structureId: sid,
                     stage: 'tournament',
                     sessionId: ts.id,
+                    roundIdx: rIdx,
+                    matchIdx: mIdx,
+                    openScoreModal: oppReady,
                     onlyMyMatches: true,
                   },
                 });
@@ -664,11 +675,14 @@ export default function ParticipantHomeScreen({
               tableInfo: tblInfo,
               tableLabel: tblLabel,
               canSelfScore: !isClosed && (allowLeagueSelfScore || playerScorer?.scope === 'all'),
+              seqOrder: Number(m.orgIdx ?? idx),
               focusTarget: {
                 isTeam: false,
                 structureId: sid,
                 stage: 'league',
                 groupId: myGroup.id,
+                matchId: m.id,
+                openScoreModal: true,
                 onlyMyMatches: true,
               },
             });
@@ -764,11 +778,15 @@ export default function ParticipantHomeScreen({
               tableInfo: tblInfo,
               tableLabel: tblLabel,
               canSelfScore: !isClosed && oppReady && (allowTourneySelfScore || playerScorer?.scope === 'all'),
+              seqOrder: 1000 + rIdx * 100 + mIdx,
               focusTarget: {
                 isTeam: false,
                 structureId: null,
                 stage: 'tournament',
                 sessionId: ts.id,
+                roundIdx: rIdx,
+                matchIdx: mIdx,
+                openScoreModal: oppReady,
                 onlyMyMatches: true,
               },
             });
@@ -828,11 +846,14 @@ export default function ParticipantHomeScreen({
             tableInfo: tblInfo,
             tableLabel: tblLabel,
             canSelfScore: !isClosed && (allowLeagueSelfScore || playerScorer?.scope === 'all'),
+            seqOrder: Number(m.orgIdx ?? idx),
             focusTarget: {
               isTeam: false,
               structureId: null,
               stage: 'league',
               groupId: myGroup.id,
+              matchId: m.id,
+              openScoreModal: true,
               onlyMyMatches: true,
             },
           });
@@ -884,7 +905,11 @@ export default function ParticipantHomeScreen({
       if (!m.isFinished && m.isWaitingOpp) return 3;
       return 4;
     };
-    const sortedMatches = [...myMatches].sort((a, b) => rankMatchUrgency(a) - rankMatchUrgency(b));
+    const sortedMatches = [...myMatches].sort((a, b) => {
+      const uDiff = rankMatchUrgency(a) - rankMatchUrgency(b);
+      if (uDiff !== 0) return uDiff;
+      return Number(a.seqOrder ?? 0) - Number(b.seqOrder ?? 0);
+    });
 
     const pendingMatches = sortedMatches.filter((m) => !m.isFinished);
     const finishedMatches = sortedMatches.filter((m) => m.isFinished);
@@ -1136,7 +1161,65 @@ export default function ParticipantHomeScreen({
               </TouchableOpacity>
             )}
 
-            {/* 4. 경기 진행 중 / 완료: 내 출전 경기 바로가기 목록 */}
+            {/* 3-B. 참가 경기가 아직 없을 때: 참가신청 · 신청조회 · 참가경기 직관적 안내 카드 */}
+            {dashboardData.sortedMatches.length === 0 && (
+              <View style={styles.emptyGuideCard}>
+                <Text style={styles.emptyGuideTitle}>
+                  {dashboardData.myDivisions.length > 0
+                    ? '📋 조 편성은 완료되었고 경기 시작 대기 중입니다'
+                    : dashboardData.myRegistrations.length > 0
+                    ? '✅ 참가 신청이 확인되었습니다 (대진표 편성 대기 중)'
+                    : '🎯 아직 이 대회에 배정된 참가 경기가 없습니다'}
+                </Text>
+                <Text style={styles.emptyGuideDesc}>
+                  {dashboardData.myDivisions.length > 0
+                    ? '아래 버튼으로 배정된 조와 대진 현황을 바로 확인하실 수 있습니다.'
+                    : dashboardData.myRegistrations.length > 0
+                    ? '신청 내역 조회·수정 또는 전체 대진표 현황을 바로 확인해 보세요.'
+                    : '아래에서 참가 신청을 진행하거나 신청 조회 · 참가 경기(대회보기)로 바로 이동하세요.'}
+                </Text>
+                <View style={styles.emptyGuideGrid}>
+                  {!isClosed && !closeState.isRegClosed && (
+                    <TouchableOpacity
+                      style={[styles.emptyGuideBtn, { backgroundColor: '#2563EB', borderColor: '#2563EB' }]}
+                      onPress={() => onSelectTab?.('registration', { regSubTab: 'apply' })}
+                    >
+                      <Text style={[styles.emptyGuideBtnTxt, { color: '#FFFFFF' }]}>
+                        ✍️ 참가 신청하기 →
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  {!isClosed && !closeState.isEditClosed && (
+                    <TouchableOpacity
+                      style={[styles.emptyGuideBtn, { backgroundColor: '#EFF6FF', borderColor: '#93C5FD' }]}
+                      onPress={() => onSelectTab?.('registration', { regSubTab: 'lookup' })}
+                    >
+                      <Text style={[styles.emptyGuideBtnTxt, { color: '#1D4ED8' }]}>
+                        🔍 신청 조회 · 수정 →
+                      </Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity
+                    style={[styles.emptyGuideBtn, { backgroundColor: '#ECFDF5', borderColor: '#6EE7B7' }]}
+                    onPress={() => onSelectTab?.('play')}
+                  >
+                    <Text style={[styles.emptyGuideBtnTxt, { color: '#047857' }]}>
+                      🏓 참가 경기 / 대회보기 →
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.emptyGuideBtn, { backgroundColor: '#F8FAFC', borderColor: '#CBD5E1' }]}
+                    onPress={() => onSelectTab?.('bracketOverview')}
+                  >
+                    <Text style={[styles.emptyGuideBtnTxt, { color: '#334155' }]}>
+                      📊 전체 대진표 현황 →
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            )}
+
+            {/* 4. 경기 진행 중 / 완료: 내 출전 경기 바로가기 목록 (진행 순서대로, 마친 경기는 맨 아래) */}
             {dashboardData.sortedMatches.length > 0 && (
               <View style={styles.sectionCard}>
                 <View style={styles.sectionHeadRow}>
@@ -1421,12 +1504,14 @@ export default function ParticipantHomeScreen({
               >
                 <Text style={styles.quickNavBtnTxt}>🏠 대회 요강 · 현황</Text>
               </TouchableOpacity>
-              <TouchableOpacity
-                style={styles.quickNavBtn}
-                onPress={() => onSelectTab?.('registration')}
-              >
-                <Text style={styles.quickNavBtnTxt}>✍️ 신청 · 조회 · 수정</Text>
-              </TouchableOpacity>
+              {!isClosed && !(closeState.isRegClosed && closeState.isEditClosed) && (
+                <TouchableOpacity
+                  style={styles.quickNavBtn}
+                  onPress={() => onSelectTab?.('registration')}
+                >
+                  <Text style={styles.quickNavBtnTxt}>✍️ 신청 · 조회 · 수정</Text>
+                </TouchableOpacity>
+              )}
               <TouchableOpacity
                 style={styles.quickNavBtn}
                 onPress={() => onSelectTab?.('bracketOverview')}
@@ -1762,4 +1847,25 @@ const styles = StyleSheet.create({
   },
   quickNavBtnPrimary: { backgroundColor: '#2563EB', borderColor: '#2563EB' },
   quickNavBtnTxt: { fontSize: 12.5, fontWeight: '800', color: '#1E293B' },
+  emptyGuideCard: {
+    backgroundColor: '#FFFFFF',
+    borderRadius: 16,
+    padding: 16,
+    marginBottom: 14,
+    borderWidth: 1.5,
+    borderColor: '#93C5FD',
+  },
+  emptyGuideTitle: { fontSize: 15, fontWeight: '800', color: '#0F172A', marginBottom: 4 },
+  emptyGuideDesc: { fontSize: 12.5, color: '#475569', lineHeight: 19, marginBottom: 12 },
+  emptyGuideGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
+  emptyGuideBtn: {
+    flex: 1,
+    minWidth: 150,
+    paddingVertical: 12,
+    paddingHorizontal: 12,
+    borderRadius: 11,
+    borderWidth: 1,
+    alignItems: 'center',
+  },
+  emptyGuideBtnTxt: { fontSize: 13, fontWeight: '800' },
 });

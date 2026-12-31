@@ -264,15 +264,39 @@ function IndividualDivisionBridge({
     [savedBrackets, ensureAndUpdateIndDoc]
   );
 
-  // 개인전 부서 리그 점수 원자적 저장 (runTransaction + v9-1 5분 자동 잠금 검증)
+  const refreshDivisionDoc = useCallback(async () => {
+    if (!db || !tournamentId || !structureId) return;
+    try {
+      const snap = await getDoc(doc(db, 'tournaments', tournamentId, 'ind_divisions', structureId));
+      if (snap.exists()) {
+        const d = snap.data();
+        setDivDoc({
+          ...d,
+          leagueSessions:
+            Array.isArray(d.leagueSessions) && d.leagueSessions.length > 0
+              ? d.leagueSessions
+              : fallbackLeagueRef.current,
+          tourneySessions: (() => {
+            const ds = deserializeTourneySessionsFromFirestore(d.tourneySessions);
+            return ds.length > 0 ? ds : fallbackTourneyRef.current;
+          })(),
+        });
+      }
+      parentCtx.showSaveToast?.('✓ 최신 점수와 순위가 반영되었습니다.');
+    } catch (_) {}
+  }, [db, tournamentId, structureId, parentCtx]);
+
+  // 개인전 부서 리그 점수 원자적 저장 (runTransaction + 저장 후 잠금 + 즉시 로컬 상태 반영)
   const handleUpdateLeagueMatchScore = useCallback(
-    async (sessionId, matchId, s1, s2) => {
+    async (sessionId, matchId, s1, s2, opts = {}) => {
       if (!tournamentId || !structureId || tournament?.isClosed) return;
       setDivSyncStatus('saving');
       try {
         const indRef = doc(db, 'tournaments', tournamentId, 'ind_divisions', structureId);
         let deniedReason = null;
+        let committedNext = null;
         const lockMins = authCtx.selfScoreLockMinutes ?? 5;
+        const lockAfterSave = Boolean(opts?.lockAfterSave);
 
         await runTransaction(db, async (tx) => {
           const snap = await tx.get(indRef);
@@ -294,20 +318,22 @@ function IndividualDivisionBridge({
               let nextS2 = String(s2 ?? '').trim().replace(/^0+(\d)/, '$1');
               const numS1 = nextS1 !== '' ? parseInt(nextS1, 10) : NaN;
               const numS2 = nextS2 !== '' ? parseInt(nextS2, 10) : NaN;
-              // 3전2선승·5전3선승 등 한쪽에 2점 이상 입력되고 반대쪽이 비어 있으면 자동 0점 보정
               if (nextS1 !== '' && nextS2 === '' && !Number.isNaN(numS1) && numS1 >= 2) {
                 nextS2 = '0';
               } else if (nextS2 !== '' && nextS1 === '' && !Number.isNaN(numS2) && numS2 >= 2) {
                 nextS1 = '0';
               }
               const isNowCompleted = nextS1 !== '' && nextS2 !== '';
+              const nextLocked = isNowCompleted && (Boolean(m.scoreLocked) || lockAfterSave);
               return {
                 ...m,
                 s1: nextS1,
                 s2: nextS2,
                 completed: isNowCompleted,
                 firstScoredAt: isNowCompleted ? (m.firstScoredAt || now) : null,
-                scoreLocked: isNowCompleted ? Boolean(m.scoreLocked) : false,
+                scoreLocked: nextLocked,
+                lockedBy: nextLocked && !m.scoreLocked ? (authCtx.scorerDisplayName || '참가자') : m.lockedBy || null,
+                lockedAt: nextLocked && !m.scoreLocked ? now : m.lockedAt || null,
                 scoreManualUnlocked: false,
                 lastScoredBy: authCtx.scorerDisplayName || '',
                 lastScoredAt: now,
@@ -317,6 +343,7 @@ function IndividualDivisionBridge({
           });
 
           if (deniedReason) return;
+          committedNext = next;
           tx.set(
             indRef,
             sanitizeFirestoreData({
@@ -331,7 +358,12 @@ function IndividualDivisionBridge({
 
         setDivSyncStatus('saved');
         if (!deniedReason) {
-          parentCtx.showSaveToast?.(t('savedToastMsg'));
+          if (committedNext) {
+            setDivDoc((prev) => ({ ...(prev || {}), leagueSessions: committedNext }));
+          }
+          parentCtx.showSaveToast?.(
+            lockAfterSave ? '🔒 점수가 저장 및 확정 잠금되었습니다.' : t('savedToastMsg')
+          );
           let normA = String(s1 ?? '').trim().replace(/^0+(\d)/, '$1');
           let normB = String(s2 ?? '').trim().replace(/^0+(\d)/, '$1');
           const nA = normA !== '' ? parseInt(normA, 10) : NaN;
@@ -500,6 +532,7 @@ function IndividualDivisionBridge({
       savedTemplates: savedBrackets,
       updateSavedTemplates: handleUpdateSavedBrackets,
       syncStatus: divSyncStatus,
+      refreshDivisionDoc,
     }),
     [
       parentCtx,
@@ -517,6 +550,7 @@ function IndividualDivisionBridge({
       savedBrackets,
       handleUpdateSavedBrackets,
       divSyncStatus,
+      refreshDivisionDoc,
       menuCollapsed,
       onToggleMenuCollapsed,
     ]

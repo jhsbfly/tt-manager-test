@@ -121,6 +121,60 @@ import {
   triggerPwaInstall
 } from './src/team/pwaUtils';
 import PwaInstallModal from './src/team/PwaInstallModal';
+import RoleEntryGateScreen from './src/team/RoleEntryGateScreen';
+
+const PLAYER_SESSION_KEY = 'tt_manager_player_scorer_v1';
+const NAV_SESSION_KEY = 'tt_manager_nav_session_v1';
+const PLAYER_SESSION_TTL_MS = 12 * 60 * 60 * 1000;
+
+function loadSavedPlayerSession() {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(PLAYER_SESSION_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed?.identity?.name) return null;
+    if (parsed.savedAt && Date.now() - parsed.savedAt > PLAYER_SESSION_TTL_MS) {
+      window.localStorage.removeItem(PLAYER_SESSION_KEY);
+      return null;
+    }
+    return parsed.identity;
+  } catch (_) {
+    return null;
+  }
+}
+
+function persistPlayerSession(identity) {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.localStorage) return;
+  try {
+    if (!identity) {
+      window.localStorage.removeItem(PLAYER_SESSION_KEY);
+    } else {
+      window.localStorage.setItem(PLAYER_SESSION_KEY, JSON.stringify({ identity, savedAt: Date.now() }));
+    }
+  } catch (_) {}
+}
+
+function loadSavedNavSession() {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.sessionStorage) return null;
+  try {
+    const raw = window.sessionStorage.getItem(NAV_SESSION_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function persistNavSession(tid, tab) {
+  if (Platform.OS !== 'web' || typeof window === 'undefined' || !window.sessionStorage) return;
+  try {
+    if (!tid) {
+      window.sessionStorage.removeItem(NAV_SESSION_KEY);
+    } else {
+      window.sessionStorage.setItem(NAV_SESSION_KEY, JSON.stringify({ tid, tab: tab || 'overview' }));
+    }
+  } catch (_) {}
+}
 import {
   notifyTableBoardMatchFinished,
   makeLegacyIndLeagueMatchKey,
@@ -181,8 +235,17 @@ export default function App() {
   const [userProfileName, setUserProfileName] = useState('');
   const [userRequestStatus, setUserRequestStatus] = useState(''); // '' | 'pending' | 'approved' | 'rejected'
   const [userRequestedRole, setUserRequestedRole] = useState(''); // '' | 'admin' | 'scorer'
-  // playerScorer: { name, scope: 'all' | 'own', source: 'playerDb' | 'registration' | 'playerDbSelf', tournamentId }
-  const [playerScorer, setPlayerScorer] = useState(null);
+  // v15.0 참가선수 PIN 세션 영속화 (새로고침 시 재로그인 방지)
+  const initialSavedPlayer = useMemo(() => loadSavedPlayerSession(), []);
+  const initialSavedNav = useMemo(() => loadSavedNavSession(), []);
+  const [playerScorer, setPlayerScorerState] = useState(() => initialSavedPlayer);
+  const setPlayerScorer = useCallback((nextVal) => {
+    setPlayerScorerState((prev) => {
+      const resolved = typeof nextVal === 'function' ? nextVal(prev) : nextVal;
+      persistPlayerSession(resolved);
+      return resolved;
+    });
+  }, []);
 
   // 로그인 및 운영자·스태프 권한 신청 모달 상태
   const [loginModalVisible, setLoginModalVisible] = useState(false);
@@ -241,12 +304,23 @@ export default function App() {
   // 4. 전체 대회 목록 및 화면 라우팅 상태
   const [tournaments, setTournaments] = useState([]);
   const [selectedTournamentId, setSelectedTournamentId] = useState(
-    initialScoreboardLaunch.tournamentId || null
+    initialScoreboardLaunch.tournamentId || initialSavedNav?.tid || null
   );
 
-  // 로비 서브 화면: 'lobby' | 'playerDb' | 'memberReg' | 'manual' | 'createEnhanced'
-  const [lobbyScreen, setLobbyScreen] = useState('lobby');
+  // 로비 서브 화면: 'roleGate' (최초 객관식 역할 선택) | 'lobby' | 'playerDb' | 'memberReg' | 'manual' | 'createEnhanced'
+  const [lobbyScreen, setLobbyScreen] = useState(() => {
+    if (
+      initialScoreboardLaunch.isStandalone ||
+      initialScoreboardLaunch.isDeepLink ||
+      initialSavedPlayer ||
+      initialSavedNav?.tid
+    ) {
+      return 'lobby';
+    }
+    return 'roleGate';
+  });
   const [memberRegInitialTab, setMemberRegInitialTab] = useState('apply');
+  const [regInitialSubTab, setRegInitialSubTab] = useState(null);
   const [pendingMemberCount, setPendingMemberCount] = useState(0);
   // 로비 대회 목록 필터: 'all' | 'active' | 'closed' + 검색어 + 종료 대회 섹션 접기 토글
   const [lobbyFilter, setLobbyFilter] = useState('all');
@@ -259,8 +333,16 @@ export default function App() {
       ? 'tableBoard'
       : initialScoreboardLaunch.isDeepLink
       ? initialScoreboardLaunch.initialTab || 'registration'
+      : initialSavedNav?.tid
+      ? initialSavedNav.tab || (initialSavedPlayer ? 'myHome' : 'overview')
       : 'overview'
   );
+
+  // 현재 선택한 대회·탭을 sessionStorage에 보존하여 새로고침(F5)해도 로그인·위치 유지
+  useEffect(() => {
+    if (standaloneScoreboard) return;
+    persistNavSession(selectedTournamentId, activeTourneyTab);
+  }, [selectedTournamentId, activeTourneyTab, standaloneScoreboard]);
 
   // v14.3 앱 내 새 대회 알림함 & 원클릭 초대장 공유 모달 상태
   const [noticePrefs, setNoticePrefs] = useState(() => loadNoticePrefs());
@@ -741,6 +823,13 @@ export default function App() {
       fetchTournamentsList();
     }
   }, [selectedTournamentId, standaloneScoreboard, fetchTournamentsList]);
+
+  // 이미 로그인된 운영자/진행자/참가자는 역할 선택 화면을 건너뛰고 바로 로비로 전환
+  useEffect(() => {
+    if ((isAdmin || isStaffScorer || isPlayerScorer) && lobbyScreen === 'roleGate') {
+      setLobbyScreen('lobby');
+    }
+  }, [isAdmin, isStaffScorer, isPlayerScorer, lobbyScreen]);
 
   // 운영자·진행자·PIN 로그인 사용자 및 전광판 전용 창은 실시간(onSnapshot) 강제 유지, 일반 관전자는 기본 절약 모드
   const shouldUseLiveSync =
@@ -1826,15 +1915,17 @@ export default function App() {
     [isAdmin, activeTournament?.id, activeTournament?.isClosed, scorerDisplayName, t]
   );
 
-  // 리그 개별 경기 점수 원자적 업데이트 (Firestore 트랜잭션 + 하이브리드 잠금 검증 + 최초 입력 시각 기록)
+  // 리그 개별 경기 점수 원자적 업데이트 (Firestore 트랜잭션 + 저장 후 잠금 + 즉시 로컬 상태 반영)
   const handleUpdateLeagueMatchScore = useCallback(
-    async (sessionId, matchId, s1, s2) => {
+    async (sessionId, matchId, s1, s2, opts = {}) => {
       const tourneyId = activeTournament?.id;
       if (!tourneyId || activeTournament?.isClosed) return;
       setSyncStatus('saving');
+      const lockAfterSave = Boolean(opts?.lockAfterSave);
       try {
         const tourneyRef = doc(db, 'tournaments', tourneyId);
         let deniedReason = null;
+        let committedNext = null;
         await runTransaction(db, async (tx) => {
           const snap = await tx.get(tourneyRef);
           if (!snap.exists()) return;
@@ -1862,20 +1953,22 @@ export default function App() {
               let nextS2 = String(s2 ?? '').trim().replace(/^0+(\d)/, '$1');
               const numS1 = nextS1 !== '' ? parseInt(nextS1, 10) : NaN;
               const numS2 = nextS2 !== '' ? parseInt(nextS2, 10) : NaN;
-              // 3전2선승·5전3선승 등 한쪽에 2점 이상 입력되고 반대쪽이 비어 있으면 자동 0점 보정
               if (nextS1 !== '' && nextS2 === '' && !Number.isNaN(numS1) && numS1 >= 2) {
                 nextS2 = '0';
               } else if (nextS2 !== '' && nextS1 === '' && !Number.isNaN(numS2) && numS2 >= 2) {
                 nextS1 = '0';
               }
               const isNowCompleted = nextS1 !== '' && nextS2 !== '';
+              const nextLocked = isNowCompleted && (Boolean(m.scoreLocked) || lockAfterSave);
               return {
                 ...m,
                 s1: nextS1,
                 s2: nextS2,
                 completed: isNowCompleted,
                 firstScoredAt: isNowCompleted ? (m.firstScoredAt || now) : null,
-                scoreLocked: isNowCompleted ? Boolean(m.scoreLocked) : false,
+                scoreLocked: nextLocked,
+                lockedBy: nextLocked && !m.scoreLocked ? (scorerDisplayName || '참가자') : m.lockedBy || null,
+                lockedAt: nextLocked && !m.scoreLocked ? now : m.lockedAt || null,
                 scoreManualUnlocked: false,
                 lastScoredBy: scorerDisplayName || '',
                 lastScoredAt: now
@@ -1884,6 +1977,7 @@ export default function App() {
             return { ...session, matches: nextMatches };
           });
           if (deniedReason) return;
+          committedNext = next;
           tx.update(tourneyRef, {
             leagueSessions: next,
             updatedAt: now
@@ -1891,7 +1985,14 @@ export default function App() {
         });
         setSyncStatus('saved');
         if (!deniedReason) {
-          showSaveToast(t('savedToastMsg'));
+          if (committedNext) {
+            setActiveTourneyDoc((prev) =>
+              prev && prev.id === tourneyId ? { ...prev, leagueSessions: committedNext } : prev
+            );
+          }
+          showSaveToast(
+            lockAfterSave ? '🔒 점수가 저장 및 확정 잠금되었습니다.' : t('savedToastMsg')
+          );
           let normA = String(s1 ?? '').trim().replace(/^0+(\d)/, '$1');
           let normB = String(s2 ?? '').trim().replace(/^0+(\d)/, '$1');
           const nA = normA !== '' ? parseInt(normA, 10) : NaN;
@@ -2818,6 +2919,42 @@ export default function App() {
     // A. 대회 선택 전 (로비 / 공용 선수 DB / 사용 설명서)
     // ---------------------------------------------------------
     if (!activeTournament) {
+      if (lobbyScreen === 'roleGate' && !isAdmin && !isStaffScorer && !isPlayerScorer) {
+        return (
+          <RoleEntryGateScreen
+            tournaments={tournaments}
+            onOpenStaffLogin={() => {
+              setLobbyScreen('lobby');
+              openLoginModal('staff', 'login');
+            }}
+            onOpenStaffApply={() => {
+              setLobbyScreen('lobby');
+              openLoginModal('staff', 'apply');
+            }}
+            onOpenPlayerLogin={() => {
+              setLobbyScreen('lobby');
+              openLoginModal('player');
+            }}
+            onGoToLobby={() => setLobbyScreen('lobby')}
+            onOpenMemberReg={() => {
+              setMemberRegInitialTab('apply');
+              setLobbyScreen('memberReg');
+            }}
+            onSelectTournamentTab={(tid, targetTab) => {
+              const targetItem = (tournaments || []).find((x) => x.id === tid);
+              const isEnh = Array.isArray(targetItem?.divisions) && targetItem.divisions.length > 0;
+              setLobbyScreen('lobby');
+              setSelectedTournamentId(tid);
+              setRegInitialSubTab(targetTab === 'registration' ? 'apply' : null);
+              setActiveTourneyTab(targetTab || 'play');
+              setPlaySubView(targetTab === 'play' ? (isEnh ? 'teamDivision' : 'hub') : 'hub');
+              setPlayFocusTarget(null);
+            }}
+            onOpenManual={ManualScreen ? () => setLobbyScreen('manual') : null}
+          />
+        );
+      }
+
       if (lobbyScreen === 'memberReg') {
         return (
           <MemberRegistrationScreen
@@ -3888,6 +4025,23 @@ export default function App() {
                     {t('manualBtn')}
                   </Text>
                 </TouchableOpacity>
+                {!isAdmin && !isStaffScorer && !isPlayerScorer && (
+                  <TouchableOpacity
+                    style={{
+                      backgroundColor: '#ECFDF5',
+                      borderWidth: 1,
+                      borderColor: '#A7F3D0',
+                      paddingVertical: 10,
+                      paddingHorizontal: 18,
+                      borderRadius: 22
+                    }}
+                    onPress={() => setLobbyScreen('roleGate')}
+                  >
+                    <Text style={{ fontSize: 13, fontWeight: '700', color: '#047857' }}>
+                      🧭 역할 선택 안내
+                    </Text>
+                  </TouchableOpacity>
+                )}
                 <TouchableOpacity
                   style={{
                     backgroundColor: '#FFFFFF',
@@ -3922,7 +4076,22 @@ export default function App() {
     // ---------------------------------------------------------
     // B. 대회 선택 후 — 상단 4대 메뉴(메인 / 신청·조회·수정 / 전체 대진표 현황 / 대회보기)
     // ---------------------------------------------------------
-    const handleSelectTopTab = (nextTab) => {
+    const activeRegCloseState = getRegistrationCloseState(activeTournament);
+    const isRegScreenBlockedForGuest =
+      !isAdmin &&
+      (isTournamentClosed || (activeRegCloseState.isRegClosed && activeRegCloseState.isEditClosed));
+
+    const handleSelectTopTab = (nextTab, opts = null) => {
+      if (nextTab === 'registration' && isRegScreenBlockedForGuest) {
+        showNotice(
+          '접수 · 조회 마감 안내',
+          '참가 신청 및 신청 조회가 모두 마감되어 접근할 수 없습니다.\n대진현황 또는 대회보기를 이용해 주세요.'
+        );
+        return;
+      }
+      if (nextTab === 'registration') {
+        setRegInitialSubTab(opts?.regSubTab || null);
+      }
       setActiveTourneyTab(nextTab);
       if (nextTab !== 'play') {
         setPlayMenuCollapsed(false);
@@ -4047,8 +4216,60 @@ export default function App() {
       });
     };
 
-    // 메뉴 2: 단일 통합 [신청 / 조회 / 수정] 화면 (단체전·오픈 대회는 선수 DB 연동 통합 화면 1개로 통일)
+    // 메뉴 2: 단일 통합 [신청 / 조회 / 수정] 화면 (신청·조회 모두 마감 시 관람자/참가자 접근 차단)
     if (activeTourneyTab === 'registration') {
+      if (isRegScreenBlockedForGuest) {
+        return (
+          <View style={styles.screenContainer}>
+            <TournamentTopNavBar
+              activeTab="overview"
+              onSelectTab={handleSelectTopTab}
+              onBackToList={handleBackToTournamentList}
+              tournamentName={activeTournament.name}
+              pendingCount={0}
+              isEnhancedTournament={isEnhancedTournament}
+            />
+            <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center', padding: 24 }}>
+              <View
+                style={{
+                  backgroundColor: '#FFFFFF',
+                  borderRadius: 16,
+                  padding: 24,
+                  maxWidth: 440,
+                  width: '100%',
+                  borderWidth: 1.5,
+                  borderColor: '#FCA5A5',
+                  alignItems: 'center'
+                }}
+              >
+                <Text style={{ fontSize: 32, marginBottom: 8 }}>🔒</Text>
+                <Text style={{ fontSize: 17, fontWeight: '800', color: '#B91C1C', marginBottom: 6, textAlign: 'center' }}>
+                  참가 신청 및 신청 조회가 마감되었습니다
+                </Text>
+                <Text style={{ fontSize: 13, color: '#475569', textAlign: 'center', lineHeight: 20, marginBottom: 16 }}>
+                  마감 이후에는 관람자 및 참가자는 신청·조회 화면에 접속할 수 없습니다.{'\n'}
+                  아래 버튼으로 대진현황 또는 실시간 대회보기로 이동해 주세요.
+                </Text>
+                <View style={{ flexDirection: 'row', gap: 8, width: '100%' }}>
+                  <TouchableOpacity
+                    style={{ flex: 1, backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#93C5FD', paddingVertical: 11, borderRadius: 10, alignItems: 'center' }}
+                    onPress={() => handleSelectTopTab('bracketOverview')}
+                  >
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#1D4ED8' }}>📊 대진현황</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={{ flex: 1, backgroundColor: '#2563EB', paddingVertical: 11, borderRadius: 10, alignItems: 'center' }}
+                    onPress={() => handleSelectTopTab('play')}
+                  >
+                    <Text style={{ fontSize: 13, fontWeight: '800', color: '#FFFFFF' }}>🏓 대회보기 →</Text>
+                  </TouchableOpacity>
+                </View>
+              </View>
+            </View>
+          </View>
+        );
+      }
+
       if (isEnhancedTournament) {
         return (
           <View style={styles.screenContainer}>
@@ -4064,11 +4285,13 @@ export default function App() {
               db={db}
               tournament={activeTournament}
               isAdmin={isAdmin}
+              initialSubTab={regInitialSubTab}
               playerDB={globalPlayers}
               individualEntries={individualEntries}
               teamEntries={teamEntries}
               onSyncPlayersToDb={syncTeamEntriesToGlobalDb}
               onUpdateRegistrationControls={handleUpdateRegistrationControls}
+              onNavigateTab={(tabKey) => handleSelectTopTab(tabKey)}
               onRegistered={null}
             />
           </View>
