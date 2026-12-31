@@ -12,6 +12,7 @@ import {
   StyleSheet,
 } from 'react-native';
 import { doc, updateDoc } from 'firebase/firestore';
+import TeamFormatBuilder from './TeamFormatBuilder';
 import {
   MAX_GRADE,
   STAGE_MODES,
@@ -100,6 +101,10 @@ export default function MatchStructureScreen({
               explicitMinPlayers: false,
               allowSoloRegistration: true,
               formatId: 'BO3_SSD',
+              customSlots: ['singles', 'singles', 'doubles'],
+              scoringMode: 'win_loss',
+              singlesPoints: 1,
+              doublesPoints: 2,
               stopOnDecided: true,
               gradeSumLimit: { enabled: false, minSum: null, maxSum: null, calcMode: 'top3' },
             }
@@ -411,27 +416,42 @@ export default function MatchStructureScreen({
                     </Text>
                   </TouchableOpacity>
 
-                  <Text style={styles.smallLabel}>단체전 경기 방식 (현장 조정)</Text>
-                  <ScrollView horizontal showsHorizontalScrollIndicator={false}>
-                    {Object.values(TEAM_MATCH_FORMATS).map((fmt) => {
-                      const active = str.teamConfig.formatId === fmt.id;
-                      return (
-                        <TouchableOpacity
-                          key={fmt.id}
-                          style={[styles.fmtChip, active && styles.chipActive]}
-                          onPress={() =>
-                            updateStructure(str.structureId, {
-                              teamConfig: { ...str.teamConfig, formatId: fmt.id },
-                            })
-                          }
-                        >
-                          <Text style={[styles.chipText, active && styles.chipTextActive]}>
-                            {fmt.label}
-                          </Text>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </ScrollView>
+                  <Text style={styles.smallLabel}>단체전 경기 구성 · 승패제/승점제 (현장 조정)</Text>
+                  <TeamFormatBuilder
+                    compact
+                    teamConfig={str.teamConfig}
+                    onChange={(patch) =>
+                      updateStructure(str.structureId, {
+                        teamConfig: { ...str.teamConfig, ...patch },
+                      })
+                    }
+                  />
+                  <TouchableOpacity
+                    style={[
+                      styles.fmtChip,
+                      { alignSelf: 'flex-start', marginTop: 4 },
+                      str.teamConfig.stopOnDecided !== false && styles.chipActive,
+                    ]}
+                    onPress={() =>
+                      updateStructure(str.structureId, {
+                        teamConfig: {
+                          ...str.teamConfig,
+                          stopOnDecided: str.teamConfig.stopOnDecided === false,
+                        },
+                      })
+                    }
+                  >
+                    <Text
+                      style={[
+                        styles.chipText,
+                        str.teamConfig.stopOnDecided !== false && styles.chipTextActive,
+                      ]}
+                    >
+                      {str.teamConfig.stopOnDecided !== false
+                        ? '✓ 승부 확정 시 잔여 경기 자동 생략 ON'
+                        : '전 경기 모두 진행 (자동 생략 OFF)'}
+                    </Text>
+                  </TouchableOpacity>
                 </View>
               )}
 

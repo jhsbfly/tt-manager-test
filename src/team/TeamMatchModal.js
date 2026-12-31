@@ -15,7 +15,7 @@ import {
   Platform,
   StyleSheet,
 } from 'react-native';
-import { evaluateTeamMatch, TEAM_MATCH_FORMATS } from './teamDivisionUtils';
+import { evaluateTeamMatch, TEAM_SCORING_MODES, resolveTeamFormatMeta } from './teamDivisionUtils';
 import {
   getMatchLockStatus,
   getSubMatchLockStatus,
@@ -165,7 +165,8 @@ export default function TeamMatchModal({
 
   if (!draft) return null;
 
-  const formatMeta = TEAM_MATCH_FORMATS[draft.formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
+  const formatMeta = resolveTeamFormatMeta(draft);
+  const isPointsMode = formatMeta.scoringMode === TEAM_SCORING_MODES.POINTS;
 
   const isSubReadOnly = (order) => {
     if (effectiveReadOnly) return true;
@@ -375,11 +376,14 @@ export default function TeamMatchModal({
                 {draft.teamBName}
               </Text>
             </View>
-            {draft.winnerTeamId && (
+            {draft.winnerTeamId ? (
               <Text style={styles.winnerTag}>
                 승리 확정: {draft.winnerTeamId === draft.teamAId ? draft.teamAName : draft.teamBName}
+                {draft.tieBrokenBySets ? ' (동점 · 세트 득실 우위)' : ''}
               </Text>
-            )}
+            ) : draft.isDraw ? (
+              <Text style={styles.winnerTag}>🤝 무승부 확정 ({draft.teamScoreA} : {draft.teamScoreB})</Text>
+            ) : null}
           </View>
 
           <View style={styles.metaBar}>
@@ -470,7 +474,11 @@ export default function TeamMatchModal({
                   <View style={styles.subHeader}>
                     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap', flex: 1 }}>
                       <Text style={styles.subTitle}>
-                        {sub.order}경기 ({sub.type === 'doubles' ? '복식' : '단식'})
+                        {sub.order}경기 ({sub.type === 'doubles' ? '복식' : '단식'}
+                        {isPointsMode
+                          ? ` · ${Number(sub.pointValue) || (sub.type === 'doubles' ? formatMeta.doublesPoints : formatMeta.singlesPoints)}점`
+                          : ''}
+                        )
                       </Text>
                       {!sub.isSkipped && Boolean(subLock.badgeText) && (
                         <View

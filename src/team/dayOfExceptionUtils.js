@@ -6,6 +6,8 @@ import {
   applyKnockoutMatchResult,
   isNextKnockoutRoundStarted,
   TEAM_MATCH_FORMATS,
+  TEAM_SCORING_MODES,
+  resolveTeamFormatMeta,
 } from './teamDivisionUtils';
 
 // 1. 예선 리그 기권 처리 (개인전·단체전 공용, all_void 시 기존 실제 점수 백업 보존)
@@ -263,6 +265,7 @@ export const appendWalkInToGroup = ({ groups, leagueMatches, targetGroupId, newE
       teamA: opponent,
       teamB: { ...newEntry, teamName: newEntry.teamName || newEntry.name },
       formatId,
+      teamConfig: structure?.teamConfig || null,
     });
     nextSeq += 1;
 
@@ -351,7 +354,7 @@ export const fillKnockoutByeSlot = (rounds, matchIdx, newEntry, formatId) => {
 const safeRatio = (w, l) => (l === 0 ? (w > 0 ? 999 : 0) : w / l);
 const fmtRatioText = (val) => (val >= 999 ? '∞' : Number(val || 0).toFixed(2));
 
-export const calculateStandingsWithExceptions = (entries = [], groupMatches = []) => {
+export const calculateStandingsWithExceptions = (entries = [], groupMatches = [], teamConfig = null) => {
   const statsMap = {};
   entries.forEach((e) => {
     statsMap[e.id] = {
@@ -360,6 +363,7 @@ export const calculateStandingsWithExceptions = (entries = [], groupMatches = []
       withdrawn: !!e.withdrawn,
       played: 0,
       wins: 0,
+      draws: 0,
       losses: 0,
       walkoverLosses: 0,
       points: 0,
@@ -372,6 +376,9 @@ export const calculateStandingsWithExceptions = (entries = [], groupMatches = []
   });
 
   const validMatches = (groupMatches || []).filter((m) => m && m.status === 'finished' && !m.isVoid);
+  const isPointsMode =
+    teamConfig?.scoringMode === TEAM_SCORING_MODES.POINTS ||
+    validMatches.some((m) => m.scoringMode === TEAM_SCORING_MODES.POINTS);
 
   validMatches.forEach((m) => {
     const a = statsMap[m.teamAId];
@@ -382,25 +389,65 @@ export const calculateStandingsWithExceptions = (entries = [], groupMatches = []
     b.played += 1;
 
     const aWon = m.winnerTeamId === m.teamAId;
-    if (aWon) {
-      a.wins += 1;
-      a.points += 2;
-      b.losses += 1;
-      if (m.isWalkover && m.withdrawnId === m.teamBId) {
-        b.walkoverLosses += 1;
-        b.points += 0;
+    const bWon = m.winnerTeamId === m.teamBId;
+
+    if (isPointsMode) {
+      const mMeta = resolveTeamFormatMeta(m);
+      const walkoverPts = Number(m.totalPossiblePoints || mMeta.totalPossiblePoints || m.winTarget || 2);
+      if (aWon) {
+        a.wins += 1;
+        b.losses += 1;
+        if (m.isWalkover && m.withdrawnId === m.teamBId) {
+          b.walkoverLosses += 1;
+          a.points += walkoverPts;
+          b.points += 0;
+        } else {
+          a.points += Number(m.teamScoreA || 0);
+          b.points += Number(m.teamScoreB || 0);
+        }
+      } else if (bWon) {
+        b.wins += 1;
+        a.losses += 1;
+        if (m.isWalkover && m.withdrawnId === m.teamAId) {
+          a.walkoverLosses += 1;
+          b.points += walkoverPts;
+          a.points += 0;
+        } else {
+          a.points += Number(m.teamScoreA || 0);
+          b.points += Number(m.teamScoreB || 0);
+        }
       } else {
-        b.points += 1;
+        a.draws += 1;
+        b.draws += 1;
+        a.points += Number(m.teamScoreA || 0);
+        b.points += Number(m.teamScoreB || 0);
       }
-    } else if (m.winnerTeamId === m.teamBId) {
-      b.wins += 1;
-      b.points += 2;
-      a.losses += 1;
-      if (m.isWalkover && m.withdrawnId === m.teamAId) {
-        a.walkoverLosses += 1;
-        a.points += 0;
+    } else {
+      if (aWon) {
+        a.wins += 1;
+        a.points += 2;
+        b.losses += 1;
+        if (m.isWalkover && m.withdrawnId === m.teamBId) {
+          b.walkoverLosses += 1;
+          b.points += 0;
+        } else {
+          b.points += 1;
+        }
+      } else if (bWon) {
+        b.wins += 1;
+        b.points += 2;
+        a.losses += 1;
+        if (m.isWalkover && m.withdrawnId === m.teamAId) {
+          a.walkoverLosses += 1;
+          a.points += 0;
+        } else {
+          a.points += 1;
+        }
       } else {
+        a.draws += 1;
+        b.draws += 1;
         a.points += 1;
+        b.points += 1;
       }
     }
 
@@ -600,8 +647,8 @@ export const calculateStandingsWithExceptions = (entries = [], groupMatches = []
 };
 
 // 동률 순위 산출 근거 팝업용 요약 리포트 생성기
-export const buildStandingsTieBreakReport = (entries = [], groupMatches = []) => {
-  const ranked = calculateStandingsWithExceptions(entries, groupMatches);
+export const buildStandingsTieBreakReport = (entries = [], groupMatches = [], teamConfig = null) => {
+  const ranked = calculateStandingsWithExceptions(entries, groupMatches, teamConfig);
   const groups = [];
   const seenKeys = new Set();
 

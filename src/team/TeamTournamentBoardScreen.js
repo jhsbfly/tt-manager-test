@@ -30,6 +30,8 @@ import {
 } from '../../appUtils';
 import {
   TEAM_MATCH_FORMATS,
+  TEAM_SCORING_MODES,
+  resolveTeamFormatMeta,
   getShortGradeText,
   generateTeamLeagueMatches,
   generateTeamKnockoutBracket,
@@ -113,6 +115,23 @@ const reconcileTeamLeagueMatches = (existingMatches = [], groups = [], structure
       const latestAName = teamMapById[prev.teamAId]?.teamName || fresh.teamAName;
       const latestBName = teamMapById[prev.teamBId]?.teamName || fresh.teamBName;
       // 핵심 수정(3차 2-4): 기존 matchId(_WALKIN 포함)는 테이블 배정 matchKey 보존을 위해 절대 변경하지 않음
+      const hasAnyEntered = (prev.subMatches || []).some(
+        (s) => Number(s.setScoreA || 0) > 0 || Number(s.setScoreB || 0) > 0 || Boolean(s.winner)
+      );
+      if (
+        !hasAnyEntered &&
+        !prev.isWalkover &&
+        !prev.isVoid &&
+        resolveTeamFormatMeta(prev).signature !== resolveTeamFormatMeta(fresh).signature
+      ) {
+        missingOrRenamed = true;
+        return {
+          ...fresh,
+          matchId: prev.matchId,
+          teamAName: latestAName,
+          teamBName: latestBName,
+        };
+      }
       if (prev.teamAName !== latestAName || prev.teamBName !== latestBName) {
         missingOrRenamed = true;
         return { ...prev, teamAName: latestAName, teamBName: latestBName };
@@ -176,7 +195,7 @@ export default function TeamTournamentBoardScreen({
   // 기본 부서 메타 상수 (하위 useMemo·본선 문서 ID 계산보다 먼저 선언하여 TDZ 오류 방지)
   const structureId = structure?.structureId;
   const formatId = structure?.teamConfig?.formatId || 'BO3_SSS';
-  const formatMeta = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
+  const formatMeta = resolveTeamFormatMeta(structure?.teamConfig || { formatId });
   const advancePerGroup = structure?.advancePerGroup || 2;
   const autoLockMinutes =
     tournament?.autoLockMinutes ??
@@ -536,7 +555,8 @@ export default function TeamTournamentBoardScreen({
       const groupMatches = leagueMatches.filter((m) => m.groupId === group.groupId);
       const { ranked: baseRanked, tieGroups } = buildStandingsTieBreakReport(
         group.entries || [],
-        groupMatches
+        groupMatches,
+        structure?.teamConfig || null
       );
       result[group.groupId] = baseRanked;
       reports[group.groupId] = tieGroups || [];
@@ -972,9 +992,21 @@ export default function TeamTournamentBoardScreen({
     const executeCreate = async () => {
       try {
         const targetFormatId = activeKoPreset.formatId || formatId;
+        const isPresetOverride = Boolean(
+          activeKoPreset.formatId &&
+            activeKoPreset.formatId !== 'CUSTOM' &&
+            activeKoPreset.formatId !== structure?.teamConfig?.formatId &&
+            TEAM_MATCH_FORMATS[activeKoPreset.formatId]
+        );
         const customStructure = {
           ...structure,
-          teamConfig: { ...(structure?.teamConfig || {}), formatId: targetFormatId },
+          teamConfig: {
+            ...(structure?.teamConfig || {}),
+            formatId: targetFormatId,
+            customSlots: isPresetOverride
+              ? [...TEAM_MATCH_FORMATS[activeKoPreset.formatId].slots]
+              : structure?.teamConfig?.customSlots || null,
+          },
         };
         const rounds = generateTeamKnockoutBracket(advancingTeams, customStructure);
         const payload = {
@@ -1633,6 +1665,13 @@ export default function TeamTournamentBoardScreen({
                       >
                         <Text style={styles.groupPrintTxt}>이 조 인쇄</Text>
                       </TouchableOpacity>
+                    )}
+                    {formatMeta.scoringMode === TEAM_SCORING_MODES.POINTS && (
+                      <View style={styles.pointsModeBadge}>
+                        <Text style={styles.pointsModeBadgeTxt}>
+                          ⭐ 승점제 (단{formatMeta.singlesPoints}·복{formatMeta.doublesPoints})
+                        </Text>
+                      </View>
                     )}
                     <Text style={styles.groupMeta}>
                       {structure.stageMode === 'full_league'
@@ -2927,4 +2966,6 @@ const styles = StyleSheet.create({
   koPreviewChipTxt: { fontSize: 12, fontWeight: '700', color: '#1E3A8A' },
   standingsRefreshBtn: { backgroundColor: '#EFF6FF', borderWidth: 1, borderColor: '#60A5FA', borderRadius: 6, paddingHorizontal: 8, paddingVertical: 4 },
   standingsRefreshTxt: { fontSize: 11, fontWeight: '800', color: '#1D4ED8' },
+  pointsModeBadge: { backgroundColor: '#F0FDFA', borderWidth: 1, borderColor: '#5EEAD4', borderRadius: 6, paddingHorizontal: 7, paddingVertical: 3 },
+  pointsModeBadgeTxt: { fontSize: 10.5, fontWeight: '800', color: '#0F766E' },
 });

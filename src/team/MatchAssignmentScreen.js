@@ -36,6 +36,7 @@ import {
   buildInitialStructures,
   autoMatchEntriesToGroups,
   generateTeamLeagueMatches,
+  resolveTeamFormatMeta,
   getDefaultKnockoutPresets,
   buildTourneySessionsFromPresets,
 } from './teamDivisionUtils';
@@ -1089,7 +1090,7 @@ export default function MatchAssignmentScreen({
           const prev = prevByPairKey[pairKey];
           if (
             prev &&
-            prev.formatId === fresh.formatId &&
+            resolveTeamFormatMeta(prev).signature === resolveTeamFormatMeta(fresh).signature &&
             prev.teamAId === fresh.teamAId &&
             prev.teamBId === fresh.teamBId
           ) {

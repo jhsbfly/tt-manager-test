@@ -1,5 +1,5 @@
 // src/team/teamPrintUtils.js
-import { TEAM_MATCH_FORMATS, getGradeLabel } from './teamDivisionUtils';
+import { TEAM_MATCH_FORMATS, resolveTeamFormatMeta, getGradeLabel } from './teamDivisionUtils';
 import { calculateStandingsWithExceptions } from './dayOfExceptionUtils';
 import { printHtmlDocument } from './printDriver';
 import {
@@ -397,8 +397,7 @@ export const buildGroupLeagueScorecardsHtml = ({
   tableLookupMap = {},
   hasTwoFloors = false,
 }) => {
-  const formatId = structure?.teamConfig?.formatId || 'BO3_SSS';
-  const formatMeta = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
+  const formatMeta = resolveTeamFormatMeta(structure?.teamConfig);
   const printGroups = targetGroupId
     ? groups.filter((g) => g.groupId === targetGroupId)
     : groups;
@@ -407,7 +406,7 @@ export const buildGroupLeagueScorecardsHtml = ({
     .map((group) => {
       const entries = group.entries || [];
       const groupMatches = leagueMatches.filter((m) => m.groupId === group.groupId);
-      let standings = calculateStandingsWithExceptions(entries, groupMatches);
+      let standings = calculateStandingsWithExceptions(entries, groupMatches, structure?.teamConfig || null);
       const overrideOrder = manualOverrides?.[group.groupId];
       if (Array.isArray(overrideOrder) && overrideOrder.length === standings.length) {
         standings = overrideOrder
@@ -530,8 +529,7 @@ export const buildMatchOrderAndScorecardHtml = ({
   teamBMembers = [],
   assignedTableLabel = '',
 }) => {
-  const formatId = match?.formatId || structure?.teamConfig?.formatId || 'BO3_SSS';
-  const formatMeta = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
+  const formatMeta = resolveTeamFormatMeta(match?.subMatches?.length ? match : structure?.teamConfig);
   const subMatches = match?.subMatches || [];
   const rowSizeClass = subMatches.length >= 4 ? 'official-row-bo5' : 'official-row-bo3';
   const orderRowHeight = subMatches.length >= 4 ? '22px' : '26px';

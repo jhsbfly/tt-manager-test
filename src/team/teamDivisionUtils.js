@@ -157,6 +157,162 @@ export const TEAM_MATCH_FORMATS = {
   },
 };
 
+// 4-B. 단체전 집계 방식 (승패제 / 승점제) 및 커스텀 경기 구성(몇단 몇복 · 순서 · 단/복 차등 배점) 유틸
+export const TEAM_SCORING_MODES = {
+  WIN_LOSS: 'win_loss', // 승패제 (단식·복식 모두 1승 동일)
+  POINTS: 'points',     // 승점제 (단식·복식 각각 지정 승점 배점)
+};
+
+export const formatSlotsShortText = (slots = []) =>
+  (slots || []).map((t) => (t === 'doubles' ? '복' : '단')).join('-');
+
+export const matchPresetFormatId = (slots = []) => {
+  const key = (slots || []).join(',');
+  const found = Object.values(TEAM_MATCH_FORMATS).find((f) => f.slots.join(',') === key);
+  return found ? found.id : 'CUSTOM';
+};
+
+export const buildSlotsFromCounts = (singlesCount = 2, doublesCount = 1, currentSlots = []) => {
+  const sCnt = Math.max(0, Math.min(7, Number(singlesCount) || 0));
+  const dCnt = Math.max(0, Math.min(5, Number(doublesCount) || 0));
+  if (sCnt + dCnt === 0) return ['singles'];
+
+  const next = [];
+  let remS = sCnt;
+  let remD = dCnt;
+
+  (Array.isArray(currentSlots) ? currentSlots : []).forEach((slot) => {
+    if (slot === 'singles' && remS > 0) {
+      next.push('singles');
+      remS -= 1;
+    } else if (slot === 'doubles' && remD > 0) {
+      next.push('doubles');
+      remD -= 1;
+    }
+  });
+
+  while (remS > 0) {
+    next.push('singles');
+    remS -= 1;
+  }
+  while (remD > 0) {
+    next.push('doubles');
+    remD -= 1;
+  }
+  return next;
+};
+
+export const getQuickOrderPatterns = (singlesCount = 2, doublesCount = 1) => {
+  const s = Math.max(0, Number(singlesCount) || 0);
+  const d = Math.max(0, Number(doublesCount) || 0);
+  const total = s + d;
+  if (total === 0) return [];
+  if (s === 0) return [Array(d).fill('doubles')];
+  if (d === 0) return [Array(s).fill('singles')];
+
+  const seen = new Set();
+  const patterns = [];
+  const push = (arr) => {
+    if (arr.length !== total) return;
+    const key = arr.join(',');
+    if (seen.has(key)) return;
+    seen.add(key);
+    patterns.push(arr);
+  };
+
+  push([...Array(s).fill('singles'), ...Array(d).fill('doubles')]);
+
+  const alt = [];
+  let rs = s;
+  let rd = d;
+  while (rs > 0 || rd > 0) {
+    if (rs > 0) { alt.push('singles'); rs -= 1; }
+    if (rd > 0) { alt.push('doubles'); rd -= 1; }
+  }
+  push(alt);
+
+  if (s >= 2 && d >= 1) {
+    const leftS = Math.ceil(s / 2);
+    const rightS = s - leftS;
+    push([...Array(leftS).fill('singles'), ...Array(d).fill('doubles'), ...Array(rightS).fill('singles')]);
+  }
+
+  push([...Array(d).fill('doubles'), ...Array(s).fill('singles')]);
+
+  return patterns.slice(0, 4);
+};
+
+export const resolveTeamFormatMeta = (configOrMatch = null) => {
+  const cfg = configOrMatch?.teamConfig || configOrMatch || {};
+  const preset = TEAM_MATCH_FORMATS[cfg.formatId] || null;
+
+  let slots = [];
+  if (Array.isArray(cfg.customSlots) && cfg.customSlots.length > 0) {
+    slots = cfg.customSlots.map((t) => (t === 'doubles' ? 'doubles' : 'singles'));
+  } else if (Array.isArray(cfg.subMatches) && cfg.subMatches.length > 0) {
+    slots = cfg.subMatches.map((s) => (s.type === 'doubles' ? 'doubles' : 'singles'));
+  } else if (preset) {
+    slots = [...preset.slots];
+  } else {
+    slots = [...TEAM_MATCH_FORMATS.BO3_SSS.slots];
+  }
+
+  const scoringMode =
+    cfg.scoringMode === TEAM_SCORING_MODES.POINTS
+      ? TEAM_SCORING_MODES.POINTS
+      : TEAM_SCORING_MODES.WIN_LOSS;
+  const singlesPoints =
+    scoringMode === TEAM_SCORING_MODES.POINTS
+      ? Math.max(1, Math.min(10, Number(cfg.singlesPoints) || 1))
+      : 1;
+  const doublesPoints =
+    scoringMode === TEAM_SCORING_MODES.POINTS
+      ? Math.max(1, Math.min(10, Number(cfg.doublesPoints) || 2))
+      : 1;
+
+  const singlesCount = slots.filter((t) => t === 'singles').length;
+  const doublesCount = slots.filter((t) => t === 'doubles').length;
+  const totalMatches = slots.length;
+  const totalPossiblePoints = slots.reduce(
+    (sum, t) => sum + (t === 'doubles' ? doublesPoints : singlesPoints),
+    0
+  );
+  const winTarget = Math.floor(totalPossiblePoints / 2) + 1;
+  const orderShort = formatSlotsShortText(slots);
+  const matchedId = matchPresetFormatId(slots);
+
+  const countLabel =
+    doublesCount === 0
+      ? `${singlesCount}단식`
+      : singlesCount === 0
+      ? `${doublesCount}복식`
+      : `${singlesCount}단 ${doublesCount}복`;
+
+  const label =
+    scoringMode === TEAM_SCORING_MODES.POINTS
+      ? `승점제 · ${countLabel} (${orderShort} · 단${singlesPoints}점/복${doublesPoints}점)`
+      : `${totalMatches}전 ${winTarget}선승 (${orderShort})`;
+
+  const signature = `${slots.join(',')}__${scoringMode}__${singlesPoints}__${doublesPoints}`;
+
+  return {
+    id: matchedId,
+    slots,
+    singlesCount,
+    doublesCount,
+    totalMatches,
+    scoringMode,
+    singlesPoints,
+    doublesPoints,
+    totalPossiblePoints,
+    winTarget,
+    orderShort,
+    countLabel,
+    label,
+    signature,
+  };
+};
+
 // 5. 부서 자동 매칭 (참가자 성별·부수 기준)
 export const getEligibleDivisions = (divisions, eventType, playerGender, playerGrade) => {
   return (divisions || []).filter((div) => {
@@ -257,26 +413,51 @@ export const validateTeamEntry = (members, division, options = {}) => {
   };
 };
 
-// 7. 단체전 빈 매치(세부 경기 슬롯) 생성
-export const createInitialTeamMatch = ({ matchId, stage, groupId = null, teamA, teamB, formatId }) => {
-  const format = TEAM_MATCH_FORMATS[formatId] || TEAM_MATCH_FORMATS.BO3_SSS;
+// 7. 단체전 빈 매치(세부 경기 슬롯) 생성 (v15.1: 커스텀 몇단·몇복/순서 + 승점제 배점 지원)
+export const createInitialTeamMatch = ({
+  matchId,
+  stage,
+  groupId = null,
+  teamA,
+  teamB,
+  formatId,
+  teamConfig = null,
+}) => {
+  const meta = resolveTeamFormatMeta(
+    teamConfig ? { ...teamConfig, formatId: formatId || teamConfig.formatId } : { formatId }
+  );
   return {
     matchId,
     stage,
     groupId,
-    formatId: format.id,
-    winTarget: format.winTarget,
+    formatId: meta.id,
+    customSlots: [...meta.slots],
+    scoringMode: meta.scoringMode,
+    singlesPoints: meta.singlesPoints,
+    doublesPoints: meta.doublesPoints,
+    totalPossiblePoints: meta.totalPossiblePoints,
+    winTarget: meta.winTarget,
     teamAId: teamA?.id || null,
     teamAName: teamA?.teamName || teamA?.name || 'TBD',
     teamBId: teamB?.id || null,
     teamBName: teamB?.teamName || teamB?.name || 'TBD',
     teamScoreA: 0,
     teamScoreB: 0,
+    subWinsA: 0,
+    subWinsB: 0,
+    isDraw: false,
+    tieBrokenBySets: false,
     winnerTeamId: null,
     status: 'pending',
-    subMatches: format.slots.map((type, idx) => ({
+    subMatches: meta.slots.map((type, idx) => ({
       order: idx + 1,
       type,
+      pointValue:
+        meta.scoringMode === TEAM_SCORING_MODES.POINTS
+          ? type === 'doubles'
+            ? meta.doublesPoints
+            : meta.singlesPoints
+          : 1,
       playersA: [],
       playersB: [],
       setScoreA: 0,
@@ -287,63 +468,105 @@ export const createInitialTeamMatch = ({ matchId, stage, groupId = null, teamA, 
   };
 };
 
-// 8. 단체전 세부 경기 결과 -> 팀 스코어 자동 집계 & 2면 동시 진행 점수 안전 보존
-// - 핵심 수정(2-2): 승부 확정 시에도 이미 점수가 입력된 세부 경기(setScoreA > 0 || setScoreB > 0)는
-//   절대 0:0으로 초기화하지 않고 보존하며, 미진행(0:0) 경기만 isSkipped: true 처리합니다.
+// 8. 단체전 세부 경기 결과 -> 팀 스코어(승패제/승점제) 자동 집계 & 2면 동시 진행 점수 안전 보존
 export const evaluateTeamMatch = (match, stopOnDecided = true) => {
-  const winTarget = match.winTarget || 2;
+  const meta = resolveTeamFormatMeta(match);
+  const winTarget = Number(match?.winTarget) || meta.winTarget;
+  const isPointsMode = meta.scoringMode === TEAM_SCORING_MODES.POINTS;
+
   let scoreA = 0;
   let scoreB = 0;
+  let subWinsA = 0;
+  let subWinsB = 0;
+  let totalSetsA = 0;
+  let totalSetsB = 0;
   let decided = false;
 
   const updatedSubMatches = (match.subMatches || []).map((sub) => {
     const sA = Math.max(0, Number(sub.setScoreA || 0));
     const sB = Math.max(0, Number(sub.setScoreB || 0));
     const hasEnteredScore = sA > 0 || sB > 0;
+    const ptVal = isPointsMode
+      ? Number(sub.pointValue) || (sub.type === 'doubles' ? meta.doublesPoints : meta.singlesPoints)
+      : 1;
 
-    // 승부가 확정된 뒤에도 이미 점수가 입력된 경기는 지우지 않고 보존 (2면 동시 진행 보호)
     if (decided && stopOnDecided && !hasEnteredScore) {
-      return { ...sub, isSkipped: true, winner: null, setScoreA: 0, setScoreB: 0 };
+      return { ...sub, pointValue: ptVal, isSkipped: true, winner: null, setScoreA: 0, setScoreB: 0 };
     }
 
     let winner = null;
     if (sA > sB && sA > 0) winner = 'A';
     else if (sB > sA && sB > 0) winner = 'B';
 
-    // 이미 승부가 확정된 후 보존된 경기(예: 2면 동시 진행 중 1·2·3경기 모두 점수 있음)는
-    // 입력 중일 수 있으므로 전체 세부 경기 스코어를 정확히 합산하여 반영
     if (!decided || !stopOnDecided || hasEnteredScore) {
-      if (winner === 'A') scoreA += 1;
-      if (winner === 'B') scoreB += 1;
+      if (winner === 'A') {
+        scoreA += ptVal;
+        subWinsA += 1;
+      }
+      if (winner === 'B') {
+        scoreB += ptVal;
+        subWinsB += 1;
+      }
+      totalSetsA += sA;
+      totalSetsB += sB;
     }
 
     if (scoreA >= winTarget || scoreB >= winTarget) {
       decided = true;
     }
 
-    return { ...sub, setScoreA: sA, setScoreB: sB, winner, isSkipped: false };
+    return { ...sub, pointValue: ptVal, setScoreA: sA, setScoreB: sB, winner, isSkipped: false };
   });
 
-  // 2면 동시 진행으로 양쪽이 모두 winTarget 이상일 수 있는 과도기 입력 중에는 더 큰 쪽이 승자
+  const activeSubs = updatedSubMatches.filter((s) => !s.isSkipped);
+  const allSubsDecided = activeSubs.length > 0 && activeSubs.every((s) => Boolean(s.winner));
+
   let winnerTeamId = null;
+  let isDraw = false;
+  let tieBrokenBySets = false;
+
   if (scoreA >= winTarget && scoreA > scoreB) {
     winnerTeamId = match.teamAId;
   } else if (scoreB >= winTarget && scoreB > scoreA) {
     winnerTeamId = match.teamBId;
+  } else if (allSubsDecided) {
+    if (scoreA > scoreB) {
+      winnerTeamId = match.teamAId;
+    } else if (scoreB > scoreA) {
+      winnerTeamId = match.teamBId;
+    } else if (totalSetsA > totalSetsB) {
+      winnerTeamId = match.teamAId;
+      tieBrokenBySets = true;
+    } else if (totalSetsB > totalSetsA) {
+      winnerTeamId = match.teamBId;
+      tieBrokenBySets = true;
+    } else {
+      isDraw = true;
+    }
   }
 
   const hasAnySubScore = updatedSubMatches.some((s) => s.setScoreA > 0 || s.setScoreB > 0);
-  const status = winnerTeamId
-    ? 'finished'
-    : scoreA > 0 || scoreB > 0 || hasAnySubScore
-    ? 'playing'
-    : 'pending';
+  const status =
+    winnerTeamId || isDraw
+      ? 'finished'
+      : scoreA > 0 || scoreB > 0 || hasAnySubScore
+      ? 'playing'
+      : 'pending';
 
   return {
     ...match,
+    scoringMode: meta.scoringMode,
+    singlesPoints: meta.singlesPoints,
+    doublesPoints: meta.doublesPoints,
+    totalPossiblePoints: meta.totalPossiblePoints,
+    winTarget,
     subMatches: updatedSubMatches,
     teamScoreA: scoreA,
     teamScoreB: scoreB,
+    subWinsA,
+    subWinsB,
+    isDraw,
+    tieBrokenBySets,
     winnerTeamId,
     status,
   };
@@ -477,6 +700,7 @@ export const generateTeamLeagueMatches = (groups = [], structure) => {
             teamA: entries[i],
             teamB: entries[j],
             formatId,
+            teamConfig: structure?.teamConfig || null,
           })
         );
         seq += 1;
@@ -594,6 +818,7 @@ export const generateTeamKnockoutBracket = (advancingTeams = [], structure) => {
         teamA: teamA ? { id: teamA.teamId, teamName: `${teamA.teamName} (${teamA.groupLabel})` } : null,
         teamB: teamB ? { id: teamB.teamId, teamName: `${teamB.teamName} (${teamB.groupLabel})` } : null,
         formatId,
+        teamConfig: structure?.teamConfig || null,
       });
 
       const isBye = roundNum === 1 && ((teamA && !teamB) || (!teamA && teamB));
@@ -720,6 +945,23 @@ export const applyKnockoutMatchResult = (rounds, roundIndex, matchIndex, savedMa
             ? { id: nextMatch.teamBId, teamName: nextMatch.teamBName }
             : null,
         formatId: formatId || nextMatch.formatId,
+        teamConfig: nextMatch.customSlots
+          ? {
+              formatId: nextMatch.formatId,
+              customSlots: nextMatch.customSlots,
+              scoringMode: nextMatch.scoringMode,
+              singlesPoints: nextMatch.singlesPoints,
+              doublesPoints: nextMatch.doublesPoints,
+            }
+          : savedMatch?.customSlots
+          ? {
+              formatId: savedMatch.formatId,
+              customSlots: savedMatch.customSlots,
+              scoringMode: savedMatch.scoringMode,
+              singlesPoints: savedMatch.singlesPoints,
+              doublesPoints: savedMatch.doublesPoints,
+            }
+          : null,
       });
 
       // 다음 라운드 상대가 이미 기권 대기(withdrawnId) 상태였다면 새로 진출한 팀이 자동 부전승 진출

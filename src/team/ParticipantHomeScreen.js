@@ -363,7 +363,7 @@ export default function ParticipantHomeScreen({
             (m) => !m.isVoid && (m.teamAId === myTeamObj.id || m.teamBId === myTeamObj.id)
           );
 
-          const standings = calculateStandingsWithExceptions(myGroupObj.entries || [], groupMs);
+          const standings = calculateStandingsWithExceptions(myGroupObj.entries || [], groupMs, str?.teamConfig || null);
           const myStanding = standings.find((r) => r.teamId === myTeamObj.id) || null;
           const allGroupDone =
             groupMs.length > 0 && groupMs.filter((m) => !m.isVoid).every((m) => m.status === 'finished');

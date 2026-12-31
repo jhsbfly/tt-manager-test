@@ -27,6 +27,7 @@ import {
   getGradeLabel,
   buildInitialStructures,
 } from './teamDivisionUtils';
+import TeamFormatBuilder from './TeamFormatBuilder';
 import { AUTO_LOCK_OPTIONS, DEFAULT_AUTO_LOCK_MINUTES } from './teamLockUtils';
 import { NOTICE_SCOPES } from './tournamentNoticeUtils';
 import {
@@ -96,6 +97,10 @@ const makeQuickTeamDivisions = () => [
       explicitMinPlayers: false,
       allowSoloRegistration: true,
       formatId: 'BO3_SSD',
+      customSlots: ['singles', 'singles', 'doubles'],
+      scoringMode: 'win_loss',
+      singlesPoints: 1,
+      doublesPoints: 2,
       stopOnDecided: true,
       gradeSumLimit: {
         enabled: false,
@@ -128,6 +133,10 @@ const makeOpenTeamDivisions = () => [
       explicitMinPlayers: false,
       allowSoloRegistration: true,
       formatId: 'BO3_SSD',
+      customSlots: ['singles', 'singles', 'doubles'],
+      scoringMode: 'win_loss',
+      singlesPoints: 1,
+      doublesPoints: 2,
       stopOnDecided: true,
       gradeSumLimit: {
         enabled: true,
@@ -277,6 +286,10 @@ export default function TournamentCreateEnhanced({ db, authUser = null, globalCl
           explicitMinPlayers: false,
           allowSoloRegistration: true,
           formatId: 'BO3_SSD',
+          customSlots: ['singles', 'singles', 'doubles'],
+          scoringMode: 'win_loss',
+          singlesPoints: 1,
+          doublesPoints: 2,
           stopOnDecided: true,
           gradeSumLimit: {
             enabled: false,
@@ -1153,23 +1166,21 @@ export default function TournamentCreateEnhanced({ db, authUser = null, globalCl
                         />
                       </View>
 
-                      <Text style={styles.smallLabel}>경기 방식 (3전 2선승 / 5전 3선승)</Text>
-                      <View style={[styles.chipRow, { flexWrap: 'wrap' }]}>
-                        {Object.values(TEAM_MATCH_FORMATS).map((fmt) => (
-                          <TouchableOpacity
-                            key={fmt.id}
-                            style={[styles.smallChip, cfg.formatId === fmt.id && styles.chipActive]}
-                            onPress={() => updateTeamConfig(div.id, { formatId: fmt.id })}
-                          >
-                            <Text style={[styles.smallChipText, cfg.formatId === fmt.id && styles.chipTextActive]}>
-                              {fmt.label}
-                            </Text>
-                          </TouchableOpacity>
-                        ))}
-                      </View>
+                      <Text style={styles.smallLabel}>단체전 경기 구성 (몇단 몇복 · 순서 · 승패제/승점제)</Text>
+                      <TeamFormatBuilder
+                        teamConfig={cfg}
+                        onChange={(patch) => updateTeamConfig(div.id, patch)}
+                      />
 
                       <View style={styles.rowBetween}>
-                        <Text style={styles.smallLabel}>승부 확정 시 잔여 경기 자동 생략</Text>
+                        <View style={{ flex: 1, paddingRight: 8 }}>
+                          <Text style={styles.smallLabel}>승부 확정 시 잔여 경기 자동 생략</Text>
+                          <Text style={{ fontSize: 10.5, color: '#64748B' }}>
+                            {cfg.scoringMode === 'points'
+                              ? '승점제는 모든 세부 경기 승점을 합산하므로 OFF(전 경기 진행)를 권장합니다.'
+                              : '과반 선승 도달 시 남은 세부 경기를 미진행 처리합니다.'}
+                          </Text>
+                        </View>
                         <Switch
                           value={cfg.stopOnDecided}
                           onValueChange={(v) => updateTeamConfig(div.id, { stopOnDecided: v })}

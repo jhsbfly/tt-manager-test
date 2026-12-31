@@ -4557,7 +4557,7 @@ export function TournamentResultsScreen({
         if (isSingleFullLeague && groups.length > 0) {
           const singleGroup = groups[0];
           const entries = singleGroup?.entries || [];
-          let ranked = calculateStandingsWithExceptions(entries, leagueMatches);
+          let ranked = calculateStandingsWithExceptions(entries, leagueMatches, str?.teamConfig || null);
           const overrideOrder = leagueDoc?.manualOverrides?.[singleGroup.groupId];
           if (Array.isArray(overrideOrder) && overrideOrder.length === ranked.length) {
             ranked = overrideOrder
