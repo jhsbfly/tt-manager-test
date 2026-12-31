@@ -147,7 +147,7 @@ export default function RoleEntryGateScreen({
               <View style={{ flex: 1 }}>
                 <Text style={styles.roleTitle}>경기 참가자이신가요?</Text>
                 <Text style={styles.roleDesc}>
-                  참가자 로그인(내 경기 확인 · 직접 점수 입력), 경기 참가 신청, 대회 바로가기
+                  참가자 로그인(내 경기 확인 · 직접 점수 입력), 경기 참가 신청, 회원 사전 등록, 대회 바로가기
                 </Text>
               </View>
               <Text style={styles.roleArrow}>→</Text>
@@ -164,7 +164,7 @@ export default function RoleEntryGateScreen({
               <View style={{ flex: 1 }}>
                 <Text style={styles.roleTitle}>경기 관람자이신가요?</Text>
                 <Text style={styles.roleDesc}>
-                  대회 선택 후 바로 실시간 대회보기 화면 이동, 경기 참가 신청
+                  대회 선택 후 바로 실시간 대회보기 화면 이동, 경기 참가 신청, 회원 사전 등록
                 </Text>
               </View>
               <Text style={styles.roleArrow}>→</Text>
@@ -272,6 +272,21 @@ export default function RoleEntryGateScreen({
               </Text>
             </TouchableOpacity>
 
+            {onOpenMemberReg && (
+              <TouchableOpacity
+                activeOpacity={0.85}
+                style={[styles.actionCard, styles.actionCardTeal]}
+                onPress={onOpenMemberReg}
+              >
+                <Text style={[styles.actionTitle, { color: '#115E59' }]}>
+                  🪪 회원(선수) 사전 등록 신청
+                </Text>
+                <Text style={[styles.actionDesc, { color: '#0F766E' }]}>
+                  공용 선수 DB에 내 이름·동호회·부수·PIN을 미리 등록해 두면 모든 대회 신청과 참가자 로그인을 바로 이용할 수 있습니다.
+                </Text>
+              </TouchableOpacity>
+            )}
+
             <TouchableOpacity
               activeOpacity={0.85}
               style={[styles.actionCard, styles.actionCardWhite]}
@@ -279,7 +294,7 @@ export default function RoleEntryGateScreen({
             >
               <Text style={styles.actionTitle}>🏓 대회로 바로가기 (전체 대회 목록)</Text>
               <Text style={styles.actionDesc}>
-                개설된 전체 대회 목록과 새 대회 알림함, 공용 회원 사전 등록 메뉴를 확인합니다.
+                개설된 전체 대회 목록과 새 대회 알림함, 종료된 대회 결과를 확인합니다.
               </Text>
             </TouchableOpacity>
           </View>
@@ -317,6 +332,21 @@ export default function RoleEntryGateScreen({
                 접수 중인 대회를 선택해 개인전 또는 단체전 참가 신청을 진행합니다.
               </Text>
             </TouchableOpacity>
+
+            {onOpenMemberReg && (
+              <TouchableOpacity
+                activeOpacity={0.85}
+                style={[styles.actionCard, styles.actionCardTeal]}
+                onPress={onOpenMemberReg}
+              >
+                <Text style={[styles.actionTitle, { color: '#115E59' }]}>
+                  🪪 회원(선수) 사전 등록 신청
+                </Text>
+                <Text style={[styles.actionDesc, { color: '#0F766E' }]}>
+                  대회 참가 예정이시라면 공용 선수 DB에 미리 회원 등록을 신청해 두실 수 있습니다. (승인 후 PIN 로그인·간편 신청 가능)
+                </Text>
+              </TouchableOpacity>
+            )}
           </View>
         )}
 
@@ -449,6 +479,7 @@ const styles = StyleSheet.create({
   actionCardNavy: { backgroundColor: '#0F172A', borderColor: '#0F172A' },
   actionCardGreen: { backgroundColor: '#ECFDF5', borderColor: '#34D399' },
   actionCardBlue: { backgroundColor: '#EFF6FF', borderColor: '#60A5FA' },
+  actionCardTeal: { backgroundColor: '#F0FDFA', borderColor: '#5EEAD4' },
   actionCardWhite: { backgroundColor: '#FFFFFF', borderColor: '#CBD5E1' },
   badgeTagGreen: {
     alignSelf: 'flex-start',
