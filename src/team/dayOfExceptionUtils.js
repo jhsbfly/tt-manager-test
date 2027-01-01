@@ -620,18 +620,21 @@ export const calculateStandingsWithExceptions = (entries = [], groupMatches = []
       };
     });
 
+    const hasPlayedAnyInBucket = group.some((t) => Number(t.played || 0) > 0);
     const tiedNames = group.map((t) => t.teamName);
     group.forEach((t) => {
       const ms = miniStats[t.teamId];
       t.subMatchRatio = ms.subMatchRatio;
       t.subSetRatio = ms.subSetRatio;
-      t.tieBreakInfo = {
-        type: 'multi_mini_league',
-        tiedPoints: pt,
-        tiedTeamNames: tiedNames,
-        reasonText: `${group.length}팀 동률(승점 ${pt}) — 동률 팀 간 상대 매치득실률(${ms.subMatchesWon}/${ms.subMatchesLost}=${fmtRatioText(ms.subMatchRatio)}) → 상대 세트득실률(${ms.subSetsWon}/${ms.subSetsLost}=${fmtRatioText(ms.subSetRatio)}) 기준`,
-        rows: summaryRows,
-      };
+      if (hasPlayedAnyInBucket) {
+        t.tieBreakInfo = {
+          type: 'multi_mini_league',
+          tiedPoints: pt,
+          tiedTeamNames: tiedNames,
+          reasonText: `${group.length}팀 동률(승점 ${pt}) — 동률 팀 간 상대 매치득실률(${ms.subMatchesWon}/${ms.subMatchesLost}=${fmtRatioText(ms.subMatchRatio)}) → 상대 세트득실률(${ms.subSetsWon}/${ms.subSetsLost}=${fmtRatioText(ms.subSetRatio)}) 기준`,
+          rows: summaryRows,
+        };
+      }
     });
 
     rankedActive.push(...group);

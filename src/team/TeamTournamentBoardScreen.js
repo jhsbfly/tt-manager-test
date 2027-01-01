@@ -1609,21 +1609,42 @@ export default function TeamTournamentBoardScreen({
             return (
               <View key={group.groupId} style={styles.groupCard}>
                 <View style={styles.groupHeader}>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 1 }}>
-                    <Text style={styles.groupTitle}>{getGroupDisplayName(group)}</Text>
-                    {userScope.canManageExceptions && (
-                      <TouchableOpacity
-                        style={styles.groupRenameBtn}
-                        onPress={() => openRenameTeamGroupModal(group)}
-                      >
-                        <Text style={styles.groupRenameTxt}>✏️ 이름수정</Text>
-                      </TouchableOpacity>
-                    )}
-                    {isMyPinGroup && (
-                      <Text style={styles.myGroupBadge}>내 조 · 입력가능</Text>
-                    )}
+                  {/* 1행: 조 이름 · 내 조 배지 · 승점제/진출 메타 */}
+                  <View style={styles.groupHeaderTopRow}>
+                    <View style={styles.groupTitleLeftWrap}>
+                      <Text style={styles.groupTitle} numberOfLines={1}>
+                        {getGroupDisplayName(group)}
+                      </Text>
+                      {userScope.canManageExceptions && selectedGroupId === 'ALL' && (
+                        <TouchableOpacity
+                          style={styles.groupRenameBtn}
+                          onPress={() => openRenameTeamGroupModal(group)}
+                        >
+                          <Text style={styles.groupRenameTxt}>✏️ 이름수정</Text>
+                        </TouchableOpacity>
+                      )}
+                      {isMyPinGroup && (
+                        <Text style={styles.myGroupBadge}>내 조 · 입력가능</Text>
+                      )}
+                    </View>
+                    <View style={styles.groupMetaRightWrap}>
+                      {formatMeta.scoringMode === TEAM_SCORING_MODES.POINTS && (
+                        <View style={styles.pointsModeBadge}>
+                          <Text style={styles.pointsModeBadgeTxt}>
+                            ⭐ 승점제 (단{formatMeta.singlesPoints}·복{formatMeta.doublesPoints})
+                          </Text>
+                        </View>
+                      )}
+                      <Text style={styles.groupMeta}>
+                        {structure.stageMode === 'full_league'
+                          ? '단일 풀리그'
+                          : `상위 ${advancePerGroup}팀 진출`}
+                      </Text>
+                    </View>
                   </View>
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+
+                  {/* 2행: 액션 버튼 줄 (모바일에서도 제목 찌그러짐·겹침·잘림 방지) */}
+                  <View style={styles.groupHeaderActionRow}>
                     <TouchableOpacity
                       disabled={refreshing}
                       style={styles.standingsRefreshBtn}
@@ -1638,14 +1659,7 @@ export default function TeamTournamentBoardScreen({
                     </TouchableOpacity>
                     {(tieReportsByGroup[group.groupId] || []).length > 0 && (
                       <TouchableOpacity
-                        style={{
-                          backgroundColor: '#FEF3C7',
-                          paddingHorizontal: 8,
-                          paddingVertical: 3,
-                          borderRadius: 6,
-                          borderWidth: 1,
-                          borderColor: '#F59E0B',
-                        }}
+                        style={styles.tieReportBtn}
                         onPress={() =>
                           setTieBreakReportModal({
                             groupName: getGroupDisplayName(group),
@@ -1653,9 +1667,7 @@ export default function TeamTournamentBoardScreen({
                           })
                         }
                       >
-                        <Text style={{ fontSize: 11, fontWeight: '800', color: '#B45309' }}>
-                          📊 동률 산출 근거 ?
-                        </Text>
+                        <Text style={styles.tieReportBtnTxt}>📊 동률 산출 근거 ?</Text>
                       </TouchableOpacity>
                     )}
                     {onPrintLeagueSheet && (
@@ -1663,21 +1675,9 @@ export default function TeamTournamentBoardScreen({
                         style={styles.groupPrintBtn}
                         onPress={() => onPrintLeagueSheet(leagueMatches, group.groupId, manualOverrides)}
                       >
-                        <Text style={styles.groupPrintTxt}>이 조 인쇄</Text>
+                        <Text style={styles.groupPrintTxt}>🖨️ 이 조 인쇄</Text>
                       </TouchableOpacity>
                     )}
-                    {formatMeta.scoringMode === TEAM_SCORING_MODES.POINTS && (
-                      <View style={styles.pointsModeBadge}>
-                        <Text style={styles.pointsModeBadgeTxt}>
-                          ⭐ 승점제 (단{formatMeta.singlesPoints}·복{formatMeta.doublesPoints})
-                        </Text>
-                      </View>
-                    )}
-                    <Text style={styles.groupMeta}>
-                      {structure.stageMode === 'full_league'
-                        ? '단일 풀리그'
-                        : `상위 ${advancePerGroup}팀 진출`}
-                    </Text>
                   </View>
                 </View>
 
@@ -2826,10 +2826,16 @@ const styles = StyleSheet.create({
   toastText: { color: '#FDE047', fontSize: 12.5, fontWeight: '700' },
 
   groupCard: { backgroundColor: '#FFF', borderRadius: 12, padding: 12, marginBottom: 14, elevation: 2, borderWidth: 1, borderColor: '#E2E8F0' },
-  groupHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 },
+  groupHeader: { marginBottom: 10, gap: 8 },
+  groupHeaderTopRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+  groupTitleLeftWrap: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
+  groupMetaRightWrap: { flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' },
+  groupHeaderActionRow: { flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 },
+  tieReportBtn: { backgroundColor: '#FEF3C7', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, borderWidth: 1, borderColor: '#F59E0B' },
+  tieReportBtnTxt: { fontSize: 11, fontWeight: '800', color: '#B45309' },
   groupTitle: { fontSize: 16, fontWeight: '800', color: '#1E3A8A' },
   myGroupBadge: { backgroundColor: '#DCFCE7', color: '#15803D', paddingHorizontal: 7, paddingVertical: 2, borderRadius: 10, fontSize: 11, fontWeight: '700', overflow: 'hidden' },
-  groupPrintBtn: { backgroundColor: '#EFF6FF', paddingHorizontal: 8, paddingVertical: 3, borderRadius: 6, borderWidth: 1, borderColor: '#93C5FD' },
+  groupPrintBtn: { backgroundColor: '#EFF6FF', paddingHorizontal: 8, paddingVertical: 4, borderRadius: 6, borderWidth: 1, borderColor: '#93C5FD' },
   groupPrintTxt: { fontSize: 11, fontWeight: '700', color: '#1D4ED8' },
   groupMeta: { fontSize: 12, color: '#2563EB', fontWeight: '600' },
 
