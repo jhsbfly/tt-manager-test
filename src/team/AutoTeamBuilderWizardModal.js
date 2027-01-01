@@ -28,6 +28,8 @@ import {
   formatShortPlayerName,
   isGradeInRange,
   getEffectiveTeamMinPlayers,
+  getUniformMemberClub,
+  resolveSameClubTeamName,
 } from './teamDivisionUtils';
 import {
   DEFAULT_CLUB_KEY,
@@ -173,6 +175,7 @@ const runAutoTeamBuilder = ({
   balanceFemale = false,
   namingStyle = 'number',  // 'number' | 'alpha' | 'custom'
   customPrefix = '',
+  autoNameSameClub = true,
   existingTeamNames = [],
 }) => {
   const k = sizes.length;
@@ -410,9 +413,9 @@ const runAutoTeamBuilder = ({
     return label;
   };
 
-  // 기존 팀명과 중복 없는 자동 팀명 부여 (기본: 단체1팀, 단체2팀... / 알파벳: A팀~Z팀, AA팀~...)
+  // 기존 팀명과 중복 없는 자동 팀명 부여 (v15.2: 전원 동일 동호회 팀 -> '동호회명 A팀, B팀, C팀...' 자동 부여)
   const usedNames = new Set((existingTeamNames || []).map((n) => String(n || '').trim()));
-  const nextTeamLabel = (() => {
+  const nextFallbackLabel = (() => {
     let cursor = 1;
     return () => {
       for (let guard = 0; guard < 10000; guard += 1) {
@@ -436,9 +439,21 @@ const runAutoTeamBuilder = ({
 
   return teams.map((members, idx) => {
     const sortedMembers = [...members].sort((a, b) => a._skill - b._skill);
+    let teamName = '';
+    if (autoNameSameClub) {
+      const sameClubRes = resolveSameClubTeamName(sortedMembers, Array.from(usedNames), '');
+      if (sameClubRes.isSameClub && sameClubRes.teamName) {
+        teamName = sameClubRes.teamName;
+        usedNames.add(teamName);
+      }
+    }
+    if (!teamName) {
+      teamName = nextFallbackLabel();
+    }
     return {
       tempId: `ateam_${idx}_${Date.now()}`,
-      teamName: nextTeamLabel(),
+      teamName,
+      uniformClub: getUniformMemberClub(sortedMembers),
       members: sortedMembers,
       gradeSum: calcTeamGradeSum(sortedMembers, calcMode),
       skillSum: Number(calcTeamSkillSum(sortedMembers, calcMode).toFixed(1)),
@@ -485,6 +500,7 @@ export default function AutoTeamBuilderWizardModal({
   const [balanceFemale, setBalanceFemale] = useState(false);
   const [namingStyle, setNamingStyle] = useState('number');    // 'number' | 'alpha' | 'custom'
   const [customPrefix, setCustomPrefix] = useState('');
+  const [autoNameSameClub, setAutoNameSameClub] = useState(true); // v15.2 동일 동호회 팀 -> 동호회명 A/B/C팀 자동 부여
 
   // 3단계 미리보기 & 저장 상태
   const [previewTeams, setPreviewTeams] = useState([]);
@@ -845,6 +861,7 @@ export default function AutoTeamBuilderWizardModal({
       balanceFemale,
       namingStyle,
       customPrefix,
+      autoNameSameClub,
       existingTeamNames: existingNames,
     });
     setPreviewTeams(built);
@@ -870,8 +887,8 @@ export default function AutoTeamBuilderWizardModal({
     const toMem = previewTeams[teamIdx]?.members.find((m) => m.name === memberName);
     if (!fromMem || !toMem) return;
 
-    setPreviewTeams((prev) =>
-      prev.map((team, idx) => {
+    setPreviewTeams((prev) => {
+      const updated = prev.map((team, idx) => {
         if (idx !== swapOrigin.teamIdx && idx !== teamIdx) return team;
         const nextMembers = team.members
           .map((m) => {
@@ -882,14 +899,38 @@ export default function AutoTeamBuilderWizardModal({
           .sort((a, b) => a._skill - b._skill);
         return {
           ...team,
+          uniformClub: getUniformMemberClub(nextMembers),
           members: nextMembers,
           gradeSum: calcTeamGradeSum(nextMembers, calcMode),
           skillSum: Number(calcTeamSkillSum(nextMembers, calcMode).toFixed(1)),
           femaleCount: nextMembers.filter((m) => m._female).length,
           sameClubPairs: calcTeamSameClubPairs(nextMembers),
         };
-      })
-    );
+      });
+      if (!autoNameSameClub) return updated;
+      const usedSet = new Set((existingTeams || []).map((t) => String(t.teamName || '').trim()).filter(Boolean));
+      let fallbackCursor = 1;
+      return updated.map((team) => {
+        const res = resolveSameClubTeamName(team.members, Array.from(usedSet), '');
+        if (res.isSameClub && res.teamName) {
+          usedSet.add(res.teamName);
+          return { ...team, teamName: res.teamName };
+        }
+        const hadOldClubName = Boolean(team.teamName && /\s+[A-Z]+팀$/.test(team.teamName));
+        if (!hadOldClubName && team.teamName && !usedSet.has(team.teamName)) {
+          usedSet.add(team.teamName);
+          return team;
+        }
+        let cand = `단체${fallbackCursor}팀`;
+        while (usedSet.has(cand)) {
+          fallbackCursor += 1;
+          cand = `단체${fallbackCursor}팀`;
+        }
+        fallbackCursor += 1;
+        usedSet.add(cand);
+        return { ...team, teamName: cand };
+      });
+    });
     setSwapOrigin(null);
   };
 
@@ -1507,6 +1548,20 @@ export default function AutoTeamBuilderWizardModal({
               </Text>
 
               <Text style={styles.label}>4. 자동 팀명 형식</Text>
+              <TouchableOpacity
+                style={[styles.optCard, autoNameSameClub && styles.optCardBlue]}
+                onPress={() => setAutoNameSameClub((v) => !v)}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.optTitle}>🏢 같은 동호회 팀은 &apos;동호회이름 A·B·C팀&apos; 자동 부여</Text>
+                  <Text style={styles.optDesc}>
+                    팀원 전원이 같은 동호회 소속이면 동호회명+A팀, B팀, C팀으로 자동 명명합니다. (혼합 팀은 아래 형식 적용)
+                  </Text>
+                </View>
+                <Text style={[styles.optState, autoNameSameClub && { color: '#1D4ED8' }]}>
+                  {autoNameSameClub ? 'ON' : 'OFF'}
+                </Text>
+              </TouchableOpacity>
               <View style={styles.segRow}>
                 {[
                   { id: 'number', l: '단체1팀, 단체2팀' },

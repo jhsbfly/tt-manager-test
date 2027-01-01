@@ -1136,3 +1136,63 @@ export const buildTourneySessionsFromPresets = (presets = [], existingSessions =
 
   return result;
 };
+
+
+// =========================================================
+// 16. 동일 동호회 구성 팀 자동 명명 ('동호회이름 A팀', 'B팀', 'C팀'...)
+// =========================================================
+const IGNORED_CLUB_LABELS = new Set(['', '기본동호회', '기본클럽', '무소속', '미지정', '개인', 'DEFAULT']);
+
+export const toAlphaSuffix = (num) => {
+  let n = Math.max(1, Number(num) || 1);
+  let label = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    label = String.fromCharCode(65 + rem) + label;
+    n = Math.floor((n - 1) / 26);
+  }
+  return label;
+};
+
+export const getUniformMemberClub = (members = []) => {
+  if (!Array.isArray(members) || members.length === 0) return '';
+  let commonClub = '';
+  for (let i = 0; i < members.length; i += 1) {
+    const raw = String(members[i]?.club || members[i]?.clubName || '').trim();
+    if (!raw || IGNORED_CLUB_LABELS.has(raw) || IGNORED_CLUB_LABELS.has(raw.toUpperCase())) {
+      return '';
+    }
+    if (!commonClub) {
+      commonClub = raw;
+    } else if (commonClub !== raw) {
+      return '';
+    }
+  }
+  return commonClub;
+};
+
+export const resolveSameClubTeamName = (
+  members = [],
+  existingTeamNames = [],
+  fallbackName = '단체1팀'
+) => {
+  const clubName = getUniformMemberClub(members);
+  if (!clubName) {
+    return { isSameClub: false, clubName: '', teamName: fallbackName };
+  }
+  const used = new Set(
+    (existingTeamNames || [])
+      .map((n) => String(n || '').replace(/\s+/g, '').trim())
+      .filter(Boolean)
+  );
+  for (let i = 1; i <= 702; i += 1) {
+    const alpha = toAlphaSuffix(i);
+    const candidate = `${clubName} ${alpha}팀`;
+    const compactKey = candidate.replace(/\s+/g, '');
+    const altNoSuffix = `${clubName}${alpha}`.replace(/\s+/g, '');
+    if (!used.has(compactKey) && !used.has(altNoSuffix)) {
+      return { isSameClub: true, clubName, teamName: candidate };
+    }
+  }
+  return { isSameClub: true, clubName, teamName: `${clubName} 팀` };
+};

@@ -32,6 +32,7 @@ import {
   isGradeInRange,
   isSoloTeamEntry,
   getEffectiveTeamMinPlayers,
+  resolveSameClubTeamName,
   validateTeamEntry,
   buildInitialStructures,
   autoMatchEntriesToGroups,
@@ -412,6 +413,32 @@ export default function MatchAssignmentScreen({
     return `단체${num}팀`;
   };
 
+  // v15.2 수동 팀편성: 전원 동일 동호회 소속이면 '동호회명 A팀, B팀, C팀...' 자동 부여
+  const getAutoTeamNameForMembers = (memberList = [], excludeTeamId = null) => {
+    const existingNames = (currentPool || [])
+      .filter((t) => !excludeTeamId || t.id !== excludeTeamId)
+      .map((t) => t.teamName);
+    return resolveSameClubTeamName(memberList, existingNames, getNextAutoTeamName());
+  };
+
+  const manualPickedMembersPreview = useMemo(() => {
+    if (currentStructure?.eventType !== 'team') return [];
+    const pickedObjs = normalizedDb.filter((p) => dbPickedNames.includes(p.name));
+    return [
+      ...customTeamMembers,
+      ...pickedObjs.map((p) => ({
+        club: p.club && p.club !== DEFAULT_CLUB_KEY && p.club !== '기본클럽' && p.club !== '기본동호회' ? p.club : '',
+      })),
+    ];
+  }, [currentStructure?.eventType, normalizedDb, dbPickedNames, customTeamMembers]);
+
+  const manualAutoTeamNameInfo = useMemo(() => {
+    if (currentStructure?.eventType !== 'team') {
+      return { isSameClub: false, clubName: '', teamName: '' };
+    }
+    return getAutoTeamNameForMembers(manualPickedMembersPreview, editingTeamEntry?.id || null);
+  }, [currentStructure?.eventType, manualPickedMembersPreview, currentPool, editingTeamEntry?.id]);
+
   // 동호회 키 정규화 (기본동호회 통일 · 기존 '기본클럽' 하위 호환)
   const getDbClubLabel = (p) => {
     const c = String(p.club || '').trim();
@@ -780,7 +807,7 @@ export default function MatchAssignmentScreen({
           return;
         }
         const check = validateTeamEntry(members, currentStructure);
-        const tName = quickTeamName.trim() || editingTeamEntry?.teamName || getNextAutoTeamName();
+        const tName = quickTeamName.trim() || editingTeamEntry?.teamName || getAutoTeamNameForMembers(members, editingTeamEntry?.id || null).teamName;
 
         const payload = sanitizeFirestoreData({
           divisionId: editingTeamEntry?.divisionId || targetDivId,
@@ -1511,10 +1538,27 @@ export default function MatchAssignmentScreen({
               <>
                 <TextInput
                   style={styles.modalInput}
-                  placeholder={`팀명 입력 (미입력 시 '${editingTeamEntry?.teamName || getNextAutoTeamName()}' 자동 명명)`}
+                  placeholder={`팀명 입력 (미입력 시 '${editingTeamEntry?.teamName || manualAutoTeamNameInfo.teamName || getNextAutoTeamName()}' 자동 명명)`}
                   value={quickTeamName}
                   onChangeText={setQuickTeamName}
                 />
+                {!editingTeamEntry && !quickTeamName.trim() && manualAutoTeamNameInfo.isSameClub && (
+                  <View
+                    style={{
+                      backgroundColor: '#ECFDF5',
+                      borderWidth: 1,
+                      borderColor: '#6EE7B7',
+                      borderRadius: 8,
+                      paddingVertical: 6,
+                      paddingHorizontal: 10,
+                      marginBottom: 8,
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: '800', color: '#047857' }}>
+                      🏢 전원 [{manualAutoTeamNameInfo.clubName}] 소속 → 미입력 시 [{manualAutoTeamNameInfo.teamName}] 자동 부여
+                    </Text>
+                  </View>
+                )}
                 {customTeamMembers.length > 0 && (
                   <View style={styles.filterSection}>
                     <Text style={styles.filterSectionLabel}>직접 신청 팀원 (터치 시 제외)</Text>
