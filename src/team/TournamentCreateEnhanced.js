@@ -33,6 +33,13 @@ import {
   resolveTeamFormatMeta,
 } from './teamDivisionUtils';
 import TeamFormatBuilder from './TeamFormatBuilder';
+import TournamentScheduleModal from './TournamentScheduleModal';
+import {
+  LUNCH_MODES,
+  createDefaultScheduleConfig,
+  computeScheduleTimeline,
+  formatDurationKorean,
+} from './tournamentScheduleUtils';
 import { AUTO_LOCK_OPTIONS, DEFAULT_AUTO_LOCK_MINUTES } from './teamLockUtils';
 import { NOTICE_SCOPES } from './tournamentNoticeUtils';
 import {
@@ -203,6 +210,45 @@ export default function TournamentCreateEnhanced({ db, authUser = null, globalCl
   const [attachmentNote, setAttachmentNote] = useState('');
   const [saving, setSaving] = useState(false);
 
+  // ===== 대회 진행 시간표 구성 상태 (선택 · 개설 후에도 대회현황에서 언제든 수정 가능) =====
+  const [scheduleEnabled, setScheduleEnabled] = useState(false);
+  const [tournamentSchedule, setTournamentSchedule] = useState(null);
+  const [scheduleModalVisible, setScheduleModalVisible] = useState(false);
+
+  const draftTournamentForSchedule = useMemo(
+    () => ({
+      id: 'draft_create',
+      name: title.trim() || '새 대회',
+      enableIndividual,
+      enableTeam,
+      matchStructures: [
+        ...(enableIndividual
+          ? [{ eventType: 'individual', stageMode, isActive: true }]
+          : []),
+        ...(enableTeam
+          ? [{ eventType: 'team', stageMode, isActive: true }]
+          : []),
+      ],
+    }),
+    [title, enableIndividual, enableTeam, stageMode]
+  );
+
+  const schedulePreviewTimeline = useMemo(
+    () =>
+      scheduleEnabled && tournamentSchedule?.items?.length
+        ? computeScheduleTimeline(tournamentSchedule)
+        : null,
+    [scheduleEnabled, tournamentSchedule]
+  );
+
+  const handleEnableScheduleNow = () => {
+    setScheduleEnabled(true);
+    if (!tournamentSchedule || !Array.isArray(tournamentSchedule.items) || tournamentSchedule.items.length === 0) {
+      setTournamentSchedule(createDefaultScheduleConfig(draftTournamentForSchedule));
+    }
+    setScheduleModalVisible(true);
+  };
+
   // ===== 시나리오 동적 단계 계산 (불필요한 단계는 자동 생략) =====
   const wizardSteps = useMemo(() => {
     const list = [
@@ -228,6 +274,11 @@ export default function TournamentCreateEnhanced({ db, authUser = null, globalCl
       id: 'options',
       short: '운영옵션',
       title: '탁구대 배치 · 선수 점수 입력 · 알림 옵션을 선택해 주세요',
+    });
+    list.push({
+      id: 'schedule',
+      short: '시간표',
+      title: '대회 진행 시간표를 구성하시겠습니까? (선택)',
     });
     list.push({
       id: 'extra',
@@ -630,6 +681,10 @@ export default function TournamentCreateEnhanced({ db, authUser = null, globalCl
         noticeScope,
         noticeTargetClubs: noticeScope === NOTICE_SCOPES.CLUBS ? noticeTargetClubs : [],
         noticeMessage: noticeMessage.trim(),
+        tournamentSchedule:
+          scheduleEnabled && tournamentSchedule?.items?.length
+            ? { ...tournamentSchedule, enabled: true, updatedAt: Date.now() }
+            : null,
         status: 'registration_open',
         createdBy: authUser?.email || authUser?.uid || 'admin',
         createdAt: Date.now(),
@@ -1765,6 +1820,136 @@ export default function TournamentCreateEnhanced({ db, authUser = null, globalCl
         </View>
       )}
 
+      {/* ==================== STEP 6-B: 대회 진행 시간표 구성 (선택 · 개설 후 수정 가능) ==================== */}
+      {activeStep.id === 'schedule' && (
+        <View style={styles.card}>
+          <Text style={styles.qTitle}>🗓️ 대회 진행 시간표를 지금 구성하시겠습니까?</Text>
+          <Text style={styles.qSub}>
+            시작 시각, 경기 순서, 소요시간, 토너먼트 진행 강수, 점심시간 방식을 미리 설정하면 대회현황(메인)에 시간표가 바로 표시됩니다. (개설 후에도 언제든 수정·삭제 가능)
+          </Text>
+
+          <TouchableOpacity
+            activeOpacity={0.85}
+            style={[styles.choiceCard, scheduleEnabled && styles.choiceCardActive]}
+            onPress={handleEnableScheduleNow}
+          >
+            <View style={[styles.choiceIconBox, scheduleEnabled && { backgroundColor: '#DBEAFE' }]}>
+              <Text style={{ fontSize: 22 }}>🗓️</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <View style={[styles.choicePill, scheduleEnabled && { backgroundColor: '#1D4ED8' }]}>
+                <Text style={[styles.choicePillTxt, scheduleEnabled && { color: '#FFFFFF' }]}>
+                  추천 · 참가자 안내 강화
+                </Text>
+              </View>
+              <Text style={[styles.choiceTitle, scheduleEnabled && { color: '#1E3A8A' }]}>
+                지금 대회 진행 시간표 구성하기
+              </Text>
+              <Text style={styles.choiceDesc}>
+                선택하신 종목·경기방식에 맞춰 기본 시간표를 자동 생성하고, 시작 시각·토너먼트 강수·점심시간을 자유롭게 편집합니다.
+              </Text>
+            </View>
+            <Text style={[styles.choiceRadio, scheduleEnabled && { color: '#1D4ED8' }]}>
+              {scheduleEnabled ? '●' : '○'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            activeOpacity={0.85}
+            style={[styles.choiceCard, !scheduleEnabled && styles.choiceCardActive]}
+            onPress={() => setScheduleEnabled(false)}
+          >
+            <View style={[styles.choiceIconBox, !scheduleEnabled && { backgroundColor: '#DBEAFE' }]}>
+              <Text style={{ fontSize: 22 }}>⏭️</Text>
+            </View>
+            <View style={{ flex: 1 }}>
+              <Text style={[styles.choiceTitle, !scheduleEnabled && { color: '#1E3A8A' }]}>
+                나중에 대회현황(메인)에서 작성하기
+              </Text>
+              <Text style={styles.choiceDesc}>
+                시간표 없이 먼저 대회를 개설합니다. 개설 후 [메인 → 🗓️ 시간표 만들기]에서 언제든 추가·수정할 수 있습니다.
+              </Text>
+            </View>
+            <Text style={[styles.choiceRadio, !scheduleEnabled && { color: '#1D4ED8' }]}>
+              {!scheduleEnabled ? '●' : '○'}
+            </Text>
+          </TouchableOpacity>
+
+          {scheduleEnabled && schedulePreviewTimeline && (
+            <View style={[styles.softBox, { marginTop: 10, borderColor: '#93C5FD', backgroundColor: '#FFFFFF' }]}>
+              <View style={[styles.rowBetween, { marginBottom: 8 }]}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 14, fontWeight: '900', color: '#1E3A8A' }}>
+                    📋 구성된 진행 시간표 ({schedulePreviewTimeline.startTime} ~ {schedulePreviewTimeline.endTime})
+                  </Text>
+                  <Text style={{ fontSize: 11.5, color: '#2563EB', fontWeight: '700', marginTop: 2 }}>
+                    총 약 {formatDurationKorean(schedulePreviewTimeline.totalDurationMin)}
+                    {schedulePreviewTimeline.lunchSummaryText && schedulePreviewTimeline.lunchMode !== LUNCH_MODES.NONE
+                      ? ` · ${schedulePreviewTimeline.lunchSummaryText}`
+                      : ''}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#2563EB',
+                    paddingHorizontal: 11,
+                    paddingVertical: 7,
+                    borderRadius: 8,
+                  }}
+                  onPress={() => setScheduleModalVisible(true)}
+                >
+                  <Text style={{ color: '#FFFFFF', fontSize: 12, fontWeight: '800' }}>✏️ 세부 수정</Text>
+                </TouchableOpacity>
+              </View>
+
+              {schedulePreviewTimeline.rows.map((row) => (
+                <View
+                  key={row.id}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'flex-start',
+                    gap: 8,
+                    paddingVertical: 6,
+                    paddingHorizontal: row.isLunch ? 8 : 2,
+                    borderBottomWidth: 1,
+                    borderColor: '#F1F5F9',
+                    backgroundColor: row.isLunch ? '#FFFBEB' : 'transparent',
+                    borderRadius: row.isLunch ? 7 : 0,
+                  }}
+                >
+                  <Text
+                    style={{
+                      width: 88,
+                      fontSize: 12,
+                      fontWeight: '800',
+                      color: row.isLunch ? '#B45309' : '#1D4ED8',
+                    }}
+                  >
+                    {row.startTime}~{row.endTime}
+                  </Text>
+                  <View style={{ flex: 1 }}>
+                    <Text
+                      style={{
+                        fontSize: 12.5,
+                        fontWeight: '800',
+                        color: row.isLunch ? '#92400E' : '#0F172A',
+                      }}
+                    >
+                      {row.icon} {row.title} ({row.durationMin}분)
+                    </Text>
+                    {Boolean(row.subLabel || row.note) && (
+                      <Text style={{ fontSize: 11, color: '#64748B', marginTop: 1 }}>
+                        {[row.subLabel, row.note].filter(Boolean).join(' · ')}
+                      </Text>
+                    )}
+                  </View>
+                </View>
+              ))}
+            </View>
+          )}
+        </View>
+      )}
+
       {/* ==================== STEP 7: 기타 정보 입력 & 최종 확인 -> 개설 완료 ==================== */}
       {activeStep.id === 'extra' && (
         <>
@@ -1802,8 +1987,16 @@ export default function TournamentCreateEnhanced({ db, authUser = null, globalCl
                 탁구대 배치 {enableTableBoard ? `ON (${tbFloor1Cols * tbFloor1Rows + (tbHasSecondFloor ? tbFloor2Cols * tbFloor2Rows : 0)}대)` : 'OFF'} · 셀프 점수입력 {allowSelfScoring ? `허용(${autoLockMinutes > 0 ? `${autoLockMinutes}분 잠금` : '자동잠금 끔'})` : '운영자 전용'}
               </Text>
             </View>
+            <View style={styles.summaryRow}>
+              <Text style={styles.summaryKey}>진행 시간표</Text>
+              <Text style={styles.summaryVal}>
+                {scheduleEnabled && schedulePreviewTimeline
+                  ? `${schedulePreviewTimeline.startTime} ~ ${schedulePreviewTimeline.endTime} (${schedulePreviewTimeline.rows.length}개 일정)`
+                  : '미설정 (개설 후 메인에서 작성 가능)'}
+              </Text>
+            </View>
             <Text style={styles.summaryReassure}>
-              ✅ 개설 완료 후에도 [메인 → 정보 수정] 및 [1단계 경기 구조화]에서 모든 설정을 축소·확대·변경할 수 있습니다.
+              ✅ 개설 완료 후에도 [메인 → 정보 수정 / 시간표 수정] 및 [1단계 경기 구조화]에서 모든 설정을 축소·확대·변경할 수 있습니다.
             </Text>
           </View>
 
@@ -1914,6 +2107,23 @@ export default function TournamentCreateEnhanced({ db, authUser = null, globalCl
           </TouchableOpacity>
         )}
       </View>
+
+      <TournamentScheduleModal
+        visible={scheduleModalVisible}
+        tournament={draftTournamentForSchedule}
+        initialSchedule={tournamentSchedule}
+        onClose={() => setScheduleModalVisible(false)}
+        onSave={async (nextSchedule) => {
+          if (!nextSchedule) {
+            setScheduleEnabled(false);
+            setTournamentSchedule(null);
+          } else {
+            setScheduleEnabled(true);
+            setTournamentSchedule(nextSchedule);
+          }
+          return true;
+        }}
+      />
     </ScrollView>
   );
 }

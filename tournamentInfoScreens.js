@@ -60,6 +60,13 @@ import { formatTeamWithMembers, extractTeamBracketDocsForStructure } from './src
 import { calculateStandingsWithExceptions } from './src/team/dayOfExceptionUtils';
 import { extractLeagueMatches } from './src/team/firestoreOptimizedUtils';
 import CertificatePrintModal from './src/team/CertificatePrintModal';
+import TournamentScheduleModal from './src/team/TournamentScheduleModal';
+import {
+  LUNCH_MODES,
+  computeScheduleTimeline,
+  formatDurationKorean,
+  buildScheduleShareText
+} from './src/team/tournamentScheduleUtils';
 
 // =========================================================
 // 1. 대회 상세 상단 4대 메뉴 네비게이션 바
@@ -180,29 +187,59 @@ export function TournamentTopNavBar({
           {closed ? (
             <View style={{ width: 64 }} />
           ) : authCtx.isPlayerScorer ? (
-            <TouchableOpacity
+            <View
               style={{
+                flexDirection: 'row',
+                alignItems: 'center',
                 backgroundColor: '#ECFDF5',
                 borderWidth: 1,
                 borderColor: '#6EE7B7',
-                paddingVertical: 5,
-                paddingHorizontal: 9,
-                borderRadius: 999
+                borderRadius: 999,
+                paddingLeft: 8,
+                paddingRight: 5,
+                paddingVertical: 3,
+                gap: 5,
+                flexShrink: 0
               }}
-              onPress={() =>
-                confirmAction(
-                  t('notice'),
-                  t('playerLogoutConfirm', { name: authCtx.playerScorer?.name || '' }),
-                  () => authCtx.logoutPlayerScorer?.(),
-                  t('confirm'),
-                  t('cancel')
-                )
-              }
             >
-              <Text style={{ fontSize: 11, fontWeight: '700', color: '#047857' }}>
-                🎯 {authCtx.playerScorer?.name} ✕
+              <Text
+                numberOfLines={1}
+                style={{ fontSize: 11, fontWeight: '800', color: '#047857', maxWidth: 96 }}
+              >
+                🎯 {authCtx.playerScorer?.name}
               </Text>
-            </TouchableOpacity>
+              {authCtx.openPlayerProfileModal && (
+                <TouchableOpacity
+                  style={{
+                    backgroundColor: '#FFFFFF',
+                    borderWidth: 1,
+                    borderColor: '#93C5FD',
+                    paddingVertical: 2.5,
+                    paddingHorizontal: 7,
+                    borderRadius: 999
+                  }}
+                  onPress={() => authCtx.openPlayerProfileModal()}
+                >
+                  <Text style={{ fontSize: 10.5, fontWeight: '800', color: '#1D4ED8' }}>
+                    정보수정
+                  </Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                style={{ paddingHorizontal: 4, paddingVertical: 2 }}
+                onPress={() =>
+                  confirmAction(
+                    t('notice'),
+                    t('playerLogoutConfirm', { name: authCtx.playerScorer?.name || '' }),
+                    () => authCtx.logoutPlayerScorer?.(),
+                    t('confirm'),
+                    t('cancel')
+                  )
+                }
+              >
+                <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#047857' }}>✕</Text>
+              </TouchableOpacity>
+            </View>
           ) : !authCtx.isAdmin && !authCtx.isStaffScorer && authCtx.openLoginModal ? (
             <TouchableOpacity
               style={{
@@ -1090,6 +1127,7 @@ export function TournamentOverviewScreen({
   tournament,
   pendingCount: externalPendingCount = undefined,
   onUpdateTournamentInfo,
+  onUpdateTournamentSchedule = null,
   onOpenInviteModal = null,
   onSelectTab,
   onBackToList
@@ -1102,8 +1140,40 @@ export function TournamentOverviewScreen({
   const isClosed = Boolean(tournament?.isClosed);
   const closeState = useMemo(() => getRegistrationCloseState(tournament), [tournament]);
   const [editModalVisible, setEditModalVisible] = useState(false);
+  const [scheduleModalVisible, setScheduleModalVisible] = useState(false);
+  const [scheduleCopied, setScheduleCopied] = useState(false);
   const [posterZoomVisible, setPosterZoomVisible] = useState(false);
   const [bankCopied, setBankCopied] = useState(false);
+
+  const scheduleConfig = tournament?.tournamentSchedule || null;
+  const hasSchedule = Boolean(
+    scheduleConfig &&
+      scheduleConfig.enabled !== false &&
+      Array.isArray(scheduleConfig.items) &&
+      scheduleConfig.items.length > 0
+  );
+  const scheduleTimeline = useMemo(
+    () => (hasSchedule ? computeScheduleTimeline(scheduleConfig) : null),
+    [hasSchedule, scheduleConfig]
+  );
+
+  const handleCopyScheduleText = async () => {
+    if (!scheduleTimeline || !scheduleConfig) return;
+    const text = buildScheduleShareText({
+      tournamentName: tournament?.name || '',
+      eventDate: details.eventDate || '',
+      venue: details.venue || '',
+      config: scheduleConfig,
+      timeline: scheduleTimeline
+    });
+    try {
+      await copyTextToClipboard(text);
+      setScheduleCopied(true);
+      setTimeout(() => setScheduleCopied(false), 2200);
+    } catch (_) {
+      shareTextSafe(text, `${tournament?.name || '대회'} 진행 시간표`);
+    }
+  };
   const [separatePosterUri, setSeparatePosterUri] = useState('');
 
   const details = useMemo(
@@ -1413,19 +1483,34 @@ export function TournamentOverviewScreen({
                 </TouchableOpacity>
               )}
               {isAdmin && !isClosed && (
-                <TouchableOpacity
-                  style={{
-                    backgroundColor: '#2563EB',
-                    paddingVertical: 9,
-                    paddingHorizontal: 14,
-                    borderRadius: 10
-                  }}
-                  onPress={() => setEditModalVisible(true)}
-                >
-                  <Text style={{ color: '#FFFFFF', fontSize: 12.5, fontWeight: '800' }}>
-                    {t('overviewEditBtn')}
-                  </Text>
-                </TouchableOpacity>
+                <>
+                  <TouchableOpacity
+                    style={{
+                      backgroundColor: '#7C3AED',
+                      paddingVertical: 9,
+                      paddingHorizontal: 13,
+                      borderRadius: 10
+                    }}
+                    onPress={() => setScheduleModalVisible(true)}
+                  >
+                    <Text style={{ color: '#FFFFFF', fontSize: 12.5, fontWeight: '800' }}>
+                      {hasSchedule ? '🗓️ 시간표 수정' : '🗓️ 시간표 만들기'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={{
+                      backgroundColor: '#2563EB',
+                      paddingVertical: 9,
+                      paddingHorizontal: 14,
+                      borderRadius: 10
+                    }}
+                    onPress={() => setEditModalVisible(true)}
+                  >
+                    <Text style={{ color: '#FFFFFF', fontSize: 12.5, fontWeight: '800' }}>
+                      {t('overviewEditBtn')}
+                    </Text>
+                  </TouchableOpacity>
+                </>
               )}
             </View>
           </View>
@@ -1486,6 +1571,257 @@ export function TournamentOverviewScreen({
             </View>
           ))}
         </View>
+
+        {/* 2-B. v15.3 대회 진행 시간표 섹션 (대회현황 메인 표시 + 운영자 작성/수정) */}
+        {hasSchedule && scheduleTimeline ? (
+          <View
+            style={[
+              styles.infoSectionCard,
+              {
+                marginBottom: 14,
+                borderWidth: 1.5,
+                borderColor: '#BFDBFE'
+              }
+            ]}
+          >
+            <View
+              style={{
+                flexDirection: 'row',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                flexWrap: 'wrap',
+                gap: 8,
+                marginBottom: 10,
+                paddingBottom: 10,
+                borderBottomWidth: 1,
+                borderColor: '#E2E8F0'
+              }}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <Text style={{ fontSize: 15.5, fontWeight: '900', color: '#0F172A' }}>
+                  🗓️ 대회 진행 시간표
+                </Text>
+                <View
+                  style={{
+                    backgroundColor: '#EFF6FF',
+                    borderWidth: 1,
+                    borderColor: '#93C5FD',
+                    paddingHorizontal: 9,
+                    paddingVertical: 3,
+                    borderRadius: 999
+                  }}
+                >
+                  <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#1D4ED8' }}>
+                    ⏰ {scheduleTimeline.startTime} ~ {scheduleTimeline.endTime} (약 {formatDurationKorean(scheduleTimeline.totalDurationMin)})
+                  </Text>
+                </View>
+              </View>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                <TouchableOpacity
+                  onPress={handleCopyScheduleText}
+                  style={{
+                    backgroundColor: scheduleCopied ? '#ECFDF5' : '#F8FAFC',
+                    borderWidth: 1,
+                    borderColor: scheduleCopied ? '#6EE7B7' : '#CBD5E1',
+                    paddingHorizontal: 10,
+                    paddingVertical: 5,
+                    borderRadius: 8
+                  }}
+                >
+                  <Text
+                    style={{
+                      fontSize: 11.5,
+                      fontWeight: '800',
+                      color: scheduleCopied ? '#047857' : '#334155'
+                    }}
+                  >
+                    {scheduleCopied ? '✅ 시간표 복사됨' : '📋 시간표 복사'}
+                  </Text>
+                </TouchableOpacity>
+                {isAdmin && !isClosed && (
+                  <TouchableOpacity
+                    onPress={() => setScheduleModalVisible(true)}
+                    style={{
+                      backgroundColor: '#EFF6FF',
+                      borderWidth: 1,
+                      borderColor: '#93C5FD',
+                      paddingHorizontal: 10,
+                      paddingVertical: 5,
+                      borderRadius: 8
+                    }}
+                  >
+                    <Text style={{ fontSize: 11.5, fontWeight: '800', color: '#1D4ED8' }}>
+                      ✏️ 시간표 수정
+                    </Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </View>
+
+            {Boolean(scheduleTimeline.lunchSummaryText) && scheduleTimeline.lunchMode !== LUNCH_MODES.NONE && (
+              <View
+                style={{
+                  backgroundColor: '#FFFBEB',
+                  borderWidth: 1,
+                  borderColor: '#FDE68A',
+                  borderRadius: 10,
+                  paddingVertical: 8,
+                  paddingHorizontal: 11,
+                  marginBottom: 10
+                }}
+              >
+                <Text style={{ fontSize: 12.5, fontWeight: '800', color: '#B45309', lineHeight: 18 }}>
+                  {scheduleTimeline.lunchSummaryText}
+                </Text>
+              </View>
+            )}
+
+            <View>
+              {scheduleTimeline.rows.map((row, idx) => (
+                <View
+                  key={row.id}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'flex-start',
+                    paddingVertical: 9,
+                    paddingHorizontal: row.isLunch ? 10 : 4,
+                    borderBottomWidth: idx === scheduleTimeline.rows.length - 1 ? 0 : 1,
+                    borderColor: '#F1F5F9',
+                    backgroundColor: row.isLunch ? '#FFFBEB' : 'transparent',
+                    borderRadius: row.isLunch ? 10 : 0,
+                    marginVertical: row.isLunch ? 3 : 0,
+                    gap: 10
+                  }}
+                >
+                  <View style={{ width: isWideOverview ? 116 : 96 }}>
+                    <Text
+                      style={{
+                        fontSize: 13,
+                        fontWeight: '900',
+                        color: row.isLunch ? '#B45309' : '#1D4ED8'
+                      }}
+                    >
+                      {row.startTime} ~ {row.endTime}
+                    </Text>
+                    <Text style={{ fontSize: 11, fontWeight: '700', color: '#64748B', marginTop: 1 }}>
+                      ({row.durationMin}분)
+                    </Text>
+                  </View>
+
+                  <View
+                    style={{
+                      width: 10,
+                      height: 10,
+                      borderRadius: 5,
+                      marginTop: 5,
+                      backgroundColor: row.isLunch
+                        ? '#F59E0B'
+                        : row.isTourney
+                        ? '#7C3AED'
+                        : row.isBreak
+                        ? '#94A3B8'
+                        : '#2563EB'
+                    }}
+                  />
+
+                  <View style={{ flex: 1 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                      <Text
+                        style={{
+                          fontSize: 14,
+                          fontWeight: '800',
+                          color: row.isLunch ? '#92400E' : '#0F172A'
+                        }}
+                      >
+                        {row.icon} {row.title}
+                      </Text>
+                      {Boolean(row.subLabel) && (
+                        <View
+                          style={{
+                            backgroundColor: row.isLunch ? '#FEF3C7' : row.isTourney ? '#F3E8FF' : '#EFF6FF',
+                            paddingHorizontal: 7,
+                            paddingVertical: 2,
+                            borderRadius: 999
+                          }}
+                        >
+                          <Text
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: '800',
+                              color: row.isLunch ? '#B45309' : row.isTourney ? '#7C3AED' : '#1D4ED8'
+                            }}
+                          >
+                            {row.subLabel}
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+                    {Boolean(row.note) && (
+                      <Text style={{ fontSize: 12, color: '#64748B', marginTop: 3, lineHeight: 17 }}>
+                        {row.note}
+                      </Text>
+                    )}
+                  </View>
+                </View>
+              ))}
+            </View>
+
+            {Boolean(scheduleConfig?.noticeNote) && (
+              <Text
+                style={{
+                  fontSize: 11.5,
+                  color: '#64748B',
+                  marginTop: 8,
+                  paddingTop: 8,
+                  borderTopWidth: 1,
+                  borderColor: '#F1F5F9'
+                }}
+              >
+                {scheduleConfig.noticeNote}
+              </Text>
+            )}
+          </View>
+        ) : (
+          isAdmin &&
+          !isClosed && (
+            <TouchableOpacity
+              activeOpacity={0.85}
+              onPress={() => setScheduleModalVisible(true)}
+              style={{
+                backgroundColor: '#FFFFFF',
+                borderRadius: 14,
+                padding: 15,
+                marginBottom: 14,
+                borderWidth: 1.5,
+                borderStyle: 'dashed',
+                borderColor: '#93C5FD',
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10
+              }}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 14.5, fontWeight: '900', color: '#1E3A8A', marginBottom: 3 }}>
+                  🗓️ 대회 진행 시간표 만들기 (운영자 설정)
+                </Text>
+                <Text style={{ fontSize: 12, color: '#64748B', lineHeight: 18 }}>
+                  경기 시작 시각, 종목 순서, 소요시간, 토너먼트 몇 강 진행, 점심시간 방식을 선택하면 대회현황에 시간표가 자동 표시됩니다.
+                </Text>
+              </View>
+              <View
+                style={{
+                  backgroundColor: '#2563EB',
+                  paddingHorizontal: 12,
+                  paddingVertical: 8,
+                  borderRadius: 9
+                }}
+              >
+                <Text style={{ color: '#FFFFFF', fontSize: 12.5, fontWeight: '800' }}>+ 작성하기</Text>
+              </View>
+            </TouchableOpacity>
+          )
+        )}
 
         {/* 3. 상세 정보 섹션 (PC 2열 배치 / 모바일 1열) */}
         <View
@@ -1739,6 +2075,22 @@ export function TournamentOverviewScreen({
           }
         }}
       />
+
+      {/* v15.3 운영자 전용 대회 진행 시간표 작성 · 수정 모달 */}
+      {isAdmin && !isClosed && (
+        <TournamentScheduleModal
+          visible={scheduleModalVisible}
+          tournament={tournament}
+          initialSchedule={scheduleConfig}
+          onClose={() => setScheduleModalVisible(false)}
+          onSave={async (nextSchedule) => {
+            if (onUpdateTournamentSchedule) {
+              return onUpdateTournamentSchedule(nextSchedule);
+            }
+            return false;
+          }}
+        />
+      )}
     </View>
   );
 }

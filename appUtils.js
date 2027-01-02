@@ -887,12 +887,15 @@ export function extractPhoneLast4(phone) {
 export function isPlayerInMatch(match, playerName) {
   if (!match || !playerName) return false;
   const target = normalizeName(playerName);
-  if (!target) return false;
-  const p1 = match.p1;
-  const p2 = match.p2;
-  if (p1 && p1 !== 'BYE' && p1 !== 'WAITING' && normalizeName(p1) === target) return true;
-  if (p2 && p2 !== 'BYE' && p2 !== 'WAITING' && normalizeName(p2) === target) return true;
-  return false;
+  const pureTarget = stripGradeSuffix(playerName);
+  if (!target && !pureTarget) return false;
+  const checkSide = (side) => {
+    if (!side || side === 'BYE' || side === 'WAITING') return false;
+    if (target && normalizeName(side) === target) return true;
+    if (pureTarget && pureTarget.length >= 2 && stripGradeSuffix(side) === pureTarget) return true;
+    return false;
+  };
+  return checkSide(match.p1) || checkSide(match.p2);
 }
 
 // 개별 경기 점수 잠금 상태 계산 (운영자 수동 잠금 + 최초 입력 후 N분 자동 잠금 + 운영자 수동 잠금 해제)

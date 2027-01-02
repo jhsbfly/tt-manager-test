@@ -8,10 +8,93 @@ import { db as defaultDb, ensureAnonymousAuth } from '../../firebaseConfig';
 import {
   extractPhoneLast4,
   hasDecimalGradeError,
+  DEFAULT_CLUB_KEY,
+  formatPlayerShortName,
   normalizeName,
   normalizePlayerRecord,
   stripGradeSuffix,
+  toSafeDocId,
 } from '../../appUtils';
+
+export function makeSelfProfileDocId(realName = '') {
+  const pure = stripGradeSuffix(realName || '').trim();
+  return toSafeDocId(pure || 'player');
+}
+
+export function overlaySelfProfilesOnPlayers(players = [], selfProfiles = []) {
+  const baseList = Array.isArray(players) ? players : [];
+  const overrides = Array.isArray(selfProfiles) ? selfProfiles : [];
+  if (overrides.length === 0) return baseList;
+
+  const byPure = new Map();
+  overrides.forEach((sp) => {
+    if (!sp) return;
+    const pure = stripGradeSuffix(sp.realName || sp.name || '');
+    if (!pure) return;
+    const prev = byPure.get(pure);
+    if (!prev || Number(sp.updatedAt || 0) >= Number(prev.updatedAt || 0)) {
+      byPure.set(pure, sp);
+    }
+  });
+
+  const matchedPure = new Set();
+  const merged = baseList.map((p) => {
+    const pure = stripGradeSuffix(p.realName || p.name || '');
+    const ov = pure ? byPure.get(pure) : null;
+    if (!ov) return p;
+    matchedPure.add(pure);
+    const nextGrade =
+      ov.grade !== null && ov.grade !== undefined ? Number(ov.grade) : p.grade;
+    const nextPm = ov.plusMinus !== undefined ? ov.plusMinus : p.plusMinus || '';
+    const nextReal = ov.realName || p.realName || pure;
+    const nextName =
+      ov.name ||
+      (nextGrade !== null && nextGrade !== undefined
+        ? formatPlayerShortName(nextReal, nextGrade, nextPm)
+        : p.name);
+    const nextClub =
+      ov.club !== undefined && ov.club !== null
+        ? String(ov.club).trim() || DEFAULT_CLUB_KEY
+        : p.club || DEFAULT_CLUB_KEY;
+    const nextPin = String(ov.pin || '').replace(/[^0-9]/g, '').length === 4 ? String(ov.pin).replace(/[^0-9]/g, '') : p.pin;
+    return normalizePlayerRecord({
+      ...p,
+      name: nextName,
+      realName: nextReal,
+      grade: nextGrade,
+      gradePlus: nextPm === '+',
+      plusMinus: nextPm,
+      club: nextClub,
+      teamName: ov.teamName !== undefined ? String(ov.teamName || '').trim() : p.teamName || '',
+      pin: nextPin,
+      scorerPin: p.isScorer ? nextPin || p.scorerPin : p.scorerPin,
+      selfProfileUpdatedAt: ov.updatedAt || Date.now(),
+    });
+  });
+
+  byPure.forEach((ov, pure) => {
+    if (matchedPure.has(pure)) return;
+    const nextReal = ov.realName || pure;
+    const nextGrade = ov.grade !== null && ov.grade !== undefined ? Number(ov.grade) : 6;
+    const nextPm = ov.plusMinus || (ov.gradePlus ? '+' : '');
+    merged.push(
+      normalizePlayerRecord({
+        name: ov.name || formatPlayerShortName(nextReal, nextGrade, nextPm),
+        realName: nextReal,
+        grade: nextGrade,
+        gradePlus: nextPm === '+',
+        plusMinus: nextPm,
+        club: String(ov.club || '').trim() || DEFAULT_CLUB_KEY,
+        teamName: String(ov.teamName || '').trim(),
+        pin: String(ov.pin || '').replace(/[^0-9]/g, ''),
+        playerId: ov.playerId || null,
+        selfProfileUpdatedAt: ov.updatedAt || Date.now(),
+      })
+    );
+  });
+
+  return merged;
+}
 
 function normalizePinDigits(val) {
   return String(val ?? '').replace(/[^0-9]/g, '').trim();
@@ -99,25 +182,44 @@ export async function verifyParticipantPin({
   );
 
   let loadedGlobalPlayers = null;
+  let loadedSelfProfiles = null;
+  const resolveSelfProfiles = async () => {
+    if (Array.isArray(loadedSelfProfiles)) return loadedSelfProfiles;
+    if (!db) {
+      loadedSelfProfiles = [];
+      return loadedSelfProfiles;
+    }
+    try {
+      const spSnap = await getDocs(collection(db, 'player_self_profiles'));
+      loadedSelfProfiles = spSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      return loadedSelfProfiles;
+    } catch (_) {
+      loadedSelfProfiles = [];
+      return loadedSelfProfiles;
+    }
+  };
+
   const resolveGlobalPlayers = async () => {
+    const spList = await resolveSelfProfiles();
     if (Array.isArray(globalPlayers) && globalPlayers.length > 0) {
-      return globalPlayers;
+      return overlaySelfProfilesOnPlayers(globalPlayers, spList);
     }
     if (Array.isArray(loadedGlobalPlayers)) {
       return loadedGlobalPlayers;
     }
-    if (!db) return [];
+    if (!db) return overlaySelfProfilesOnPlayers([], spList);
     try {
       const snap = await getDoc(doc(db, 'global', 'playerDb'));
       if (snap.exists() && Array.isArray(snap.data()?.players)) {
-        loadedGlobalPlayers = snap
+        const base = snap
           .data()
           .players.map(normalizePlayerRecord)
           .filter((p) => p && p.name);
+        loadedGlobalPlayers = overlaySelfProfilesOnPlayers(base, spList);
         return loadedGlobalPlayers;
       }
     } catch (_) {}
-    loadedGlobalPlayers = [];
+    loadedGlobalPlayers = overlaySelfProfilesOnPlayers([], spList);
     return loadedGlobalPlayers;
   };
 
@@ -173,8 +275,16 @@ export async function verifyParticipantPin({
     }
   }
 
-  // 공용 선수 DB 확보 (미로드 시 1회 getDoc 지연 조회)
+  // 공용 선수 DB + 본인 수정 프로필 확보
   const dbPlayersList = await resolveGlobalPlayers();
+  const selfProfileHit = (loadedSelfProfiles || []).find((sp) =>
+    matchesPlayerName(sp?.name, sp?.realName)
+  );
+  if (selfProfileHit && normalizePinDigits(selfProfileHit.pin).length === 4) {
+    if (normalizePinDigits(selfProfileHit.pin) !== cleanPin) {
+      return { ok: false, reason: 'not_found', loadedGlobalPlayers };
+    }
+  }
   const matchingDbList = (dbPlayersList || []).filter((p) =>
     matchesPlayerName(p.name, p.realName)
   );
@@ -201,8 +311,12 @@ export async function verifyParticipantPin({
         realName: dbScorerHit.realName || stripGradeSuffix(dbScorerHit.name),
         pin: cleanPin,
         playerId: dbScorerHit.playerId || null,
+        grade: dbScorerHit.grade ?? null,
+        gradePlus: Boolean(dbScorerHit.gradePlus),
+        plusMinus: dbScorerHit.plusMinus || (dbScorerHit.gradePlus ? '+' : ''),
+        club: dbScorerHit.club || '',
         teamId: null,
-        teamName: '',
+        teamName: dbScorerHit.teamName || '',
         scope,
         source: 'playerDb',
         verified: true,
@@ -223,8 +337,12 @@ export async function verifyParticipantPin({
         realName: dbPinHit.realName || stripGradeSuffix(dbPinHit.name || trimmedName),
         pin: cleanPin,
         playerId: dbPinHit.playerId || null,
+        grade: dbPinHit.grade ?? null,
+        gradePlus: Boolean(dbPinHit.gradePlus),
+        plusMinus: dbPinHit.plusMinus || (dbPinHit.gradePlus ? '+' : ''),
+        club: dbPinHit.club || '',
         teamId: null,
-        teamName: '',
+        teamName: dbPinHit.teamName || '',
         scope: 'own',
         source: 'playerDbSelf',
         verified: true,

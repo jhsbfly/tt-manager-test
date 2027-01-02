@@ -100,7 +100,12 @@ import ParticipantHomeScreen from './src/team/ParticipantHomeScreen';
 import MemberRegistrationScreen from './src/team/MemberRegistrationScreen';
 import TableBoardScreen from './src/team/TableBoardScreen';
 import { syncPlayerGradeCorrectionAcrossTournament } from './src/team/gradeCorrectionUtils';
-import { verifyParticipantPin } from './src/team/participantAuthUtils';
+import {
+  verifyParticipantPin,
+  makeSelfProfileDocId,
+  overlaySelfProfilesOnPlayers
+} from './src/team/participantAuthUtils';
+import PlayerProfileEditModal from './src/team/PlayerProfileEditModal';
 import {
   getInitialDeepLinkLaunch,
   clearDeepLinkQueryOnWeb,
@@ -285,9 +290,16 @@ export default function App() {
   const [newStaffRole, setNewStaffRole] = useState('admin'); // 'admin' | 'scorer'
   const [creatingStaff, setCreatingStaff] = useState(false);
 
-  // 3. 공용 선수 DB 및 클럽 목록 (Firestore: global/playerDb)
-  const [globalPlayers, setGlobalPlayersState] = useState([]);
+  // 3. 공용 선수 DB 및 클럽 목록 (Firestore: global/playerDb + v15.4 player_self_profiles 자동 오버레이)
+  const [rawGlobalPlayers, setGlobalPlayersState] = useState([]);
+  const [selfProfilesList, setSelfProfilesList] = useState([]);
   const [globalClubs, setGlobalClubsState] = useState([]);
+  const [playerProfileModalVisible, setPlayerProfileModalVisible] = useState(false);
+
+  const globalPlayers = useMemo(
+    () => sortPlayers(overlaySelfProfilesOnPlayers(rawGlobalPlayers, selfProfilesList)),
+    [rawGlobalPlayers, selfProfilesList]
+  );
 
   // URL 딥링크 / 전광판 새 창 진입 파라미터 (?scoreboard=1&tid=... 또는 ?tid=...&tab=registration)
   const initialScoreboardLaunch = useMemo(() => getInitialDeepLinkLaunch(), []);
@@ -636,6 +648,30 @@ export default function App() {
     );
     return () => unsub();
   }, [needsLivePlayerDb, loginModalVisible, isPlayerScorer, standaloneScoreboard, activeTourneyTab, lobbyScreen]);
+
+  // v15.4 참가선수 본인 수정 프로필(player_self_profiles) 로드 및 공용 DB 오버레이 동기화
+  useEffect(() => {
+    const shouldFetch =
+      needsLivePlayerDb ||
+      loginModalVisible ||
+      isPlayerScorer ||
+      playerProfileModalVisible ||
+      lobbyScreen === 'memberReg' ||
+      activeTourneyTab === 'tableBoard';
+    if (!shouldFetch) return;
+    let cancelled = false;
+    ensureAnonymousAuth()
+      .catch(() => null)
+      .then(() => getDocs(collection(db, 'player_self_profiles')))
+      .then((snap) => {
+        if (cancelled) return;
+        setSelfProfilesList(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [needsLivePlayerDb, loginModalVisible, isPlayerScorer, playerProfileModalVisible, lobbyScreen, activeTourneyTab]);
 
   // 운영자 전용: 공용 회원 가입 승인 대기 건수 구독 (로비 · 선수 DB 배지 표시용)
   useEffect(() => {
@@ -1502,6 +1538,32 @@ export default function App() {
     }
   };
 
+  const handleUpdateTournamentSchedule = async (nextSchedule) => {
+    if (!activeTournament || !isAdmin) return false;
+    if (activeTournament.isClosed) {
+      showNotice(t('notice'), t('tourneyClosedNotice'));
+      return false;
+    }
+    setSyncStatus('saving');
+    try {
+      const payload = {
+        tournamentSchedule: nextSchedule || null,
+        updatedAt: Date.now()
+      };
+      await updateDoc(doc(db, 'tournaments', activeTournament.id), payload);
+      setActiveTourneyDoc((prev) =>
+        prev && prev.id === activeTournament.id ? { ...prev, ...payload } : prev
+      );
+      setSyncStatus('saved');
+      showSaveToast(nextSchedule ? '🗓️ 대회 진행 시간표가 저장되었습니다.' : '🗓️ 진행 시간표가 삭제되었습니다.');
+      return true;
+    } catch (e) {
+      setSyncStatus('error');
+      showNotice(t('error'), e?.message || '시간표 저장 중 오류가 발생했습니다.');
+      return false;
+    }
+  };
+
   const handleUpdateRegistrations = async (nextRegistrationsOrUpdater, opts = {}) => {
     if (!activeTournament) return false;
     if (activeTournament.isClosed) {
@@ -2207,6 +2269,124 @@ export default function App() {
     setActiveTourneyTab((prev) => (prev === 'myHome' ? 'overview' : prev));
   }, []);
 
+  const openPlayerProfileModal = useCallback(() => {
+    if (!playerScorer) return;
+    setPlayerProfileModalVisible(true);
+  }, [playerScorer]);
+
+  // 현재 로그인된 참가자의 공용 DB 레코드 탐색
+  const currentPlayerDbRecord = useMemo(() => {
+    if (!playerScorer) return null;
+    const pure = stripGradeSuffix(playerScorer.realName || playerScorer.name || '');
+    const norm = normalizeName(playerScorer.name || '');
+    return (
+      (globalPlayers || []).find((p) => {
+        if (playerScorer.playerId && p.playerId && p.playerId === playerScorer.playerId) return true;
+        const pPure = stripGradeSuffix(p.realName || p.name || '');
+        const pNorm = normalizeName(p.name || '');
+        return Boolean((pure && pPure && pure === pPure) || (norm && pNorm && norm === pNorm));
+      }) || null
+    );
+  }, [playerScorer, globalPlayers]);
+
+  // v15.4 참가선수 본인 정보(부수·동호회·팀·PIN) 수정 저장
+  const handleSaveOwnPlayerProfile = useCallback(
+    async ({ realName, name, grade, gradePlus, plusMinus, club, teamName, pin, playerId }) => {
+      if (!playerScorer || !realName) return { ok: false };
+      setSyncStatus('saving');
+      try {
+        await ensureAnonymousAuth().catch(() => null);
+        const uid = auth.currentUser?.uid || '';
+        const nowMs = Date.now();
+        const docId = makeSelfProfileDocId(realName);
+        const cleanClub =
+          !club || club === DEFAULT_CLUB_KEY || club === '기본클럽' || club === '기본동호회'
+            ? DEFAULT_CLUB_KEY
+            : String(club).trim();
+        const profileDoc = {
+          realName,
+          name,
+          grade: Number(grade),
+          gradePlus: Boolean(gradePlus),
+          plusMinus: plusMinus || '',
+          club: cleanClub,
+          teamName: String(teamName || '').trim(),
+          pin: String(pin || '').replace(/[^0-9]/g, '').slice(0, 4),
+          playerId: playerId || null,
+          updatedByUid: uid,
+          updatedAt: nowMs
+        };
+
+        let savedDirectly = false;
+        try {
+          await setDoc(doc(db, 'player_self_profiles', docId), profileDoc, { merge: true });
+          savedDirectly = true;
+        } catch (err) {
+          // 아직 Firebase Console에 신규 firestore.rules를 반영하기 전이면 기존 허용 컬렉션(player_member_requests)으로 안전 폴백
+          if (err?.code === 'permission-denied') {
+            await addDoc(collection(db, 'player_member_requests'), {
+              ...profileDoc,
+              requestType: 'profile_edit',
+              status: 'pending',
+              createdByUid: uid,
+              createdAt: nowMs
+            });
+          } else {
+            throw err;
+          }
+        }
+
+        // 운영자 권한이 동시에 있는 경우 global/playerDb에도 즉시 동기화
+        if (isAdmin) {
+          const nextPlayers = overlaySelfProfilesOnPlayers(rawGlobalPlayers, [profileDoc]);
+          const nextClubs =
+            cleanClub !== DEFAULT_CLUB_KEY && !globalClubs.includes(cleanClub)
+              ? [...globalClubs, cleanClub]
+              : globalClubs;
+          await saveGlobalPlayers(nextPlayers, nextClubs).catch(() => {});
+        } else if (cleanClub !== DEFAULT_CLUB_KEY && !globalClubs.includes(cleanClub)) {
+          setGlobalClubsState((prev) => (prev.includes(cleanClub) ? prev : [...prev, cleanClub]));
+        }
+
+        // 로컬 상태 및 로그인 세션 즉시 갱신
+        setSelfProfilesList((prev) => {
+          const pure = stripGradeSuffix(realName);
+          const filtered = prev.filter((item) => stripGradeSuffix(item.realName || item.name) !== pure);
+          return [...filtered, { id: docId, ...profileDoc }];
+        });
+
+        setPlayerScorer((prev) =>
+          prev
+            ? {
+                ...prev,
+                name,
+                realName,
+                grade: Number(grade),
+                gradePlus: Boolean(gradePlus),
+                plusMinus: plusMinus || '',
+                club: cleanClub,
+                teamName: String(teamName || '').trim(),
+                pin: profileDoc.pin
+              }
+            : prev
+        );
+
+        setSyncStatus('saved');
+        showSaveToast(
+          savedDirectly
+            ? `✓ 내 정보(${name})가 즉시 저장되었습니다.`
+            : `✓ 내 정보(${name}) 수정이 반영(접수)되었습니다.`
+        );
+        return { ok: true, mode: savedDirectly ? 'direct' : 'request' };
+      } catch (e) {
+        setSyncStatus('error');
+        showNotice(t('error'), e?.message || '정보 수정 저장 중 오류가 발생했습니다.');
+        return { ok: false };
+      }
+    },
+    [playerScorer, isAdmin, rawGlobalPlayers, globalClubs, saveGlobalPlayers, setPlayerScorer, showSaveToast, t]
+  );
+
   const handleLogout = async () => {
     try {
       setPlayerScorer(null);
@@ -2465,6 +2645,7 @@ export default function App() {
       selfScoreLockMinutes,
       scorerDisplayName,
       openLoginModal,
+      openPlayerProfileModal,
       logoutPlayerScorer: handlePlayerScorerLogout,
       activeTourneyId: activeTournament?.id || null
     }),
@@ -2484,6 +2665,7 @@ export default function App() {
       selfScoreLockMinutes,
       scorerDisplayName,
       openLoginModal,
+      openPlayerProfileModal,
       handlePlayerScorerLogout,
       activeTournament?.id
     ]
@@ -2747,6 +2929,20 @@ export default function App() {
               >
                 <Text style={{ fontSize: 12, fontWeight: '700', color: '#1D4ED8' }}>
                   {t('staffReapplyBtn')}
+                </Text>
+              </TouchableOpacity>
+            )}
+
+            {isPlayerScorer && (
+              <TouchableOpacity
+                style={[
+                  styles.headerActionBtn,
+                  { backgroundColor: '#EFF6FF', borderColor: '#93C5FD' }
+                ]}
+                onPress={openPlayerProfileModal}
+              >
+                <Text style={{ fontSize: 12, fontWeight: '700', color: '#1D4ED8' }}>
+                  ✏️ 정보수정
                 </Text>
               </TouchableOpacity>
             )}
@@ -4182,6 +4378,7 @@ export default function App() {
           tournament={activeTournament}
           pendingCount={isAdmin ? pendingCount : 0}
           onUpdateTournamentInfo={handleUpdateTournamentInfo}
+          onUpdateTournamentSchedule={handleUpdateTournamentSchedule}
           onOpenInviteModal={(tObj) => handleOpenInviteModal(tObj, false)}
           onSelectTab={handleSelectTopTab}
           onBackToList={handleBackToTournamentList}
@@ -5536,6 +5733,16 @@ export default function App() {
             <PwaInstallModal
               visible={pwaGuideModalVisible}
               onClose={() => setPwaGuideModalVisible(false)}
+            />
+
+            {/* v15.4 참가선수 본인 정보(부수·동호회·팀·PIN) 수정 모달 */}
+            <PlayerProfileEditModal
+              visible={playerProfileModalVisible}
+              playerScorer={playerScorer}
+              currentDbRecord={currentPlayerDbRecord}
+              globalClubs={globalClubs}
+              onSave={handleSaveOwnPlayerProfile}
+              onClose={() => setPlayerProfileModalVisible(false)}
             />
           </SafeAreaView>
         </TournamentContext.Provider>
